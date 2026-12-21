@@ -4,6 +4,7 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use wbg_daemon::{
@@ -291,9 +292,26 @@ fn user_manager(program: &str, args: &[&str]) -> Option<String> {
     String::from_utf8(output.stdout).ok()
 }
 
-fn installed_record() -> Option<String> {
-    let os = fs::read_to_string("/etc/os-release").ok()?;
-    match field(&os, "ID=")?.trim_matches(['"', '\'']) {
+fn wait_for_pacman(lock: &Path, timeout: Duration) -> Result<(), &'static str> {
+    let deadline = Instant::now() + timeout;
+    while lock.try_exists().map_err(|_| CHECK_PACKAGE)? {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(
+                "The pacman database is locked. Wait for the update to finish, then retry.",
+            );
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(250)));
+    }
+    Ok(())
+}
+
+fn installed_record(pacman_wait: Duration) -> Result<String, &'static str> {
+    let os = fs::read_to_string("/etc/os-release").map_err(|_| CHECK_PACKAGE)?;
+    match field(&os, "ID=")
+        .ok_or(CHECK_PACKAGE)?
+        .trim_matches(['"', '\''])
+    {
         "ubuntu" | "debian" => query(
             "/usr/bin/dpkg-query",
             &[
@@ -302,11 +320,13 @@ fn installed_record() -> Option<String> {
                 "wobbegong",
             ],
         ),
-        "arch" | "manjaro" if !Path::new("/var/lib/pacman/db.lck").try_exists().ok()? => {
+        "arch" | "manjaro" => {
+            wait_for_pacman(Path::new("/var/lib/pacman/db.lck"), pacman_wait)?;
             query("/usr/bin/pacman", &["-Q", "wobbegong"])
         }
         _ => None,
     }
+    .ok_or(CHECK_PACKAGE)
 }
 
 fn installed_binary_version(name: &str) -> Option<String> {
@@ -367,7 +387,7 @@ pub(super) struct CheckedPackage {
 pub(super) fn check_installed_package(
     expected: Option<&str>,
 ) -> Result<CheckedPackage, &'static str> {
-    check_package(&installed_record().ok_or(CHECK_PACKAGE)?, expected)
+    check_package(&installed_record(Duration::ZERO)?, expected)
 }
 
 fn check_package(record: &str, expected: Option<&str>) -> Result<CheckedPackage, &'static str> {
@@ -462,11 +482,26 @@ fn guarded_restart(role: &str, expected: Option<&str>) -> Result<(), &'static st
     let _package = check_installed_package(expected)?;
     user_manager(SYSTEMCTL, &["daemon-reload"])
         .ok_or("Could not reload user service definitions.")?;
-    user_manager(
-        SYSTEMCTL,
-        &["try-restart", &format!("wobbegong-{role}.service")],
-    )
-    .ok_or("Service restart failed. Check the running service and wbg updates.")?;
+    let service = format!("wobbegong-{role}.service");
+    if expected.is_some() {
+        // A user may have deliberately stopped the service since scheduling.
+        let info = user_manager(SYSTEMCTL, &["show", "--property=ActiveState", &service]);
+        match info.as_deref().and_then(|s| field(s, "ActiveState=")) {
+            Some("inactive") => return Ok(()),
+            Some("active") => {}
+            _ => {
+                return Err(
+                    "Cannot confirm the service is running. Check its status and wbg updates.",
+                );
+            }
+        }
+    }
+    user_manager(SYSTEMCTL, &["try-restart", &service])
+        .ok_or("Service restart failed. Check the running service and wbg updates.")?;
+    // ExecCondition can skip startup even when try-restart succeeded.
+    user_manager(SYSTEMCTL, &["is-active", "--quiet", &service]).ok_or(
+        "Could not confirm the service is active after restart. Check its status and wbg updates.",
+    )?;
     Ok(())
 }
 
@@ -477,7 +512,10 @@ pub(super) fn manage_updates(action: &str, args: &[String]) -> Result<(), &'stat
         if !args.is_empty() {
             return Err("Usage: wbg updates check-activation");
         }
-        return check_installed_package(None).map(drop);
+        // A concurrent upgrade can temporarily lock even unrelated packages.
+        // Leave time within the 30 s startup budget for the full guard and startup.
+        let record = installed_record(Duration::from_secs(15))?;
+        return check_package(&record, None).map(drop);
     }
     if action == "run-scheduled" {
         return scheduled_restart(args);
@@ -588,7 +626,7 @@ pub(super) fn show(config: &DaemonConfig) {
         }
     }
     report("Running router", default_router_directory().as_deref());
-    let record = installed_record().unwrap_or_default();
+    let record = installed_record(Duration::ZERO).unwrap_or_default();
     let package = match check_package(&record, None) {
         Ok(package) => package,
         Err(CHECK_PACKAGE) => {
@@ -661,6 +699,14 @@ mod tests {
         assert_eq!(parse("cancel", &["headless"]).unwrap().1, None);
         assert!(scheduled_restart(&["headless".into(), "1.0.0-1".into()]).is_err());
         assert!(scheduled_restart(&["other.service".into(), "1.0.0-1".into()]).is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("db.lck");
+        fs::write(&lock, []).unwrap();
+        assert!(wait_for_pacman(&lock, Duration::ZERO).is_err());
+        assert!(wait_for_pacman(&lock, Duration::from_millis(1)).is_err());
+        fs::remove_file(&lock).unwrap();
+        assert!(wait_for_pacman(&lock, Duration::ZERO).is_ok());
 
         let release = format!("{BUILD_VERSION}-1");
         let expected = Some(release.as_str());

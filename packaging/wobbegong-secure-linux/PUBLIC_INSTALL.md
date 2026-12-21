@@ -1138,7 +1138,10 @@ Success is silent. The command checks the installed APT or pacman
 revision, saved withdrawals and the three programs’ version labels.
 It does not contact GitHub, select a vault or start a service. A failed
 check skips startup. An already running process stays up until it stops
-or restarts. If an update is in progress, let it finish and check again.
+or restarts. On Arch and Manjaro the startup check waits up to 15 seconds
+for pacman to release its database lock. If an update takes longer, let
+it finish, then check again and start the service below. Never remove the
+lock to force a start.
 For a withdrawal, install a corrected signed package first.
 
 If you set `XDG_STATE_HOME`, use the same location in your terminal and
@@ -1225,7 +1228,9 @@ before requesting an immediate restart.
 Choose a whole number of minutes from `1` to `1440`. Run `wbg updates` to
 see pending restarts. Each role can have one pending timer. The timer disappears
 if the systemd user manager stops or the host reboots. If you stop the
-service before the timer runs, systemd leaves it stopped.
+service before the timer runs, systemd leaves it stopped. In development
+builds after v0.1.4, Wobbegong also checks that a previously running
+service is active after the restart. A skipped start counts as a failure.
 
 If `wbg updates` reports a failed restart, check the service with
 `systemctl --user status wobbegong-router.service` or

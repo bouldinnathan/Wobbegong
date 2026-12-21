@@ -1256,7 +1256,11 @@ APT and pacman [user services check before startup](../packaging/wobbegong-secur
 In 16 isolated simulations using the rendered commands, router and
 headless launches were skipped for withdrawals and malformed records.
 Healthy and corrected revisions launched once. The installer refused
-to report a skipped service as ready. Real boot after a withdrawal,
+to report a skipped service as ready. Startup on Arch and Manjaro waits
+up to 15 seconds for pacman. In an isolated check, releasing the lock
+allowed a healthy revision and still blocked a withdrawn one. Scheduled
+restarts left stopped services alone and reported a skipped start as a
+failure for both roles. Real boot after a withdrawal,
 missed notices and independent incident response remain open.
 
 Development [APT setup](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#updates)

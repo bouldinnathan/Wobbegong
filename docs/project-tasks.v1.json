@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T09:20:15Z",
+  "updated_at": "2026-12-21T09:22:05Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -85,7 +85,7 @@
       "milestone": "PRODUCTION",
       "title": "Complete independent security review and production hardening",
       "status": "in_progress",
-      "note": "Public Linux development units check the installed package and saved withdrawals before startup. In 16 isolated APT and pacman simulations, only healthy or corrected revisions launched. The installer detected skipped starts. No real boot test, live notice or feed change."
+      "note": "Development Linux services wait briefly for pacman and verify restart outcomes. Isolated router and headless checks covered released locks, withdrawal, skipped starts and intentionally stopped services. Live boot and incident response remain open."
     },
     {
       "id": "P-02",
