@@ -673,7 +673,13 @@
             <select id="dm-storage-scope" class="field-input" aria-describedby="dm-storage-help">
               <option value="current" selected>This DM</option>
               <option value="all">All saved DMs</option>
+              <option value="goals">All saved DMs using saved goals</option>
             </select>
+            <div id="dm-storage-fallback-row" class="hidden">
+              <label for="dm-storage-fallback" class="field-label">Copies for DMs without a goal (1–32)</label>
+              <input id="dm-storage-fallback" class="field-input" type="number" inputmode="numeric"
+                     min="1" max="32" step="1" value="1" required disabled aria-describedby="dm-storage-help">
+            </div>
             <label for="dm-storage-reserve" class="field-label">Reserve (%)</label>
             <div class="inline-row">
               <input id="dm-storage-reserve" class="field-input" type="number" inputmode="numeric"
@@ -681,9 +687,11 @@
               <button type="submit" id="dm-storage-estimate" class="btn btn-sm btn-secondary"
                       aria-describedby="dm-storage-help">Estimate this DM</button>
             </div>
-            <p id="dm-storage-help" class="muted-note">Preview the copy count above without saving. Identical encrypted files count once.
-              <span id="dm-storage-all-help" class="hidden">Use one count across all saved DMs, including blocked contacts. Excludes deleted messages and removed contacts.</span>
-              No router contact, uploads, reservations or credit.</p>
+            <p id="dm-storage-help" class="muted-note">
+              <span id="dm-storage-count-help">Preview the copy count above. Identical encrypted files count once.</span>
+              <span id="dm-storage-goals-help" class="hidden">Uses saved goals, ignoring unsaved edits. A file shared across DMs counts once at the highest copy count.</span>
+              <span id="dm-storage-all-help" class="hidden">Includes blocked contacts. Excludes deleted messages and removed contacts.</span>
+              Local estimate only. No settings changes, router contact, uploads, reservations or credit.</p>
             <div id="dm-storage-result" class="muted-note" role="status" aria-atomic="true"></div>
           </form>
         </div>

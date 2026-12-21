@@ -4184,6 +4184,31 @@ impl VaultDb {
         limit: u32,
         mut visit: impl FnMut(&str) -> Result<()>,
     ) -> Result<bool> {
+        Self::visit_attachment_plans_on(conn, contact_id, limit, false, |raw, _| visit(raw))
+    }
+
+    /// Visit the same live references as [`Self::visit_dm_attachments`]
+    /// with the saved copy goal, if any, from the same database snapshot.
+    /// No contact identifiers leave this query. Do not re-enter the vault.
+    ///
+    /// # Errors
+    /// Rejects malformed references, invalid goals and database or visitor errors.
+    pub fn visit_dm_attachment_goals(
+        &self,
+        limit: u32,
+        visit: impl FnMut(&str, Option<u8>) -> Result<()>,
+    ) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        Self::visit_attachment_plans_on(&conn, None, limit, true, visit)
+    }
+
+    fn visit_attachment_plans_on(
+        conn: &Connection,
+        contact_id: Option<&str>,
+        limit: u32,
+        with_goals: bool,
+        mut visit: impl FnMut(&str, Option<u8>) -> Result<()>,
+    ) -> Result<bool> {
         let (scan, filter) = if let Some(id) = contact_id {
             if Self::read_dm_removed(conn, id)?
                 || !conn.query_row(
@@ -4204,10 +4229,16 @@ impl VaultDb {
                  AND NOT EXISTS (SELECT 1 FROM removed_dm_contacts r WHERE r.contact_id = m.scope_id)",
             )
         };
+        // Do not require a preferences table for older read-only backups.
+        let goal = if with_goals {
+            "(SELECT copies FROM relay_copy_goals WHERE contact_id = m.scope_id)"
+        } else {
+            "NULL"
+        };
         // json_each also walks objects, including an empty object with no rows.
         // Surface an invalid container as one rejected row instead of skipping it.
         let sql = format!(
-            "SELECT a.value, a.type
+            "SELECT a.value, a.type, {goal}
              FROM messages m {scan} CROSS JOIN json_each(
                  CASE WHEN json_valid(m.attachments_json) AND json_type(m.attachments_json) = 'array'
                       THEN m.attachments_json ELSE 'null' END
@@ -4231,10 +4262,15 @@ impl VaultDb {
             if row.get_ref(1)?.as_str().ok() != Some("object") {
                 return Err(VaultError::InvalidInput("unreadable DM attachment".into()));
             }
+            let copies: Option<u8> = row.get(2)?;
+            if copies.is_some_and(|n| !(1..=32).contains(&n)) {
+                return Err(VaultError::CorruptVault("invalid DM copy goal".into()));
+            }
             visit(
                 row.get_ref(0)?
                     .as_str()
                     .map_err(|_| VaultError::InvalidInput("unreadable DM attachment".into()))?,
+                copies,
             )?;
         }
         Ok(rows.next()?.is_some())

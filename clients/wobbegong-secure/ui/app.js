@@ -3554,7 +3554,7 @@
     const restored = previous && [...previous.removedContacts.keys()].some(id => !removedContacts.has(id));
     const removed = [...removedContacts.keys()].some(id => !previous?.removedContacts.has(id));
     state.dmBlocks = { revision: snapshot.revision, blockedContacts: new Set(snapshot.blocked_contacts), removedContacts };
-    if ((removed || restored) && el("dm-storage-scope").value === "all") clearDmStorageEstimate();
+    if ((removed || restored) && el("dm-storage-scope").value !== "current") clearDmStorageEstimate();
     if (removed) hideRemovedContacts();
     refreshWarningContacts();
     if (removed || restored) renderRemovedContacts();
@@ -3754,6 +3754,7 @@
         !snapshot.goals || typeof snapshot.goals !== "object") return;
     const previous = state.relayCopyGoals;
     state.relayCopyGoals = { revision: snapshot.revision, goals: new Map(Object.entries(snapshot.goals)) };
+    if (el("dm-storage-scope").value === "goals") clearDmStorageEstimate();
     renderRelayCopyGoal();
     if (previous && state.relayCopyReports.size) {
       renderTimeline();
@@ -3781,24 +3782,32 @@
     el("dm-storage-estimate").disabled = input.disabled || Boolean(dmEstimateRequest);
     el("dm-storage-reserve").disabled = input.disabled;
     el("dm-storage-scope").disabled = input.disabled;
+    el("dm-storage-fallback").disabled = input.disabled || el("dm-storage-scope").value !== "goals";
   }
 
   let dmEstimateRequest = null;
 
   function dmEstimateIncludes(contactId) {
-    return contactId === state.activeContactId || (el("dm-storage-scope").value === "all" && !dmRemoved(contactId));
+    return contactId === state.activeContactId || (el("dm-storage-scope").value !== "current" && !dmRemoved(contactId));
   }
 
   function resetDmStorageEstimate() {
     el("dm-storage-scope").value = "current";
     el("dm-storage-reserve").value = "10";
+    el("dm-storage-fallback").value = "1";
     clearDmStorageEstimate();
   }
 
   function clearDmStorageEstimate() {
     dmEstimateRequest = null;
     el("dm-storage-result").replaceChildren();
-    const all = el("dm-storage-scope").value === "all";
+    const scope = el("dm-storage-scope").value;
+    const all = scope !== "current";
+    const byGoals = scope === "goals";
+    el("dm-storage-fallback-row").classList.toggle("hidden", !byGoals);
+    el("dm-storage-fallback").disabled = !byGoals || el("dm-relay-copy-goal").disabled;
+    el("dm-storage-count-help").classList.toggle("hidden", byGoals);
+    el("dm-storage-goals-help").classList.toggle("hidden", !byGoals);
     el("dm-storage-all-help").classList.toggle("hidden", !all);
     const button = el("dm-storage-estimate");
     button.textContent = all ? "Estimate all DMs" : "Estimate this DM";
@@ -3808,11 +3817,12 @@
   async function estimateDmStorage(event) {
     event.preventDefault();
     const scope = currentScope();
-    const goal = el("dm-relay-copy-goal");
-    const reserve = el("dm-storage-reserve");
     const selection = el("dm-storage-scope").value;
-    if (selection !== "current" && selection !== "all") return;
-    const all = selection === "all";
+    if (!["current", "all", "goals"].includes(selection)) return;
+    const all = selection !== "current";
+    const byGoals = selection === "goals";
+    const goal = el(byGoals ? "dm-storage-fallback" : "dm-relay-copy-goal");
+    const reserve = el("dm-storage-reserve");
     if (dmEstimateRequest || !state.unlocked || !state.relayCopyGoals || state.relayGoalUpdate ||
         scope?.kind !== "dm" || scope.id !== el("dm-relay-copy-form").dataset.contactId) return;
     const result = el("dm-storage-result");
@@ -3820,12 +3830,14 @@
     const copies = Number(goal.value);
     const percent = Number(reserve.value);
     if (!/^\d{1,2}$/.test(goal.value) || copies < 1 || copies > 32) {
-      return status("Enter a goal from 1 to 32 above. You can estimate without saving.");
+      return status(byGoals ? "Choose 1 to 32 copies for DMs without a saved goal." :
+        "Enter a goal from 1 to 32 above. You can estimate without saving.");
     }
     if (!/^\d{1,3}$/.test(reserve.value) || percent > 100) {
       return status("Choose a whole reserve percentage from 0 to 100.");
     }
     const request = dmEstimateRequest = { copies, reserve_percent: percent };
+    if (byGoals) request.use_saved_goals = true;
     const session = state.mediaSession;
     const current = () => dmEstimateRequest === request && state.unlocked && state.mediaSession === session &&
       state.navMode === "dm" && state.activeContactId === scope.id && el("dm-storage-scope").value === selection &&
@@ -3838,26 +3850,42 @@
       if (!current()) return;
       const { references, unique_files: files, plaintext_bytes: plain, encryption_bytes: tags,
         ciphertext_bytes: encrypted, replica_bytes: replicas, reserve_bytes: extra, total_bytes: total } = data;
-      if (data.copies !== copies || data.reserve_percent !== percent || typeof data.truncated !== "boolean" ||
+      const { saved_goal_references: withGoal, planned_copies: planned } = data;
+      const maxCopyBytes = 64 * 1024 * 1024;
+      const validCopies = byGoals
+        ? data.copies === undefined && data.fallback_copies === copies &&
+          Number.isSafeInteger(withGoal) && withGoal >= 0 && withGoal <= references &&
+          Number.isSafeInteger(planned) && planned >= files && planned <= files * 32 &&
+          replicas >= encrypted && replicas <= encrypted * 32 && replicas <= planned * maxCopyBytes &&
+          (files !== 1 || replicas === encrypted * planned) &&
+          (withGoal > 0 || (planned === files * copies && replicas === encrypted * copies))
+        : data.copies === copies && encrypted * copies === replicas;
+      if (!validCopies || data.reserve_percent !== percent || typeof data.truncated !== "boolean" ||
           ![references, files, plain, tags, encrypted, replicas, extra, total].every(n => Number.isSafeInteger(n) && n >= 0) ||
-          files > references || references > 4096 || plain + tags !== encrypted || encrypted * copies !== replicas ||
+          files > references || references > 4096 || (data.truncated && references !== 4096) ||
+          (!files && references) || encrypted > files * maxCopyBytes || plain + tags !== encrypted ||
           Math.ceil(replicas * percent / 100) !== extra || replicas + extra !== total) {
         return status("Incomplete estimate. Try again.");
       }
       result.replaceChildren();
       if (data.truncated) result.appendChild(makeEl("strong", "estimate-warning",
         "Partial estimate · Only the newest 4,096 attachment references are included."));
+      const count = byGoals ? planned : copies;
       result.appendChild(makeEl("strong", "", (all ? "All saved DMs" : "This DM") + " · " +
-        formatByteSize(total) + " total for " + copies +
-        (copies === 1 ? " copy" : " copies") + " with " + percent + "% reserve"));
+        formatByteSize(total) + " total for " + count + (byGoals ? " planned" : "") +
+        (count === 1 ? " copy" : " copies") + " with " + percent + "% reserve"));
       result.appendChild(makeEl("div", "", files + (files === 1 ? " distinct file" : " distinct files") +
         " across " + references + (references === 1 ? " attachment." : " attachments.")));
+      if (byGoals) result.appendChild(makeEl("div", "", "Saved goals apply to " + withGoal +
+        " of " + references + (references === 1 ? " attachment." : " attachments.") +
+        (withGoal < references ? " The rest use " + copies + (copies === 1 ? " copy." : " copies.") : "")));
       result.appendChild(makeEl("div", "", formatByteSize(plain) + " of files + " + formatByteSize(tags) +
-        " of encryption tags per copy."));
+        (byGoals ? " of encryption tags before replication." : " of encryption tags per copy.")));
       result.appendChild(makeEl("div", "", formatByteSize(replicas) + " encrypted + " +
         formatByteSize(extra) + " reserve. Excludes database and disk overhead."));
     } catch (err) {
-      if (current()) status(err.status === 400 ? "Could not verify the selected attachment sizes." :
+      if (current()) status(err.status === 400 && byGoals ? "Cannot estimate saved goals. Check for updates or use one count for all saved DMs." :
+        err.status === 400 ? "Could not verify the selected attachment sizes." :
         "Estimate unavailable. Check that Wobbegong is up to date and try again.");
     } finally {
       if (dmEstimateRequest === request) {
@@ -19599,6 +19627,7 @@
     el("dm-relay-copy-form").addEventListener("submit", saveRelayCopyGoal);
     el("dm-storage-estimate-form").addEventListener("submit", estimateDmStorage);
     el("dm-storage-scope").addEventListener("change", clearDmStorageEstimate);
+    el("dm-storage-fallback").addEventListener("input", clearDmStorageEstimate);
     el("dm-storage-reserve").addEventListener("input", clearDmStorageEstimate);
     el("dm-relay-copy-goal").addEventListener("input", clearDmStorageEstimate);
     el("dm-placement-mode").addEventListener("change", event => {

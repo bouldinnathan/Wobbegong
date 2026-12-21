@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T08:23:18Z",
+  "updated_at": "2026-12-21T08:30:47Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Linux 0.1.4-2 (ddaabf5) passed signed upgrades. Public feeds remain on v0.1.3 pending approval. In the Android gateway check, Cancel and Check passphrase kept the active session open. Continue required a fresh tap. The signed APK and physical update trial remain open."
+      "note": "Linux 0.1.4-2 (ddaabf5) passed signed upgrades. Public feeds remain on v0.1.3 pending approval. The CLI and daemon agreed on a mixed storage estimate using saved DM goals and a one-copy fallback. Equal ciphertext counted once at the largest goal. This does not allocate or sponsor storage."
     },
     {
       "id": "B-02",

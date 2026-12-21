@@ -8938,17 +8938,42 @@ async fn saved_dm_estimate_counts_shared_payloads_once_and_respects_removal() {
         "plaintext_bytes": 2, "encryption_bytes": 32, "ciphertext_bytes": 34,
         "replica_bytes": 102, "reserve_bytes": 11, "total_bytes": 113, "truncated": false
     });
+    // The older reference requests three copies of the shared payload.
+    // Only the separately encrypted file uses the one-copy fallback.
+    assert_eq!(
+        api.post(
+            "/api/v1/contacts/relay-copy-goal",
+            json!({"contact_id": first_id, "copies": 3}),
+        )
+        .await
+        .0,
+        200
+    );
+    let saved = json!({"use_saved_goals": true, "copies": 1, "reserve_percent": 10});
+    let saved_expected = json!({
+        "fallback_copies": 1, "saved_goal_references": 1, "planned_copies": 4,
+        "reserve_percent": 10, "references": 3, "unique_files": 2,
+        "plaintext_bytes": 2, "encryption_bytes": 32, "ciphertext_bytes": 34,
+        "replica_bytes": 68, "reserve_bytes": 7, "total_bytes": 75, "truncated": false
+    });
+    assert_eq!(
+        api.post(ESTIMATE, saved.clone()).await,
+        (200, saved_expected.clone())
+    );
+    let first_only = format!("/api/v1/dms/{}/storage-estimate", pct_seg(&first_id));
+    assert_eq!(api.post(&first_only, saved.clone()).await.0, 400);
     let owner_dir = tmp.path().join("owner");
-    let result = tokio::task::spawn_blocking(move || {
-        run_wbg_cli(
-            env!("CARGO_BIN_EXE_wbg"),
-            &owner_dir,
-            &["media", "estimate-dms", "--copies", "3"],
+    let (result, saved_result) = tokio::task::spawn_blocking(move || {
+        let run = |args: &[&str]| run_wbg_cli(env!("CARGO_BIN_EXE_wbg"), &owner_dir, args);
+        (
+            run(&["media", "estimate-dms", "--copies", "3"]),
+            run(&["media", "estimate-dms", "--saved-goals", "--copies", "1"]),
         )
     })
     .await
     .unwrap();
     assert_eq!(result, expected);
+    assert_eq!(saved_result, saved_expected);
     assert_eq!(
         api.post(
             "/api/v1/contacts/dm-blocks",
@@ -8960,6 +8985,10 @@ async fn saved_dm_estimate_counts_shared_payloads_once_and_respects_removal() {
     );
     assert_eq!(api.post(ESTIMATE, plan.clone()).await, (200, expected));
     assert_eq!(
+        api.post(ESTIMATE, saved.clone()).await,
+        (200, saved_expected)
+    );
+    assert_eq!(
         api.post(
             "/api/v1/contacts/removal",
             json!({"contact_id": second_id, "removed": true})
@@ -8968,13 +8997,23 @@ async fn saved_dm_estimate_counts_shared_payloads_once_and_respects_removal() {
         .0,
         200
     );
-    let first_only = format!("/api/v1/dms/{}/storage-estimate", pct_seg(&first_id));
     let remaining = api.post(&first_only, plan.clone()).await;
     assert_eq!(remaining.1["references"], 1);
     assert_eq!(remaining.1["total_bytes"], 57);
     assert_eq!(api.post(ESTIMATE, plan.clone()).await, remaining);
+    let saved_remaining = json!({
+        "fallback_copies": 1, "saved_goal_references": 1, "planned_copies": 3,
+        "reserve_percent": 10, "references": 1, "unique_files": 1,
+        "plaintext_bytes": 1, "encryption_bytes": 16, "ciphertext_bytes": 17,
+        "replica_bytes": 51, "reserve_bytes": 6, "total_bytes": 57, "truncated": false
+    });
+    assert_eq!(
+        api.post(ESTIMATE, saved.clone()).await,
+        (200, saved_remaining)
+    );
     assert_eq!(api.post("/api/v1/account/lock", json!({})).await.0, 200);
     assert_eq!(api.post(ESTIMATE, plan).await.0, 403);
+    assert_eq!(api.post(ESTIMATE, saved).await.0, 403);
     second.shutdown().await;
     first.shutdown().await;
     owner.shutdown().await;

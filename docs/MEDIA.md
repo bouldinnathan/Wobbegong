@@ -379,8 +379,27 @@ To try three copies across all saved DMs from the terminal, run
 wbg media estimate-dms --copies 3
 ```
 
+To use different goals in different conversations, select **All saved
+DMs using saved goals**. Set **Copies for DMs without a goal** to the
+fallback count you want. This defaults to one. Only saved goals count.
+For example, if you typed a new goal above, use **Save goal** first if
+you want it included. To use saved goals and a one-copy fallback from
+the terminal, run
+
+```sh
+wbg media estimate-dms --saved-goals --copies 1
+```
+
+If the same encrypted file appears in two DMs that call for three copies
+and one copy, the estimate budgets three copies in total for that file.
+An additional file in the second DM needs one more copy. The estimate
+adds the reserve once to the combined encrypted size. In terminal output,
+`planned_copies` counts individual copies across all distinct files and
+`saved_goal_references` counts references with a saved goal. Other
+references use `fallback_copies`.
+
 For just one conversation, replace `CONTACT_ID` with the contact's ID.
-Either command accepts the optional reserve percentage.
+All three commands accept the optional reserve percentage.
 
 ```sh
 wbg media estimate-dm CONTACT_ID --copies 3 --reserve-percent 20

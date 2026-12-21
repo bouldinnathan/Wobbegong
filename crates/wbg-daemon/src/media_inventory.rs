@@ -172,6 +172,8 @@ fn verify_backup_file(
 pub(crate) struct DmStorageEstimateRequest {
     copies: u8,
     reserve_percent: u8,
+    #[serde(default)]
+    use_saved_goals: bool,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -316,8 +318,8 @@ impl DaemonCore {
     }
 
     /// Plan from local attachment metadata only. Count the same encrypted
-    /// payload once even when shared across DMs. One hypothetical placement
-    /// and copy count apply throughout, regardless of the saved upload goals.
+    /// payload once even when shared across DMs. When using saved goals,
+    /// budget the largest count requested for each distinct payload.
     pub(crate) async fn estimate_dm_storage(
         self: &Arc<Self>,
         contact_id: Option<&str>,
@@ -326,7 +328,13 @@ impl DaemonCore {
         let DmStorageEstimateRequest {
             copies,
             reserve_percent,
+            use_saved_goals,
         } = request;
+        if use_saved_goals && contact_id.is_some() {
+            return Err(DaemonError::InvalidInput(
+                "saved goals require the all-DM estimate".into(),
+            ));
+        }
         if !(1..=32).contains(&copies) || reserve_percent > 100 {
             return Err(DaemonError::InvalidInput(
                 "Choose 1 to 32 copies and a reserve from 0 to 100 percent.".into(),
@@ -338,32 +346,50 @@ impl DaemonCore {
             let guard = core.unlocked.blocking_lock();
             let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
             let mut references = 0u32;
+            let mut saved_goal_references = 0u32;
             let mut files = HashMap::new();
             let invalid = || VaultError::InvalidInput("inconsistent DM attachment metadata".into());
-            let truncated = rt.vault.visit_dm_attachments(contact_id.as_deref(), ESTIMATE_REFERENCES, |raw| {
+            let mut count = |raw: &str, goal: Option<u8>| {
                 let att: AttachmentRef = serde_json::from_str(raw).map_err(|_| invalid())?;
                 let handle = saved_media_handle(&att.blob_cid, &att.media_key).ok_or_else(invalid)?;
                 let extent = validate_replica_extent(&att).map_err(|_| invalid())?;
-                let sizes = (att.total_bytes, extent);
-                if files.insert(handle, sizes).is_some_and(|prior| prior != sizes) {
+                let copies = goal.unwrap_or(copies);
+                let (plain, encrypted, requested) = files.entry(handle).or_insert((att.total_bytes, extent, copies));
+                if *plain != att.total_bytes || *encrypted != extent {
                     return Err(invalid());
                 }
+                *requested = (*requested).max(copies);
+                saved_goal_references += u32::from(goal.is_some());
                 references += 1;
                 Ok(())
-            })?;
+            };
+            let truncated = if use_saved_goals {
+                rt.vault.visit_dm_attachment_goals(ESTIMATE_REFERENCES, count)?
+            } else {
+                rt.vault.visit_dm_attachments(contact_id.as_deref(), ESTIMATE_REFERENCES, |raw| count(raw, None))?
+            };
             // Each validated copy is at most 64 MiB. Even 4,096 distinct
             // files at 32 copies plus 100% reserve fit exact JS integers.
             let plaintext_bytes: u64 = files.values().map(|pair| pair.0).sum();
             let ciphertext_bytes: u64 = files.values().map(|pair| pair.1).sum();
-            let replica_bytes = ciphertext_bytes * u64::from(copies);
+            let replica_bytes: u64 = files.values().map(|(_, size, n)| size * u64::from(*n)).sum();
             let reserve_bytes = (replica_bytes * u64::from(reserve_percent)).div_ceil(100);
-            Ok(serde_json::json!({
-                "copies": copies, "reserve_percent": reserve_percent,
+            let mut result = serde_json::json!({
+                "reserve_percent": reserve_percent,
                 "references": references, "unique_files": files.len(), "truncated": truncated,
                 "plaintext_bytes": plaintext_bytes, "encryption_bytes": ciphertext_bytes - plaintext_bytes,
                 "ciphertext_bytes": ciphertext_bytes, "replica_bytes": replica_bytes,
                 "reserve_bytes": reserve_bytes, "total_bytes": replica_bytes + reserve_bytes,
-            }))
+            });
+            if use_saved_goals {
+                let planned: u32 = files.values().map(|(_, _, n)| u32::from(*n)).sum();
+                result["planned_copies"] = planned.into();
+                result["saved_goal_references"] = saved_goal_references.into();
+                result["fallback_copies"] = copies.into();
+            } else {
+                result["copies"] = copies.into();
+            }
+            Ok(result)
         })
         .await
         .map_err(|_| DaemonError::Io)?

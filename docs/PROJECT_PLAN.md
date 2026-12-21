@@ -713,10 +713,13 @@ no credit. Keep payouts, markets and outside compute disabled.
 - [ ] STORE-12 Allow voluntary personal or pooled sponsorship. Count physical replica or coding cost once, plus overhead and a configurable 10% reserve. Separate sponsorship from earned work.
 
   Development builds [estimate one or all DMs](MEDIA.md#estimate-storage-for-one-or-all-dms)
-  locally. The combined estimate applies one copy count to all saved DMs.
-  It counts identical encrypted payloads once and separate encryptions
-  individually. A three-account check covered blocking, removal and vault
-  locking. The browser and CLI flag partial estimates beyond 4,096
+  locally. Choose one copy count for all saved DMs or each conversation’s
+  saved goal with a fallback for DMs without one. If several messages
+  refer to the same encrypted file, only the highest copy count applies.
+  A three-account check budgeted four copies for three references to two
+  encrypted files. Including a 10% reserve, the estimate fell from 75 to
+  57 bytes when one contact was removed. Blocking kept the history in
+  scope. Locking stopped estimation. The browser and CLI flag partial estimates beyond 4,096
   references. Actual placement, overhead measurement, sponsorship and
   allocation remain open.
 

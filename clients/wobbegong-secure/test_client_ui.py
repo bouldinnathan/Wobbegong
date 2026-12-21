@@ -563,7 +563,9 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
             else:
                 st.relay_copy_goals.pop(cid, None)
             st.relay_copy_revision += 1
-            self._send_json(200, st.relay_copy_snapshot())
+            snapshot = st.relay_copy_snapshot()
+            st.publish_event("relay_copy_goals_updated", snapshot)
+            self._send_json(200, snapshot)
             return
 
         if path == "/api/v1/contacts/relay-placement":
@@ -2780,6 +2782,7 @@ const attachmentRelayChecks = [];
 let nextRelayCheck = null;
 const relayGoalChanges = [];
 const dmEstimateCalls = [];
+let dmEstimateOverride = null;
 let truncateDmEstimate = false;
 let holdDmEstimate = false;
 let releaseDmEstimate = null;
@@ -3793,12 +3796,17 @@ globalThis.window = {
     if (path.endsWith("/storage-estimate")) {
       const body = JSON.parse(init.body);
       dmEstimateCalls.push({ path, method: init.method, body });
-      const replicas = body.copies * 112;
+      // Two encrypted objects. One has a saved goal of four, the other uses the fallback.
+      const byGoals = body.use_saved_goals === true;
+      const replicas = byGoals ? 64 * 4 + 48 * body.copies : body.copies * 112;
       const reserve = Math.ceil(replicas * body.reserve_percent / 100);
       const references = path === "/api/v1/dms/storage-estimate" ? 7 : 4;
-      const estimate = Response.json({ ...body, references: truncateDmEstimate ? 4096 : references, unique_files: 2,
+      const counts = byGoals ? { fallback_copies: body.copies, saved_goal_references: 5, planned_copies: 4 + body.copies }
+        : { copies: body.copies };
+      const estimate = Response.json({ ...counts, reserve_percent: body.reserve_percent,
+        references: truncateDmEstimate ? 4096 : references, unique_files: 2,
         plaintext_bytes: 80, encryption_bytes: 32, ciphertext_bytes: 112, replica_bytes: replicas,
-        reserve_bytes: reserve, total_bytes: replicas + reserve, truncated: truncateDmEstimate });
+        reserve_bytes: reserve, total_bytes: replicas + reserve, truncated: truncateDmEstimate, ...dmEstimateOverride });
       if (holdDmEstimate) return new Promise(resolve => { releaseDmEstimate = () => resolve(estimate); });
       return estimate;
     }
@@ -8061,6 +8069,53 @@ if (!isDeepStrictEqual(dmEstimateCalls.at(-1), { path: "/api/v1/dms/storage-esti
     attachmentRelayChecks.length + videoRelayChecks.length !== checksBeforeGoal) {
   throw new Error("Estimate all saved DMs with one count, no settings changes and no relay traffic");
 }
+const fallbackCopies = byId.get("dm-storage-fallback");
+dmStorageScope.value = "goals";
+await dmStorageScope.dispatch("change");
+if (dmEstimate() || fallbackCopies.disabled || fallbackCopies.value !== "1" ||
+    byId.get("dm-storage-fallback-row").classList.contains("hidden") || dmEstimateCalls.length !== 3) {
+  throw new Error("Saved goals need a separate fallback of one and an explicit request");
+}
+fallbackCopies.value = "0";
+await fallbackCopies.dispatch("input");
+await previewDmStorage();
+if (!dmEstimate().includes("1 to 32") || dmEstimateCalls.length !== 3) throw new Error("Refuse invalid fallback counts");
+fallbackCopies.value = "2";
+await fallbackCopies.dispatch("input");
+if (dmEstimate()) throw new Error("Changing the fallback must clear old results");
+dmReserve.value = "10";
+await dmReserve.dispatch("input");
+await previewDmStorage();
+if (!isDeepStrictEqual(dmEstimateCalls.at(-1), { path: "/api/v1/dms/storage-estimate", method: "POST",
+    body: { use_saved_goals: true, copies: 2, reserve_percent: 10 } }) ||
+    !["388 B total for 6 planned copies", "5 of 7 attachments", "352 B encrypted", "36 B reserve"]
+      .every(s => dmEstimate().includes(s)) || goalInput.value !== "3" || relayGoalChanges.length ||
+    placementChanges.length || mediaUploads.length !== uploadsBeforeEstimate || mediaDownloads.length !== downloadsBeforeGoal ||
+    attachmentRelayChecks.length + videoRelayChecks.length !== checksBeforeGoal || seedCalls.length || relayVerifyCalls.length) {
+  throw new Error("Preview saved goals and the separate fallback without changing settings or moving files");
+}
+for (dmEstimateOverride of [{ copies: 2 }, { saved_goal_references: 8 }, { planned_copies: 65 }, { total_bytes: 387 }]) {
+  await previewDmStorage();
+  if (!dmEstimate().includes("Incomplete estimate")) throw new Error("Reject inconsistent saved-goal reports");
+}
+dmEstimateOverride = null;
+holdDmEstimate = true;
+const delayedGoals = previewDmStorage();
+await waitForUi(() => releaseDmEstimate, "Expected a pending saved-goal estimate");
+holdDmEstimate = false;
+const otherGoal = await globalThis.fetch(baseUrl + "/api/v1/contacts/relay-copy-goal", {
+  method: "POST", headers: { Cookie: cookieHeader, "X-Wbg-Ui-Request": "1", "Content-Type": "application/json" },
+  body: JSON.stringify({ contact_id: "WBG0:handle_navigator", copies: 5 }),
+});
+if (!otherGoal.ok) throw new Error("A paired browser could not change another DM's goal");
+await waitForUi(() => !dmEstimate(), "Changing another DM's saved goal must invalidate the aggregate preview");
+releaseDmEstimate();
+releaseDmEstimate = null;
+await delayedGoals;
+if (dmEstimate() || goalInput.value !== "3") throw new Error("Ignore superseded results and keep this DM's unsaved goal");
+dmStorageScope.value = "all";
+await dmStorageScope.dispatch("change");
+if (!fallbackCopies.disabled) throw new Error("A uniform estimate must not use the saved-goal fallback");
 holdDmEstimate = true;
 const delayedAggregate = previewDmStorage();
 await waitForUi(() => releaseDmEstimate, "Expected an outstanding all-DM estimate");
@@ -9051,7 +9106,7 @@ await contactButton("navigator").click();
 holdDmEstimate = false;
 releaseDmEstimate();
 await previousDmEstimate;
-if (dmEstimate() || dmReserve.value !== "10" || dmStorageScope.value !== "current") {
+if (dmEstimate() || dmReserve.value !== "10" || dmStorageScope.value !== "current" || fallbackCopies.value !== "1") {
   throw new Error("A late estimate and all-DM scope cannot follow a user across DMs");
 }
 if (![findSharedVideo, followSharedVideo].every((button) => button.classList.contains("hidden")) ||
