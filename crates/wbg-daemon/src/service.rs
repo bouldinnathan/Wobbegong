@@ -180,6 +180,9 @@ pub(crate) struct UnlockedRuntime {
     dm_blocks_revision: u64,
     relay_copy_goals_revision: u64,
     relay_placements_revision: u64,
+    // Only a destination policy change revokes an in-flight placement.
+    // The UI revision also covers advisory storage group labels.
+    upload_policy_revision: u64,
     // Advisory only. Never query the vault for each chunk of a video.
     relay_read_groups: BTreeMap<String, u8>,
     pub(crate) draft_audiences: HashMap<[u8; 32], (MessageScopeKind, String)>,
@@ -1816,6 +1819,7 @@ impl DaemonCore {
             dm_blocks_revision: 0,
             relay_copy_goals_revision: 0,
             relay_placements_revision: 0,
+            upload_policy_revision: 0,
             draft_audiences: HashMap::new(),
             known_endpoints: BTreeMap::new(),
             active_calls: BTreeMap::new(),
@@ -2090,6 +2094,7 @@ impl DaemonCore {
             dm_blocks_revision: 0,
             relay_copy_goals_revision: 0,
             relay_placements_revision: 0,
+            upload_policy_revision: 0,
             draft_audiences: HashMap::new(),
             known_endpoints: parsed_bundle.known_endpoints.clone(),
             active_calls: BTreeMap::new(),

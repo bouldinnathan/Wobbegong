@@ -762,8 +762,10 @@ no credit. Keep payouts, markets and outside compute disabled.
   the warning. Both checks kept the reported count at two of three.
   When four addresses in one group stalled, the fifth router answered
   the availability check and supplied the requested video part. A read
-  restricted to a different router still failed. The labels cannot
-  establish operator independence.
+  restricted to a different router still failed. Relabeling kept the
+  current upload permissions for both DM and older clients. Changing
+  destinations to **This device only** revoked both before the next
+  part. The labels cannot establish operator independence.
 
 - [ ] STORE-14 Start repair on confirmed removal or critical loss. Handle temporary outages, grace, sponsorship and export before expiry without resurrecting erased data.
 

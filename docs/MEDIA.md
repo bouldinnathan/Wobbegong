@@ -479,6 +479,9 @@ could go offline together**. Choose a connected router, enter a number
 from 1 to 32 and select **Save group**. Give routers the same number if
 they share an operator, storage device or power supply. Use 0 to clear a
 label. You can edit or clear a saved label even when that router is offline.
+Label changes affect future choices. They leave uploads already in
+progress on their original destinations. To stop sending new parts,
+change the upload permissions.
 
 Suppose your home router and your NAS are in group 1 and a friend's router
 is in group 2. With your home router first and a limit of two, automatic

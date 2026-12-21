@@ -83,6 +83,7 @@ impl DaemonCore {
         require_vault_session(&session)?;
         let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
         let mut storage_groups = rt.vault.relay_storage_groups()?;
+        let advisory = matches!(&request, RelayPlacementRequest::StorageGroup { .. });
         let placements = match request {
             RelayPlacementRequest::StorageGroup { key, group } => {
                 // An existing label can be changed or removed while offline.
@@ -135,6 +136,9 @@ impl DaemonCore {
             }
         };
         rt.relay_placements_revision += 1;
+        if !advisory {
+            rt.upload_policy_revision = rt.relay_placements_revision;
+        }
         let snapshot = RelayPlacementsSnapshot {
             revision: rt.relay_placements_revision,
             placements,
@@ -147,7 +151,7 @@ impl DaemonCore {
 
 pub(super) struct UploadPlacement {
     vault: Weak<VaultDb>,
-    revision: u64,
+    policy_revision: u64,
     audience: Option<(MessageScopeKind, String)>,
     selected: Option<Vec<String>>,
     storage_groups: BTreeMap<String, u8>,
@@ -174,7 +178,7 @@ impl UploadPlacement {
         };
         Ok(Self {
             vault: Arc::downgrade(&rt.vault),
-            revision: rt.relay_placements_revision,
+            policy_revision: rt.upload_policy_revision,
             audience: scope.map(|(kind, id)| (kind, id.to_owned())),
             storage_groups: if selected.is_none() {
                 rt.vault.relay_storage_groups()?
@@ -233,10 +237,10 @@ impl UploadPlacement {
                 DaemonCore::active_channel_space(rt, id).is_ok()
             }
             Some((MessageScopeKind::Dm, id)) => {
-                self.revision == rt.relay_placements_revision
+                self.policy_revision == rt.upload_policy_revision
                     && rt.authorized_dm_contact(id).is_ok()
             }
-            None => self.revision == rt.relay_placements_revision,
+            None => self.policy_revision == rt.upload_policy_revision,
         }
     }
 }

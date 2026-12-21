@@ -460,7 +460,28 @@ async fn media_range_fails_over_without_expanding_consent() {
     // Apply labels in the current session. Clear the earlier successful
     // read so it cannot put the healthy router first on its own.
     core.update_mobile_conditions(true);
-    core.unlocked.lock().await.as_mut().unwrap().media_sources = SourceHealth::default();
+    let contact_id = AccountId([7; 32]).to_wbg0_string();
+    let (dm_upload, legacy_upload) = {
+        let mut guard = core.unlocked.lock().await;
+        let rt = guard.as_mut().unwrap();
+        rt.media_sources = SourceHealth::default();
+        rt.vault
+            .upsert_contact(&ContactRecord {
+                contact_id: contact_id.clone(),
+                alias: "Transfer fixture".into(),
+                descriptor_cbor: vec![],
+                safety_code: String::new(),
+                verified: false,
+                route_blob: vec![],
+                dht_record_cap_opt: None,
+                updated_at_ms: unix_ms(),
+            })
+            .unwrap();
+        (
+            UploadPlacement::prepare(rt, Some((MessageScopeKind::Dm, &contact_id))).unwrap(),
+            UploadPlacement::prepare(rt, None).unwrap(),
+        )
+    };
     for (i, hop) in grouped.iter().enumerate() {
         core.set_relay_placement(crate::types::RelayPlacementRequest::StorageGroup {
             key: URL_SAFE_NO_PAD.encode(hop.hop_pk),
@@ -469,6 +490,16 @@ async fn media_range_fails_over_without_expanding_consent() {
         .await
         .unwrap();
     }
+    // A label only ranks future candidates. An actual local-only change
+    // must still stop both kinds of upload before the next chunk.
+    assert!(dm_upload.current(core).await && legacy_upload.current(core).await);
+    core.set_relay_placement(crate::types::RelayPlacementRequest::Selected {
+        contact_id,
+        keys: Vec::new(),
+    })
+    .await
+    .unwrap();
+    assert!(!dm_upload.current(core).await && !legacy_upload.current(core).await);
     let (_, part) = tokio::time::timeout(
         Duration::from_secs(3),
         core.fetch_authenticated_media_chunk(&grouped, handle, 0, &cap, || async { Ok(()) }),
