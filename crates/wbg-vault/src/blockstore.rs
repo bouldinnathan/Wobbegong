@@ -202,6 +202,151 @@ pub struct LocalAttachmentCopy {
     pub damaged: bool,
 }
 
+/// Structural result for a local ciphertext copy. The caller authenticates its contents.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfflineCopyStatus {
+    /// No local ciphertext rows, or the key is reserved for a hosted replica.
+    Absent,
+    /// Missing, extra, out-of-order or malformed blocks.
+    Incomplete,
+    /// All expected blocks were visited in order.
+    Complete,
+}
+
+/// Read-only access to the ciphertext store of a stopped Linux backup.
+/// The caller holds the profile lease and supplies only authorized local CIDs.
+#[cfg(target_os = "linux")]
+pub struct OfflineBlockReader {
+    conn: Connection,
+}
+
+#[cfg(target_os = "linux")]
+impl OfflineBlockReader {
+    /// Open an existing store without creating, migrating or repairing files.
+    ///
+    /// # Errors
+    /// Refuses linked files, pending journals, WAL mode and incompatible stores.
+    pub fn open(block_dir: &Path) -> Result<Self> {
+        use rustix::fs::{Mode, OFlags, open};
+        use std::io::Read;
+        use std::os::unix::fs::MetadataExt;
+
+        let invalid = || VaultError::InvalidInput("invalid backup blockstore".into());
+        for dir in block_dir
+            .ancestors()
+            .filter(|dir| !dir.as_os_str().is_empty())
+        {
+            if !fs::symlink_metadata(dir)?.is_dir() {
+                return Err(invalid());
+            }
+        }
+        for suffix in ["-journal", "-wal", "-shm"] {
+            match fs::symlink_metadata(block_dir.join(format!("{BLOCKS_DB_FILENAME}{suffix}"))) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+                Ok(_) => {
+                    return Err(VaultError::InvalidInput(
+                        "pending blockstore journal".into(),
+                    ));
+                }
+            }
+        }
+        let database = block_dir.join(BLOCKS_DB_FILENAME);
+        // SQLite can create WAL sidecars even for a read-only connection.
+        // Check the file's write/read format bytes before opening it with SQLite.
+        let mut file = fs::File::from(
+            open(
+                &database,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(std::io::Error::from)?,
+        );
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.nlink() != 1 {
+            return Err(invalid());
+        }
+        let mut header = [0; 20];
+        file.read_exact(&mut header)?;
+        if &header[..16] != b"SQLite format 3\0" || header[18..] != [1, 1] {
+            return Err(invalid());
+        }
+        drop(file);
+        let conn = Connection::open_with_flags(
+            database,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        conn.pragma_update(None, "trusted_schema", false)?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+        conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 128 * 1024)?;
+        // A local lookup also needs the replica markers to exclude hosted data.
+        if !conn.query_row(
+            "SELECT COUNT(*) = 4
+               AND (SELECT COUNT(*) = 2 FROM pragma_table_info('encrypted_blocks')
+                    WHERE (name = 'blob_cid' AND pk = 1) OR (name = 'chunk_index' AND pk = 2))
+             FROM sqlite_schema WHERE type = 'table'
+               AND name IN ('encrypted_blocks', 'relay_replica_deadlines',
+                            'undated_relay_replicas', 'expired_relay_replicas')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(invalid());
+        }
+        conn.prepare(
+            "SELECT blob_cid, chunk_index, byte_len, ciphertext FROM encrypted_blocks LIMIT 0",
+        )?;
+        Ok(Self { conn })
+    }
+
+    /// Visit the valid prefix of a copy without collecting the file in memory.
+    /// Consume the result only after checking for [`OfflineCopyStatus::Complete`].
+    ///
+    /// # Errors
+    /// Fails on invalid chunk counts, a database error or a visitor error.
+    pub fn visit_copy(
+        &self,
+        cid: &[u8; 32],
+        chunk_count: u32,
+        mut visit: impl FnMut(u32, &[u8]) -> Result<()>,
+    ) -> Result<OfflineCopyStatus> {
+        if !(1..=4096).contains(&chunk_count) {
+            return Err(VaultError::InvalidInput("invalid chunk count".into()));
+        }
+        if has_relay_record(&self.conn, cid)? {
+            return Ok(OfflineCopyStatus::Absent);
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT chunk_index,
+                    CASE WHEN typeof(ciphertext) = 'blob' AND typeof(byte_len) = 'integer'
+                         AND byte_len BETWEEN 1 AND ?2 AND length(ciphertext) = byte_len
+                         THEN ciphertext END
+             FROM encrypted_blocks WHERE blob_cid = ?1 ORDER BY chunk_index LIMIT ?3",
+        )?;
+        let mut rows = stmt.query(params![
+            cid.as_slice(),
+            i64::try_from(DEFAULT_MAX_CHUNK_BYTES).map_err(|_| VaultError::CounterOverflow)?,
+            chunk_count + 1
+        ])?;
+        let mut next = 0;
+        while let Some(row) = rows.next()? {
+            if next >= chunk_count || row.get_ref(0)? != ValueRef::Integer(i64::from(next)) {
+                return Ok(OfflineCopyStatus::Incomplete);
+            }
+            let ValueRef::Blob(chunk) = row.get_ref(1)? else {
+                return Ok(OfflineCopyStatus::Incomplete);
+            };
+            visit(next, chunk)?;
+            next += 1;
+        }
+        Ok(match next {
+            0 => OfflineCopyStatus::Absent,
+            n if n == chunk_count => OfflineCopyStatus::Complete,
+            _ => OfflineCopyStatus::Incomplete,
+        })
+    }
+}
+
 /// Main database file size before and after blockstore compaction.
 pub struct BlockStoreCompaction {
     /// Size before compaction in bytes.
@@ -2146,6 +2291,92 @@ fn set_file_permissions_0600(path: &Path) -> Result<()> {
 #[cfg(not(unix))]
 fn set_file_permissions_0600(_path: &Path) -> Result<()> {
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn offline_block_reader_checks_bounded_copies_without_changing_files() {
+    use OfflineCopyStatus::{Absent, Complete, Incomplete};
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("blocks");
+    let db = dir.join(BLOCKS_DB_FILENAME);
+    assert!(OfflineBlockReader::open(&dir).is_err());
+    assert!(!dir.exists());
+    let store = BlockStore::open_default(&dir).unwrap();
+    store.put_chunk(&[1; 32], 0, b"one").unwrap();
+    store.put_chunk(&[1; 32], 1, b"two").unwrap();
+    store.put_chunk(&[2; 32], 1, b"gap").unwrap();
+    store.put_opaque_replica(&[3; 32], &[b"relay"]).unwrap();
+    store
+        .put_offline_stage_chunk(&[4; 32], 0, b"stage")
+        .unwrap();
+    store.put_chunk(&[5; 32], 0, b"wrong size").unwrap();
+    store
+        .lock_conn()
+        .unwrap()
+        .execute(
+            "UPDATE encrypted_blocks SET byte_len = 1 WHERE blob_cid = ?1",
+            [[5u8; 32].as_slice()],
+        )
+        .unwrap();
+    drop(store);
+    fs::set_permissions(&db, fs::Permissions::from_mode(0o400)).unwrap();
+    let before = fs::read(&db).unwrap();
+    let reader = OfflineBlockReader::open(&dir).unwrap();
+    let mut seen = Vec::new();
+    let status = reader
+        .visit_copy(&[1; 32], 2, |index, chunk| {
+            seen.push((index, chunk.to_vec()));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(status, Complete);
+    assert_eq!(seen, [(0, b"one".to_vec()), (1, b"two".to_vec())]);
+    for count in [1, 3] {
+        assert_eq!(
+            reader.visit_copy(&[1; 32], count, |_, _| Ok(())).unwrap(),
+            Incomplete
+        );
+    }
+    for (key, expected) in [
+        (0, Absent),
+        (2, Incomplete),
+        (3, Absent),
+        (4, Absent),
+        (5, Incomplete),
+    ] {
+        assert_eq!(
+            reader
+                .visit_copy(&[key; 32], 1, |_, _| panic!("unexpected chunk"))
+                .unwrap(),
+            expected
+        );
+    }
+    drop(reader);
+    assert!(fs::read(&db).unwrap() == before);
+    assert_eq!(
+        fs::metadata(&db).unwrap().permissions().mode() & 0o777,
+        0o400
+    );
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+    let alias = root.path().join("alias");
+    symlink(&dir, &alias).unwrap();
+    assert!(OfflineBlockReader::open(&alias).is_err());
+    let link = root.path().join("linked.db");
+    fs::hard_link(&db, &link).unwrap();
+    assert!(OfflineBlockReader::open(&dir).is_err());
+    fs::remove_file(link).unwrap();
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let sidecar = dir.join(format!("{BLOCKS_DB_FILENAME}{suffix}"));
+        fs::write(&sidecar, b"keep").unwrap();
+        assert!(OfflineBlockReader::open(&dir).is_err());
+        assert_eq!(fs::read(&sidecar).unwrap(), b"keep");
+        fs::remove_file(sidecar).unwrap();
+    }
+    assert!(fs::read(&db).unwrap() == before);
 }
 
 #[test]

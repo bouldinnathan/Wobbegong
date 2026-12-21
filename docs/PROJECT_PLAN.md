@@ -853,9 +853,12 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
   builds can [check a stopped vault copy](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-a-stopped-vault-backup)
   without selecting or migrating it. The optional `--match-account` check
   rejected another account’s backup with the same passphrase. Neither
-  ID appeared in the output. A match cannot establish freshness,
-  attachment recovery or authority
-  to enroll another device. Safe transfer and recovery remain open.
+  ID appeared in the output. The optional [local DM file check](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-saved-dm-files-in-a-backup)
+  authenticates saved attachments under the backup’s recorded permissions.
+  A read-only trial counted two references to one file once, distinguished
+  an absent file from a damaged middle part and refused linked databases
+  and pending journals. The files and their modification times stayed intact.
+  Freshness, safe transfer and replacement device enrollment remain open.
 
 - [x] EXT-04 Expose a versioned carrier API and manual encrypted import and export. Support fragments, one-way delivery, delayed acknowledgments and duplicate rejection.
 

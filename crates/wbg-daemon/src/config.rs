@@ -1829,14 +1829,65 @@ pub fn verify_vault_copy_with_account(
     expected: Option<&wbg_crypto::AccountId>,
 ) -> Result<()> {
     let dir = fs::canonicalize(dir)?;
+    let _lease = lock_vault_copy(&dir)?;
+    Ok(VaultDb::verify_offline_with_account(
+        &dir, passphrase, expected,
+    )?)
+}
+
+/// Aggregate results for a stopped backup's active DM attachments.
+/// One file can occur in more than one message. The four outcome counts
+/// each refer to distinct files in the visited references.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Default)]
+pub struct OfflineMediaReport {
+    /// Active attachment references visited, including duplicates.
+    pub references: u32,
+    /// Complete local copies with authenticated chunks and matching digests.
+    pub verified: u32,
+    /// No local copy found. The original may never have been downloaded.
+    pub absent: u32,
+    /// A local copy was incomplete, malformed or failed authentication.
+    pub damaged: u32,
+    /// Files skipped because the remaining ciphertext budget was too small.
+    pub skipped: u32,
+    /// More active references existed beyond the scan limit.
+    pub truncated: bool,
+    /// Bytes submitted for verification, including attempts on damaged files.
+    pub checked_ciphertext_bytes: u64,
+}
+
+/// Checks a stopped Linux vault and up to 4,096 active DM attachment
+/// references, authenticating at most 256 MiB of local ciphertext. No
+/// downloads, migrations or repairs are performed. Inspect all outcomes
+/// and both limits before reporting coverage.
+///
+/// # Errors
+/// Fails on vault verification errors, unsupported or unsafe stores,
+/// unreadable records and conflicting attachment metadata.
+#[cfg(target_os = "linux")]
+pub fn verify_vault_copy_with_media(
+    dir: &Path,
+    passphrase: &[u8],
+    expected: Option<&wbg_crypto::AccountId>,
+) -> Result<OfflineMediaReport> {
+    for parent in dir.ancestors().filter(|p| !p.as_os_str().is_empty()) {
+        if !fs::symlink_metadata(parent)?.is_dir() {
+            return Err(DaemonError::InvalidInput("invalid backup directory".into()));
+        }
+    }
+    let dir = fs::canonicalize(dir)?;
+    let _lease = lock_vault_copy(&dir)?;
+    crate::media_inventory::verify_offline_media(&dir, passphrase, expected)
+}
+
+#[cfg(target_os = "linux")]
+fn lock_vault_copy(dir: &Path) -> Result<File> {
     // A complete cold copy has a daemon lock. Never create it or request
     // write access to a backup, including on read-only media.
     let file = open_local_file_for_read(&dir.join(DAEMON_LOCK_FILENAME))
         .map_err(|_| DaemonError::InvalidVaultLock)?;
-    let _lease = lock_profile_file(file)?;
-    Ok(VaultDb::verify_offline_with_account(
-        &dir, passphrase, expected,
-    )?)
+    lock_profile_file(file)
 }
 
 /// Changes the local vault passphrase while the daemon is stopped.

@@ -328,6 +328,10 @@ fn offline_verification_checks_all_pages_without_changing_the_vault() {
     assert!(matches!(verify(), Err(VaultError::NoLocalAccount)));
     let vault = VaultDb::open_existing(path, passphrase).unwrap();
     populate_canary_vault(&vault);
+    let mut live = sample_message("live", MessageScopeKind::Dm, "WBG0:bob_id", "fixture");
+    live.sender_id.clone_from(&live.scope_id);
+    live.attachments_json = r#"[{"blob_cid":"live"}]"#.into();
+    vault.put_message(&live).unwrap();
     drop(vault);
     // Bare verification still accepts a legacy nonempty account record.
     verify().unwrap();
@@ -345,6 +349,12 @@ fn offline_verification_checks_all_pages_without_changing_the_vault() {
             [expected.to_wbg0_string()],
         )
         .unwrap();
+        // A deleted message may still have stale references in an older backup.
+        conn.execute(
+            "UPDATE messages SET sender_id = scope_id, deleted = 1 WHERE message_id = 'msg-canary-1'",
+            [],
+        )
+        .unwrap();
         conn.execute_batch("DROP TABLE linked_routers;").unwrap();
     }
     fs::write(path.join(".vault-setup-salt"), salt).unwrap();
@@ -356,6 +366,21 @@ fn offline_verification_checks_all_pages_without_changing_the_vault() {
         VaultDb::verify_offline_with_account(path, passphrase, Some(&wbg_crypto::AccountId([18; 32]))),
         Err(VaultError::InvalidInput(reason)) if reason == "vault account mismatch"
     ));
+    assert!(matches!(
+        VaultDb::verify_offline_dm_attachments(path, passphrase, Some(&wbg_crypto::AccountId([18; 32])), 1,
+            |_| panic!("visited media for the wrong account")),
+        Err(VaultError::InvalidInput(reason)) if reason == "vault account mismatch"
+    ));
+    let mut visited = 0;
+    let truncated =
+        VaultDb::verify_offline_dm_attachments(path, passphrase, Some(&expected), 1, |raw| {
+            assert!(raw == r#"{"blob_cid":"live"}"#);
+            visited += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(visited, 1);
+    assert!(!truncated, "deleted attachment was included");
     assert!(snapshot() == before, "account matching changed the profile");
     for suffix in ["-journal", "-wal", "-shm"] {
         let journal = path.join(format!("{VAULT_DB_FILENAME}{suffix}"));

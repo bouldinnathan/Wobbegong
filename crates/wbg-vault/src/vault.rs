@@ -845,6 +845,39 @@ impl VaultDb {
         passphrase: &[u8],
         expected: Option<&wbg_crypto::AccountId>,
     ) -> Result<()> {
+        let conn = Self::open_verified_offline(dir, passphrase, expected)?;
+        conn.close().map_err(|(_, err)| err.into())
+    }
+
+    /// Checks a stopped vault as in [`Self::verify_offline_with_account`], then
+    /// visits active DM attachment references on that same read-only connection.
+    /// Hold the exclusive daemon directory lease throughout. The callback must
+    /// validate each borrowed JSON object and keep its media keys private.
+    /// Returns true if more references exist beyond the limit.
+    ///
+    /// # Errors
+    /// Fails on verification errors, an unsupported or unreadable attachment
+    /// inventory, or a callback error. No migration or repair is attempted.
+    #[cfg(target_os = "linux")]
+    pub fn verify_offline_dm_attachments(
+        dir: &Path,
+        passphrase: &[u8],
+        expected: Option<&wbg_crypto::AccountId>,
+        limit: u32,
+        visit: impl FnMut(&str) -> Result<()>,
+    ) -> Result<bool> {
+        let conn = Self::open_verified_offline(dir, passphrase, expected)?;
+        let truncated = Self::visit_dm_attachments_on(&conn, None, limit, visit)?;
+        conn.close().map_err(|(_, err)| err)?;
+        Ok(truncated)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open_verified_offline(
+        dir: &Path,
+        passphrase: &[u8],
+        expected: Option<&wbg_crypto::AccountId>,
+    ) -> Result<Connection> {
         Self::require_existing_files(dir)?;
         let dir = fs::canonicalize(dir)?;
         require_no_sidecars(&dir)?;
@@ -860,11 +893,10 @@ impl VaultDb {
             return Err(VaultError::NoLocalAccount);
         }
         verify_offline_pages(&conn)?;
-        conn.close().map_err(|(_, err)| err)?;
         if expected.is_some_and(|id| id.to_wbg0_string() != account) {
             return Err(VaultError::InvalidInput("vault account mismatch".into()));
         }
-        Ok(())
+        Ok(conn)
     }
 
     /// Re-encrypts an existing vault without changing its identity or salt.
@@ -4023,11 +4055,20 @@ impl VaultDb {
         &self,
         contact_id: Option<&str>,
         limit: u32,
-        mut visit: impl FnMut(&str) -> Result<()>,
+        visit: impl FnMut(&str) -> Result<()>,
     ) -> Result<bool> {
         let conn = self.lock_conn()?;
+        Self::visit_dm_attachments_on(&conn, contact_id, limit, visit)
+    }
+
+    fn visit_dm_attachments_on(
+        conn: &Connection,
+        contact_id: Option<&str>,
+        limit: u32,
+        mut visit: impl FnMut(&str) -> Result<()>,
+    ) -> Result<bool> {
         let (scan, filter) = if let Some(id) = contact_id {
-            if Self::read_dm_removed(&conn, id)?
+            if Self::read_dm_removed(conn, id)?
                 || !conn.query_row(
                     "SELECT EXISTS(SELECT 1 FROM contacts WHERE contact_id = ?1)",
                     [id],
@@ -4046,9 +4087,14 @@ impl VaultDb {
                  AND NOT EXISTS (SELECT 1 FROM removed_dm_contacts r WHERE r.contact_id = m.scope_id)",
             )
         };
+        // json_each also walks objects, including an empty object with no rows.
+        // Surface an invalid container as one rejected row instead of skipping it.
         let sql = format!(
             "SELECT a.value, a.type
-             FROM messages m {scan} CROSS JOIN json_each(m.attachments_json) a
+             FROM messages m {scan} CROSS JOIN json_each(
+                 CASE WHEN json_valid(m.attachments_json) AND json_type(m.attachments_json) = 'array'
+                      THEN m.attachments_json ELSE 'null' END
+             ) a
              WHERE m.scope_kind = 'dm' AND m.deleted = 0 AND m.attachments_json NOT IN ('', '[]')
                AND m.sender_id IN (m.scope_id, (SELECT account_id FROM local_account WHERE singleton_id = 1))
                {filter}

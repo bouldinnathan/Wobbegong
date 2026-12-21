@@ -306,11 +306,42 @@ Any intact account using that passphrase could pass. If the ID does
 not match, keep both copies and check which profile you backed up.
 
 The check reads the encrypted database without opening a live session.
-It leaves the backup untouched and keeps your usual vault selected. It
-cannot confirm that the backup is current, recover a lost device or check
-the separate attachment store. Never start a second live copy of a profile.
+It leaves the backup untouched and keeps your usual vault selected.
+It cannot confirm that a backup is current or recover a lost device.
+Never start a second live copy of a profile.
 If a journal is present, keep it with the backup and make a new copy after
 a clean shutdown of the original. Never delete the journal to force a pass.
+
+### Check saved DM files in a backup
+
+The database check alone skips attachments. To include files saved on
+this device, keep `blocks/blocks.db` with the stopped profile and use
+the backup folder again. Choose the directory directly, without links.
+
+```sh
+printf 'Backup folder: ' && IFS= read -r backup && [ -n "$backup" ] && wbg vault verify "$backup" --match-account --local-dm-media
+```
+
+The check uses the DM references and permissions recorded in the backup.
+It authenticates local file parts and checks the whole file without
+contacting routers, writing decrypted files or printing names or keys.
+Two messages pointing to the same file count as two references and one
+file. Deleted messages, removed contacts, Spaces and hosted copies are
+outside this check. If there are no eligible references the media store
+is left unopened.
+
+| Result | What to do |
+| --- | --- |
+| Verified | These files were readable in this copy. Keep the original until you have a recovery plan. |
+| Absent | The file may never have been saved locally. While you still have access, use **Keep offline** in the original client, then make a fresh stopped backup. |
+| Damaged or incomplete | Keep all copies. Check another backup or an authorized source for a readable copy. |
+| Skipped or truncated | The scan covered at most 4,096 recent references and checked at most 256 MiB of encrypted file data. Remaining files are unverified. |
+
+Exit status `0` means the requested checks completed without a reported
+gap. Status `1` means at least one file was unavailable, damaged or skipped,
+or the reference list was truncated. Status `2` means the check could
+not finish. Incompatible stores, conflicting references and files
+over 64 MiB including encryption tags can prevent the scan from finishing.
 
 ### Change a vault passphrase
 

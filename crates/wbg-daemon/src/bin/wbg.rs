@@ -861,7 +861,12 @@ fn read_hidden_passphrase(prompt: &str) -> Result<Zeroizing<String>, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn verify_vault_command(dir: &Path, match_account: bool) -> Result<ExitCode, String> {
+fn verify_vault_command(dir: &Path, options: &[String]) -> Result<ExitCode, String> {
+    let match_account = options.iter().any(|flag| flag == "--match-account");
+    let media = options.iter().any(|flag| flag == "--local-dm-media");
+    if options.len() != usize::from(match_account) + usize::from(media) {
+        return Err("Use --match-account and --local-dm-media at most once each after the backup directory.".into());
+    }
     if !io::stdin().is_terminal() {
         return Err("Use a private interactive terminal. Piped passphrases are disabled.".into());
     }
@@ -887,18 +892,75 @@ fn verify_vault_command(dir: &Path, match_account: bool) -> Result<ExitCode, Str
     if !valid_passphrase_input(&passphrase) {
         return Err("Enter a nonempty passphrase of at most 4096 bytes.".into());
     }
-    wbg_daemon::config::verify_vault_copy_with_account(dir, passphrase.as_bytes(), expected.as_ref()).map_err(|error| match error {
+    let checked = if media {
+        wbg_daemon::config::verify_vault_copy_with_media(
+            dir,
+            passphrase.as_bytes(),
+            expected.as_ref(),
+        )
+        .map(Some)
+    } else {
+        wbg_daemon::config::verify_vault_copy_with_account(
+            dir,
+            passphrase.as_bytes(),
+            expected.as_ref(),
+        )
+        .map(|()| None)
+    };
+    let report = checked.map_err(|error| match error {
         DaemonError::DataDirInUse => "This vault is in use. Choose a separate copy made while Wobbegong was stopped.",
         DaemonError::InvalidVaultLock => "Cannot lock this backup. Check that it includes the original private daemon.lock file and belongs to this Linux user.",
         DaemonError::InvalidInput(reason) if reason == "pending vault journal" =>
             "A vault journal is present. Keep the files together. Make a new copy after a clean shutdown. Do not remove the journal.",
         DaemonError::InvalidInput(reason) if reason == "vault account mismatch" =>
             "This backup does not match the expected account ID. Keep all copies and check the ID and backup folder.",
+        DaemonError::InvalidInput(reason) if reason == "pending blockstore journal" =>
+            "The media store has a pending journal. Preserve it and make a new copy after a clean shutdown.",
+        DaemonError::InvalidInput(reason) if reason == "invalid backup directory" =>
+            "Choose the backup directory directly. A linked folder cannot be used for an attachment check.",
+        DaemonError::InvalidInput(reason) if reason == "invalid backup blockstore" =>
+            "Could not read the backup media store safely. Check for links, incomplete copies or an unsupported format. Keep the original.",
+        DaemonError::InvalidInput(reason) if reason == "inconsistent DM attachment metadata" =>
+            "The backup contains inconsistent or unsupported DM attachment details. Keep all copies. The media check could not finish.",
         DaemonError::InvalidPassphrase => "Could not unlock this copy. Check the backup passphrase and matching vault.db and vault.salt. Keep the original files.",
         _ => "Could not verify the encrypted database and account. Keep all copies and check the backup source and app version.",
     })?;
     if match_account {
         println!("The backup matches the expected account ID.");
+    }
+    if let Some(scan) = report {
+        println!("Encrypted database integrity and account check passed.");
+        println!(
+            "DM attachments across {} references, counting each file once\n{} verified, {} absent, {} damaged or incomplete, {} skipped\n{} encrypted bytes checked",
+            scan.references,
+            scan.verified,
+            scan.absent,
+            scan.damaged,
+            scan.skipped,
+            scan.checked_ciphertext_bytes,
+        );
+        if scan.references == 0 {
+            println!("No eligible DM attachments found. The media store was not examined.");
+        }
+        if scan.absent > 0 {
+            println!("Absent files may never have been saved on this device.");
+        }
+        if scan.truncated {
+            println!("Only the newest 4,096 attachment references were examined.");
+        }
+        if scan.skipped > 0 {
+            println!("Some files exceeded the remaining 256 MiB scan budget.");
+        }
+        println!(
+            "This checks active DM references in the backup only. Backup age, Spaces and device recovery remain unchecked."
+        );
+        if scan.truncated || scan.skipped + scan.absent + scan.damaged > 0 {
+            eprintln!(
+                "The local attachment check is incomplete. Keep the original and all backup copies."
+            );
+            return Ok(ExitCode::FAILURE);
+        }
+        return Ok(ExitCode::SUCCESS);
     }
     println!(
         "Encrypted database integrity and account check passed. This does not check attachments, backup age or device recovery."
@@ -3704,8 +3766,9 @@ fn usage_text() -> &'static str {
         "  vault list                List local vault files without starting the daemon\n",
         "  vault list --selected     Inspect the vault selected by the launcher\n",
         "  vault list --under <DIR>  Search a chosen folder and nearby subfolders\n",
-        "  vault verify <DIR> [--match-account]  Check a stopped vault backup without modifying it (Linux)\n",
+        "  vault verify <DIR> [--match-account] [--local-dm-media]  Check a stopped Linux backup read-only\n",
         "    --match-account         Privately enter the original WBG0 account ID to confirm the backup matches\n",
+        "    --local-dm-media        Check saved DM files offline, up to 4,096 references and 256 MiB\n",
         "  vault remember <DIR>     Use an existing vault folder by default\n",
         "  vault forget             Resume automatic discovery on the next start\n",
         "  account create --alias <ALIAS> [--passphrase-stdin]\n",
@@ -4187,16 +4250,15 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
     if args.first().is_some_and(|arg| arg == "vault") {
         let (inventory, scan_complete) = match args.as_slice() {
             [_, action, dir, options @ ..] if action == "verify"
-                && !dir.is_empty() && dir != "--match-account"
-                && (options.is_empty() || matches!(options, [flag] if flag == "--match-account"))
+                && !dir.is_empty() && !dir.starts_with("--")
                 && explicit.is_none() && profile.is_none() => {
                 #[cfg(target_os = "linux")]
-                return verify_vault_command(Path::new(dir), !options.is_empty());
+                return verify_vault_command(Path::new(dir), options);
                 #[cfg(not(target_os = "linux"))]
                 return Err("Offline vault verification is available on Linux.".into());
             }
             [_, action, ..] if action == "verify" => {
-                return Err("Usage: wbg vault verify DIR [--match-account]. Choose the backup directory explicitly. Enter the account ID and passphrase only at hidden prompts.".into());
+                return Err("Usage: wbg vault verify DIR [--match-account] [--local-dm-media]. Choose the backup directory explicitly. Enter the account ID and passphrase only at hidden prompts.".into());
             }
             [_, list] if list == "list" => {
                 (DaemonConfig::list_local_vaults(explicit, profile.as_deref()), None)

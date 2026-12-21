@@ -26,6 +26,146 @@ const LOCAL_COPY_SCAN_ROWS: u32 = PAGE_SIZE * 8;
 const CLEANUP_BATCH_SIZE: usize = 128;
 const ESTIMATE_REFERENCES: u32 = 4096;
 
+#[cfg(target_os = "linux")]
+struct BackupFile {
+    cap: wbg_crypto::AttachmentCapability,
+    digest: Option<[u8; 32]>,
+}
+
+/// The caller holds the stopped profile's exclusive lease for both readers.
+#[cfg(target_os = "linux")]
+pub(crate) fn verify_offline_media(
+    dir: &std::path::Path,
+    passphrase: &[u8],
+    expected: Option<&wbg_crypto::AccountId>,
+) -> Result<crate::config::OfflineMediaReport> {
+    use wbg_vault::blockstore::OfflineBlockReader;
+
+    // Keep the newest-reference order for the byte budget. Validate all
+    // duplicate references before trusting a file, including a digest that
+    // appears only on an older message. Never retain filenames or labels.
+    let mut files = Vec::<BackupFile>::new();
+    let mut by_cid = HashMap::<_, usize>::new();
+    let mut report = crate::config::OfflineMediaReport::default();
+    report.truncated = wbg_vault::VaultDb::verify_offline_dm_attachments(
+        dir,
+        passphrase,
+        expected,
+        ESTIMATE_REFERENCES,
+        |raw| {
+            let invalid = || VaultError::InvalidInput("inconsistent DM attachment metadata".into());
+            let att: AttachmentRef = serde_json::from_str(raw).map_err(|_| invalid())?;
+            let mut cap = crate::media_repair::repair_capability(&att).map_err(|_| invalid())?;
+            cap.mime = String::new();
+            let digest = att
+                .sha256_or_b3
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+                .map(parse_wbg0_or_hex_32)
+                .transpose()
+                .map_err(|_| invalid())?;
+            report.references += 1;
+            if let Some(&index) = by_cid.get(&cap.blob_cid) {
+                let prior = &mut files[index];
+                if !bool::from(
+                    prior
+                        .cap
+                        .media_key
+                        .as_bytes()
+                        .ct_eq(cap.media_key.as_bytes()),
+                ) || prior.cap.total_bytes != cap.total_bytes
+                    || prior.cap.chunk_count != cap.chunk_count
+                    || prior.digest.zip(digest).is_some_and(|(a, b)| a != b)
+                {
+                    return Err(invalid());
+                }
+                prior.digest = prior.digest.or(digest);
+            } else {
+                by_cid.insert(cap.blob_cid, files.len());
+                files.push(BackupFile { cap, digest });
+            }
+            Ok(())
+        },
+    )?;
+    if files.is_empty() {
+        return Ok(report);
+    }
+    let reader = match OfflineBlockReader::open(&dir.join("blocks")) {
+        Ok(reader) => reader,
+        Err(VaultError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            report.absent = files.len() as u32;
+            return Ok(report);
+        }
+        Err(VaultError::InvalidInput(reason)) if reason == "pending blockstore journal" => {
+            return Err(DaemonError::InvalidInput(reason));
+        }
+        Err(_) => {
+            return Err(DaemonError::InvalidInput(
+                "invalid backup blockstore".into(),
+            ));
+        }
+    };
+    for file in files {
+        verify_backup_file(&reader, &file, &mut report)?;
+    }
+    Ok(report)
+}
+
+#[cfg(target_os = "linux")]
+fn verify_backup_file(
+    reader: &wbg_vault::blockstore::OfflineBlockReader,
+    file: &BackupFile,
+    report: &mut crate::config::OfflineMediaReport,
+) -> Result<()> {
+    use wbg_vault::blockstore::OfflineCopyStatus;
+    use zeroize::Zeroizing;
+
+    const BUDGET: u64 = 256 * crate::config::BYTES_PER_MIB;
+    let cap = &file.cap;
+    // Geometry was validated by repair_capability. Do not start a file we
+    // cannot finish. Charge actual bytes even if a malformed chunk is larger.
+    let extent = cap.total_bytes + u64::from(cap.chunk_count) * TAG_BYTES as u64;
+    if extent > BUDGET - report.checked_ciphertext_bytes {
+        report.skipped += 1;
+        return Ok(());
+    }
+    let mut ciphertext = blake3::Hasher::new();
+    let mut plaintext = file.digest.map(|_| blake3::Hasher::new());
+    let result = reader.visit_copy(cap.blob_cid.as_bytes(), cap.chunk_count, |index, chunk| {
+        if chunk.len() as u64 > BUDGET - report.checked_ciphertext_bytes {
+            // A file with the declared chunk lengths would have fit.
+            return Err(VaultError::ChunkTooLarge);
+        }
+        report.checked_ciphertext_bytes += chunk.len() as u64;
+        let part = Zeroizing::new(
+            wbg_crypto::decrypt_media_chunk(cap, index, chunk)
+                .map_err(|_| VaultError::Crypto("invalid backup chunk".into()))?,
+        );
+        ciphertext.update(chunk);
+        if let Some(hash) = &mut plaintext {
+            hash.update(&part);
+        }
+        Ok(())
+    });
+    match result {
+        Ok(OfflineCopyStatus::Absent) => report.absent += 1,
+        Ok(OfflineCopyStatus::Complete)
+            if ciphertext.finalize().as_bytes() == cap.blob_cid.as_bytes()
+                && plaintext.map(|hash| *hash.finalize().as_bytes()) == file.digest =>
+        {
+            report.verified += 1;
+        }
+        Ok(OfflineCopyStatus::Incomplete | OfflineCopyStatus::Complete)
+        | Err(VaultError::ChunkTooLarge | VaultError::Crypto(_)) => report.damaged += 1,
+        Err(_) => {
+            return Err(DaemonError::InvalidInput(
+                "invalid backup blockstore".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DmStorageEstimateRequest {
