@@ -138,6 +138,7 @@ import java.util.Locale;
 import org.wobbegong.android.test.AppUpdates.Policy;
 import org.wobbegong.android.test.DocumentExport.Source;
 import org.wobbegong.android.test.MainActivity.TransferPolicy;
+import org.wobbegong.android.test.MainActivity.RestartRequest;
 public class Check {
     private static void documentExports() throws IOException {
         String base = "/android/video-export/";
@@ -262,6 +263,16 @@ public class Check {
         assert !TransferPolicy.network(true, true, false, false, false);
         assert !TransferPolicy.network(true, true, true, true, false);
         assert !TransferPolicy.network(true, true, true, false, true);
+        String restart = "/android/restart-network";
+        assert RestartRequest.allowed(true, true, true, false, "GET", restart, null, null);
+        assert !RestartRequest.allowed(false, true, true, false, "GET", restart, null, null);
+        assert !RestartRequest.allowed(true, false, true, false, "GET", restart, null, null);
+        assert !RestartRequest.allowed(true, true, false, false, "GET", restart, null, null);
+        assert !RestartRequest.allowed(true, true, true, true, "GET", restart, null, null);
+        assert !RestartRequest.allowed(true, true, true, false, "POST", restart, null, null);
+        assert !RestartRequest.allowed(true, true, true, false, "GET", restart + "/", null, null);
+        assert !RestartRequest.allowed(true, true, true, false, "GET", restart, "", null);
+        assert !RestartRequest.allowed(true, true, true, false, "GET", restart, null, "");
         String updates = "/android/version-updates";
         assert Policy.canOpen(true, true, true, true, "GET", updates, null, null);
         assert !Policy.canOpen(false, true, true, true, "GET", updates, null, null);

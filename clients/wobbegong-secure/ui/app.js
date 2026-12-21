@@ -15786,7 +15786,7 @@
     state.networkSaving = saving;
     if (saving) {
       el("network-mode").disabled = el("network-strict").disabled = el("save-network").disabled = true;
-      renderWifiSearch();
+      renderAndroidNetworkControls();
     }
     if (scan) el("scan-routers").disabled = true;
     try {
@@ -15819,7 +15819,7 @@
       if (request === state.networkRequest) {
         state.networkSaving = false;
         state.networkBusy = false;
-        renderWifiSearch();
+        renderAndroidNetworkControls();
         el("network-mode").disabled = el("network-strict").disabled = el("scan-routers").disabled = false;
         el("save-network").disabled = !networkChanged();
         if (!document.hidden && needsNetworkPoll()) {
@@ -15829,11 +15829,16 @@
     }
   }
 
+  function visibleAndroidTap(event) {
+    const button = event.currentTarget;
+    return androidWebView && event.isTrusted && document.visibilityState === "visible" &&
+      document.hasFocus() && button.isConnected && !button.disabled && !button.closest(".hidden, [inert]") &&
+      button.getClientRects().length && getComputedStyle(button).visibility === "visible";
+  }
+
   function openAndroidUpdates(event) {
     const button = event.currentTarget;
-    if (!androidTrialUpdates || !event.isTrusted || document.visibilityState !== "visible" ||
-        !document.hasFocus() || !button.isConnected || button.disabled || button.closest(".hidden, [inert]") ||
-        !button.getClientRects().length || getComputedStyle(button).visibility !== "visible") return;
+    if (!androidTrialUpdates || !visibleAndroidTap(event)) return;
     if (button === el("gate-updates")) {
       if (state.unlocked || activeModal || !el("modal-backdrop").classList.contains("hidden") ||
           !el("vault-gate-panel").contains(button)) return;
@@ -15865,8 +15870,17 @@
     el("android-wifi-scan").disabled = false;
   }
 
-  function renderWifiSearch() {
+  function androidRestartAllowed() {
+    return androidWebView && state.unlocked && activeModal === el("modal-mesh") &&
+      state.network?.restart_required === true && !networkChanged() && !state.networkSaving;
+  }
+
+  function renderAndroidNetworkControls() {
     if (!androidWebView) return;
+    el("android-network-restart").classList.toggle("hidden", !androidRestartAllowed());
+    el("network-restart").textContent = networkChanged()
+      ? "Save your latest choices before restarting. Current connections are unchanged."
+      : "Restart Wobbegong to apply the saved settings. You'll need to unlock your vault again.";
     const eligible = wifiSearchAllowed();
     if (!eligible) clearWifiScan();
     el("android-wifi-search").classList.toggle("hidden", !eligible);
@@ -16114,7 +16128,7 @@
 
   function renderNetwork() {
     const data = state.network;
-    renderWifiSearch();
+    renderAndroidNetworkControls();
     renderNetworkDiagnostics(data?.diagnostics);
     renderNetworkModeHelp();
     el("mesh-network").classList.toggle("hidden", !data);
@@ -18067,7 +18081,7 @@
     // Server Domain & Mesh Modal
     el("network-form").addEventListener("change", () => {
       renderNetworkModeHelp();
-      renderWifiSearch();
+      renderAndroidNetworkControls();
       el("save-network").disabled = state.networkSaving || !networkChanged();
     });
     el("network-form").addEventListener("submit", event => {
@@ -18076,6 +18090,11 @@
     });
     el("scan-routers").addEventListener("click", () => refreshNetwork("scan"));
     if (androidWebView) {
+      el("android-network-restart").addEventListener("click", event => {
+        if (androidRestartAllowed() && visibleAndroidTap(event)) {
+          window.location.assign("/android/restart-network");
+        }
+      });
       el("android-wifi-scan").addEventListener("click", startWifiScan);
       document.addEventListener("wbg-wifi-scan-check", event => {
         const scan = wifiScan;
@@ -18590,7 +18609,7 @@
     el("btn-youtube-watch-resync").addEventListener("click", () => requestWatchPlayback(youtubeReview?.watch));
     el("btn-youtube-watch-stop").addEventListener("click", () => stopYouTubeWatch(youtubeReview));
     document.addEventListener("visibilitychange", () => {
-      renderWifiSearch();
+      renderAndroidNetworkControls();
       if (!document.hidden) refreshQuietHours();
       if (savedVideoPreview) renderSavedVideoStorage(savedVideoPreview);
       if (document.hidden) {

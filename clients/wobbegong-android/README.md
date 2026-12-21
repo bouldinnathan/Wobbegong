@@ -19,7 +19,11 @@ build with **Router only** and a running [Linux router](../../packaging/wobbegon
 2. On the phone, unlock the vault or create a test account with **Relay host**
    blank. Open **Chats → NET**. Choose **Router only** and tap **Save for next
    launch**. Leave the two-router requirement off for a single-router trial.
-3. Return to the Android home screen, reopen Wobbegong and unlock. Under
+3. On current development builds, tap **Restart now** and confirm.
+   Restarting ends calls, clears unsent drafts and locks the vault.
+   If you need to finish something first, cancel and restart later.
+   On an older build, return to the Android home screen and reopen
+   Wobbegong. Unlock your vault. Under
    **Chats → NET → Home relay**, enter the Linux computer’s LAN or VPN address,
    such as `192.168.1.50`. The default is TCP 19410. For a different port,
    enter an address such as `192.168.1.50:20000`. Tap **Connect to relay**.
@@ -29,7 +33,8 @@ build with **Router only** and a running [Linux router](../../packaging/wobbegon
 
 Wobbegong stops the engine when you leave the app. Reopen and unlock to
 reconnect to the saved router. To stop mesh connections, select **Offline**,
-save and reopen. The phone needs no inbound port forwarding. Physical
+save and restart. Saving alone leaves the active connection unchanged.
+The phone needs no inbound port forwarding. Physical
 GrapheneOS testing is still pending.
 
 ### Find your first router on Wi-Fi

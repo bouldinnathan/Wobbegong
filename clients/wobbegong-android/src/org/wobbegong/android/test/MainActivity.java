@@ -1,6 +1,7 @@
 package org.wobbegong.android.test;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -59,6 +60,7 @@ public final class MainActivity extends Activity {
     private boolean updatesAvailable;
     private Session active;
     private WebView webView;
+    private AlertDialog restartPrompt;
     private Runnable startupTimeout;
     private Runnable unregisterSystemBack;
 
@@ -109,6 +111,10 @@ public final class MainActivity extends Activity {
     }
 
     private void stopClient() {
+        if (restartPrompt != null) {
+            restartPrompt.dismiss();
+            restartPrompt = null;
+        }
         documentExport.cancelWrite();
         cancelStartupTimeout();
         Session previous = active;
@@ -245,6 +251,39 @@ public final class MainActivity extends Activity {
             && view.getUrl() != null && isEngineOrigin(Uri.parse(view.getUrl()), session.uiPort);
     }
 
+    static final class RestartRequest {
+        static final String PATH = "/android/restart-network";
+
+        static boolean allowed(boolean current, boolean mainFrame, boolean gesture, boolean redirect,
+                               String method, String path, String query, String fragment) {
+            return current && mainFrame && gesture && !redirect && "GET".equals(method)
+                && PATH.equals(path) && query == null && fragment == null;
+        }
+    }
+
+    private void confirmNetworkRestart(WebView view, Session session) {
+        if (!currentPage(view, session) || restartPrompt != null) return;
+        AlertDialog prompt = new AlertDialog.Builder(this)
+            .setTitle("Apply saved network settings?")
+            .setMessage("Restarting ends calls, clears unsent drafts and locks your vault. "
+                + "Save anything you need first. Unlock again after the restart.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Restart now", (dialog, which) -> {
+                if (restartPrompt != dialog || !currentPage(view, session)) return;
+                restartPrompt = null;
+                stopClient();
+                // The single native worker waits for the old engine to exit.
+                startClient();
+            })
+            .create();
+        prompt.setOnDismissListener(dialog -> {
+            if (restartPrompt == dialog) restartPrompt = null;
+        });
+        prompt.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        restartPrompt = prompt;
+        prompt.show();
+    }
+
     // Only accept a foreground top-level tap on the paired engine's own page.
     // A native prompt confirms the interface. Recheck eligibility after it closes
     // because the WebView can lock or discard the request while the prompt is up.
@@ -346,6 +385,14 @@ public final class MainActivity extends Activity {
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 if (!isEngineOrigin(uri, port)) return true;
+                if (RestartRequest.PATH.equals(uri.getEncodedPath())) {
+                    if (RestartRequest.allowed(currentPage(v, session), request.isForMainFrame(),
+                            request.hasGesture(), request.isRedirect(), request.getMethod(),
+                            uri.getEncodedPath(), uri.getEncodedQuery(), uri.getEncodedFragment())) {
+                        v.post(() -> confirmNetworkRestart(v, session));
+                    }
+                    return true;
+                }
                 if ("/android/version-updates".equals(uri.getEncodedPath())) {
                     if (!request.isRedirect() && AppUpdates.Policy.canOpen(updatesAvailable,
                             currentPage(v, session), request.isForMainFrame(), request.hasGesture(),

@@ -446,6 +446,12 @@ for interrupted downloads, blocked installs, storage and package conflicts.
 The signed APK, Android startup recovery and in-place installation still
 need a device trial.
 
+After saving network settings, the Android trial offers **Restart now**
+with a confirmation that calls end, unsent drafts clear and the vault
+locks. A Linux-hosted Android engine reopened locked with Router only
+active and the same test vault. The native confirmation and app lifecycle
+still need a physical device check.
+
 The Android trial offers a [single Wi-Fi search](../clients/wobbegong-android/README.md#find-your-first-router-on-wi-fi)
 for the first router. The phone asks before broadcasting on its default
 Wi-Fi interface. Replies only suggest an address for fingerprint review.
