@@ -255,6 +255,12 @@ error there. If the browser limit is reached, disconnect an unused browser
 first. Run `wbg ui sessions` on the host to check the list. Use the same
 vault options as above.
 
+The development pairing page uses your browser's preferred supported
+language, English or Spanish. Other languages fall back to English.
+Instructions, errors and the opening page use text built into Wobbegong.
+The commands and one-time code work the same way in both languages.
+The main app still opens in English.
+
 Video range playback requires service workers. Keep the original browser
 account vault and passphrase. Another device cannot reset them.
 

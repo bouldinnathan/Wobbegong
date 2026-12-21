@@ -83,7 +83,7 @@ const UI_SESSION_ID_HEX_LEN: usize = 16;
 const MAX_PAIRED_BROWSERS: usize = 16;
 const BROWSER_DISCONNECT_ROUTE: [&str; 4] = ["api", "v1", "ui", "disconnect-browser"];
 const PAIRING_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
-const PAIRING_HEAD: &str = r#"<!doctype html><html lang="en"><head>
+const PAIRING_HEAD: &str = r#"<head>
 <meta charset="utf-8"><meta name="color-scheme" content="dark light">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%2310b981' d='M16 2L5 7v9q0 10 11 14 11-4 11-14V7z'/%3E%3C/svg%3E">
@@ -1162,7 +1162,8 @@ async fn serve_ui_gateway_request(
         let head_only = parsed.method == "HEAD";
         match seg_refs.as_slice() {
             ["pair"] if matches!(state.access, UiAccess::Pairing(_)) => {
-                return write_pairing_page(stream, head_only, None).await;
+                return write_pairing_page(stream, head_only, pairing_text(&parsed.headers), None)
+                    .await;
             }
             ["video-session.js"] if matches!(state.access, UiAccess::Pairing(_)) => {
                 return write_ui_static_response(
@@ -1195,7 +1196,13 @@ async fn serve_ui_gateway_request(
             [] | ["index.html"] => {
                 if !state.can_load_index(&parsed.headers) {
                     if matches!(state.access, UiAccess::Pairing(_)) {
-                        return write_pairing_page(stream, head_only, None).await;
+                        return write_pairing_page(
+                            stream,
+                            head_only,
+                            pairing_text(&parsed.headers),
+                            None,
+                        )
+                        .await;
                     }
                     return write_ui_json_response(
                         stream,
@@ -1472,6 +1479,115 @@ enum PairingIssue {
     BrowserLimit,
 }
 
+// Pairing is available before the app loads. The request can only select
+// a built-in set of strings, never supply content for the page.
+struct PairingText {
+    lang: &'static str,
+    heading: &'static str,
+    command_help: &'static str,
+    code_help: &'static str,
+    label: &'static str,
+    input_title: &'static str,
+    connect: &'static str,
+    help: &'static str,
+    path_help: &'static str,
+    service_help: &'static str,
+    rejected: &'static str,
+    limit: &'static str,
+    opening: &'static str,
+    storage_help: &'static str,
+    retry: &'static str,
+}
+
+const PAIRING_EN: PairingText = PairingText {
+    lang: "en",
+    heading: "Connect this browser",
+    command_help: "Open a terminal on the computer running Wobbegong and run this command.",
+    code_help: "Paste all 64 characters of the single-use code. It expires in five minutes.",
+    label: "Browser access code",
+    input_title: "Paste all 64 characters of your browser access code",
+    connect: "Connect browser",
+    help: "Help getting a code",
+    path_help: "Use the same user account and vault options you used to start Wobbegong. If Linux cannot find the command, try the full path.",
+    service_help: "If you selected a vault for the headless service, use this command instead.",
+    rejected: "The code is invalid or expired. Get a new code from the terminal.",
+    limit: "The browser limit was reached. Disconnect an unused browser before trying again. Run this command on the host to see connected browsers.",
+    opening: "Opening Wobbegong",
+    storage_help: "If this page stays open, enable cookies and site storage for this address, then",
+    retry: "pair again",
+};
+
+const PAIRING_ES: PairingText = PairingText {
+    lang: "es",
+    heading: "Conectar este navegador",
+    command_help: "Abre una terminal en el equipo donde se ejecuta Wobbegong y ejecuta este comando.",
+    code_help: "Pega los 64 caracteres del código de un solo uso. Caduca en cinco minutos.",
+    label: "Código de acceso del navegador",
+    input_title: "Pega los 64 caracteres del código de acceso del navegador",
+    connect: "Conectar navegador",
+    help: "Cómo obtener un código",
+    path_help: "Usa la misma cuenta de usuario y las mismas opciones de la bóveda que usaste al iniciar Wobbegong. Si Linux no encuentra el comando, prueba con la ruta completa.",
+    service_help: "Si elegiste una bóveda para el servicio sin interfaz gráfica, usa este comando en su lugar.",
+    rejected: "El código no es válido o ha caducado. Obtén uno nuevo en la terminal.",
+    limit: "Se alcanzó el límite de navegadores. Desconecta uno que ya no uses antes de volver a intentarlo. Para ver los navegadores conectados, ejecuta este comando en el equipo donde se ejecuta Wobbegong.",
+    opening: "Abriendo Wobbegong",
+    storage_help: "Si esta página sigue abierta, permite las cookies y el almacenamiento de datos para esta dirección y",
+    retry: "vuelve a conectar el navegador",
+};
+
+fn pairing_quality(parameter: &str) -> Option<u16> {
+    let (name, value) = parameter.trim().split_once('=')?;
+    if !name.eq_ignore_ascii_case("q") {
+        return None;
+    }
+    let (whole, decimals) = value.split_once('.').unwrap_or((value, ""));
+    if decimals.len() > 3 || !decimals.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut quality = 0;
+    for (digit, weight) in decimals.bytes().zip([100, 10, 1]) {
+        quality += u16::from(digit - b'0') * weight;
+    }
+    match whole {
+        "0" => Some(quality),
+        "1" if quality == 0 => Some(1000),
+        _ => None,
+    }
+}
+
+fn pairing_text(headers: &[(String, String)]) -> &'static PairingText {
+    let mut selected = &PAIRING_EN;
+    let mut best = 0;
+    // Prefer the first supported language on ties. Unsupported ranges
+    // and wildcards alone leave the default English page in place.
+    let preferences = find_header(headers, "accept-language").unwrap_or_default();
+    for item in preferences.split(',').take(16) {
+        let (range, quality) = match item.trim().split_once(';') {
+            Some((range, parameter)) => (range.trim_end(), pairing_quality(parameter).unwrap_or(0)),
+            None => (item.trim(), 1000),
+        };
+        if quality <= best || range.len() > 35 {
+            continue;
+        }
+        let mut subtags = range.split('-');
+        let primary = subtags.next().unwrap_or_default();
+        if !subtags
+            .all(|s| (1..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+        {
+            continue;
+        }
+        selected = if primary.eq_ignore_ascii_case("es") {
+            &PAIRING_ES
+        } else if primary.eq_ignore_ascii_case("en") {
+            &PAIRING_EN
+        } else {
+            continue;
+        };
+        best = quality;
+    }
+    selected
+}
+
 async fn disconnect_browser(
     stream: &mut TcpStream,
     state: &UiGatewayState,
@@ -1523,46 +1639,63 @@ async fn disconnect_browser(
 async fn write_pairing_page(
     stream: &mut TcpStream,
     head_only: bool,
+    text: &PairingText,
     error: Option<PairingIssue>,
 ) -> Result<()> {
     // Keep the initial reading order. On retry, focus the part the user
     // can act on. Never echo the submitted code or any request data.
     let (status, notice, field) = match error {
-        None => ((200, "OK"), "", r#"aria-describedby="pair-help""#),
+        None => (
+            (200, "OK"),
+            String::new(),
+            r#"aria-describedby="pair-help""#,
+        ),
         Some(PairingIssue::RejectedCode) => (
             (403, "Forbidden"),
-            r#"<p id="pair-error" role="alert">The code is invalid or expired. Get a new code from the terminal.</p>"#,
+            format!(r#"<p id="pair-error" role="alert">{}</p>"#, text.rejected),
             r#"autofocus aria-invalid="true" aria-describedby="pair-error pair-help""#,
         ),
         Some(PairingIssue::BrowserLimit) => (
             (409, "Conflict"),
-            r#"<p id="pair-error" role="alert" tabindex="-1" autofocus>The browser limit was reached. Disconnect an unused browser before trying again. Run <code>wbg ui sessions</code> on the host to see connected browsers.</p>"#,
+            format!(
+                r#"<p id="pair-error" role="alert" tabindex="-1" autofocus>{} <code>wbg ui sessions</code></p>"#,
+                text.limit
+            ),
             r#"aria-describedby="pair-error pair-help""#,
         ),
     };
     let page = format!(
-        r#"{PAIRING_HEAD}<title>Connect this browser · Wobbegong</title></head>
+        r#"<!doctype html><html lang="{lang}">{PAIRING_HEAD}<title>{heading} · Wobbegong</title></head>
 <body class="pairing"><main class="pairing-card">
 <div class="pairing-brand">Wobbegong</div>
-<h1>Connect this browser</h1>
+<h1>{heading}</h1>
 {notice}
-<p>Open a terminal on the computer running Wobbegong and run this command.</p>
+<p>{command_help}</p>
 <code>wbg ui access-code</code>
-<p id="pair-help">Paste all 64 characters of the single-use code. It expires in five minutes.</p>
+<p id="pair-help">{code_help}</p>
 <form method="post" action="/pair" autocomplete="off">
-<label class="field-label" for="pair-code">Browser access code</label>
+<label class="field-label" for="pair-code">{label}</label>
 <input class="field-input" id="pair-code" name="code" type="password" required {field}
        autocomplete="off" autocapitalize="none" spellcheck="false" minlength="64" maxlength="64"
-       pattern="[0-9a-f]{{64}}" title="Paste all 64 characters of your browser access code">
-<button class="btn btn-emerald btn-block" type="submit">Connect browser</button>
+       pattern="[0-9a-f]{{64}}" title="{input_title}">
+<button class="btn btn-emerald btn-block" type="submit">{connect}</button>
 </form>
-<details><summary>Help getting a code</summary>
-<p>Use the same user account and vault options you used to start Wobbegong.
-If Linux cannot find the command, try the full path.</p>
+<details><summary>{help}</summary>
+<p>{path_help}</p>
 <code>/usr/bin/wbg ui access-code</code>
-<p>If you selected a vault for the headless service, use this command instead.</p>
+<p>{service_help}</p>
 <code>wbg --service-vault ui access-code</code>
-</details></main></body></html>"#
+</details></main></body></html>"#,
+        lang = text.lang,
+        heading = text.heading,
+        command_help = text.command_help,
+        code_help = text.code_help,
+        label = text.label,
+        input_title = text.input_title,
+        connect = text.connect,
+        help = text.help,
+        path_help = text.path_help,
+        service_help = text.service_help,
     );
     write_ui_static_response(
         stream,
@@ -1604,6 +1737,7 @@ async fn redeem_browser_code(
     {
         return write_ui_error_response(stream, &DaemonError::Unauthorized).await;
     }
+    let text = pairing_text(headers);
     let body = match tokio::time::timeout(
         HEADER_READ_TIMEOUT,
         read_http_body(stream, request.body_length, request.body_prefix),
@@ -1611,10 +1745,12 @@ async fn redeem_browser_code(
     .await
     {
         Ok(Ok(body)) => Zeroizing::new(body),
-        _ => return write_pairing_page(stream, false, Some(PairingIssue::RejectedCode)).await,
+        _ => {
+            return write_pairing_page(stream, false, text, Some(PairingIssue::RejectedCode)).await;
+        }
     };
     let Some(code) = body.strip_prefix(b"code=") else {
-        return write_pairing_page(stream, false, Some(PairingIssue::RejectedCode)).await;
+        return write_pairing_page(stream, false, text, Some(PairingIssue::RejectedCode)).await;
     };
     let (token, proof) = match pairing.redeem(
         code,
@@ -1624,10 +1760,10 @@ async fn redeem_browser_code(
     ) {
         Ok(Some(token)) => token,
         Ok(None) => {
-            return write_pairing_page(stream, false, Some(PairingIssue::RejectedCode)).await;
+            return write_pairing_page(stream, false, text, Some(PairingIssue::RejectedCode)).await;
         }
         Err(DaemonError::Conflict(_)) => {
-            return write_pairing_page(stream, false, Some(PairingIssue::BrowserLimit)).await;
+            return write_pairing_page(stream, false, text, Some(PairingIssue::BrowserLimit)).await;
         }
         Err(error) => return write_ui_error_response(stream, &error).await,
     };
@@ -1635,13 +1771,16 @@ async fn redeem_browser_code(
     // The proof appears only in this uncacheable, one-use POST response.
     // A cookie alone can load the UI shell but can never recover the proof.
     let response = Zeroizing::new(format!(
-        r#"{PAIRING_HEAD}<title>Opening Wobbegong</title>
+        r#"<!doctype html><html lang="{lang}">{PAIRING_HEAD}<title>{opening}</title>
 <meta name="wbg-origin-proof" content="{}"><script src="/app.js" defer></script></head>
 <body class="pairing"><main class="pairing-card">
-<div class="pairing-brand">Wobbegong</div><h1>Opening Wobbegong</h1>
-<p>If this page stays open, enable cookies and site storage for this address,
-then <a href="/pair">pair again</a>.</p></main></body></html>"#,
-        proof.as_str()
+<div class="pairing-brand">Wobbegong</div><h1>{opening}</h1>
+<p>{storage_help} <a href="/pair">{retry}</a>.</p></main></body></html>"#,
+        proof.as_str(),
+        lang = text.lang,
+        opening = text.opening,
+        storage_help = text.storage_help,
+        retry = text.retry,
     ));
     write_ui_static_response(
         stream,

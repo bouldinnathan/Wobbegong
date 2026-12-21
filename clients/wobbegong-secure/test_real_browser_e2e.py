@@ -354,20 +354,39 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 url = launcher.wait_for_regex(
                     r"Wobbegong E2EE ready at (http://127\.0\.0\.1:\d+/)"
                 ).group(1)
-                page = browser.new_page(color_scheme=mode, viewport={"width": 375, "height": 650})
+                spanish = mode == "light"
+                locale = "es-MX" if spanish else "en-US"
+                lang = "es" if spanish else "en"
+                label = "Código de acceso del navegador" if spanish else "Browser access code"
+                submit = "Conectar navegador" if spanish else "Connect browser"
+                page = browser.new_page(locale=locale, color_scheme=mode, viewport={"width": 375, "height": 650})
                 page.set_default_timeout(5000)
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
                 page.goto(url + "pair")
+                expect(page.locator("html")).to_have_attribute("lang", lang)
+                expect(page.locator("h1")).to_have_text("Conectar este navegador" if spanish else "Connect this browser")
+                expect(page.locator("details")).to_contain_text("wbg --service-vault ui access-code")
                 expect(page.locator("body")).to_have_css("background-color", system_color)
                 self.assertTrue(page.evaluate("document.body.scrollWidth <= innerWidth"))
+                if spanish:
+                    # Only a supported built-in language can reach the unpaired page.
+                    for preference, expected in (
+                        ("es;q=0, fr", "en"), ("es;q=0.5, en;q=0.9", "en"),
+                        ("en;q=0.3, ES-419;q=0.8", "es"), ("es;q=2, *", "en"),
+                        ('es-"><pb-lang>', "en"),
+                    ):
+                        response = page.request.get(url, headers={"Accept-Language": preference})
+                        self.assertEqual(response.status, 200)
+                        self.assertIn(f'<html lang="{expected}">', response.text())
+                        self.assertNotIn("pb-lang", response.text())
                 # A rejected code must return focus and the error to the
                 # keyboard user without returning the submitted secret.
-                retry = browser.new_page(color_scheme=mode, viewport=page.viewport_size)
+                retry = browser.new_page(locale=locale, color_scheme=mode, viewport=page.viewport_size)
                 retry.set_default_timeout(5000)
                 retry.goto(url + "pair")
-                field = retry.get_by_label("Browser access code")
+                field = retry.get_by_label(label)
                 expect(field).to_have_attribute("aria-describedby", "pair-help")
                 retry.keyboard.press("Tab")
                 expect(field).to_be_focused()
@@ -379,8 +398,10 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 expect(field).to_have_value("")
                 expect(field).to_have_attribute("aria-invalid", "true")
                 expect(field).to_have_attribute("aria-describedby", "pair-error pair-help")
-                expect(retry.get_by_role("alert")).to_contain_text("invalid or expired")
-                expect(retry.locator("#pair-help")).to_contain_text("five minutes")
+                expect(retry.locator("html")).to_have_attribute("lang", lang)
+                expect(retry.get_by_role("alert")).to_contain_text(
+                    "no es válido o ha caducado" if spanish else "invalid or expired")
+                expect(retry.locator("#pair-help")).to_contain_text("cinco minutos" if spanish else "five minutes")
                 expect(retry.locator("body")).to_have_css("background-color", system_color)
                 self.assertNotIn("0" * 64, retry.content())
                 self.assertTrue(retry.evaluate("document.body.scrollWidth <= innerWidth"))
@@ -398,7 +419,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                         page.evaluate("localStorage.setItem('wbg_ui_pref_accent', 'iris')")
                         page.goto(url + "pair")
                         expect(page.locator("body")).to_have_css("background-color", expected)
-                        button = page.get_by_role("button", name="Connect browser")
+                        button = page.get_by_role("button", name=submit)
                         accent = "rgb(96, 64, 173)" if saved == "daylight" else "rgb(182, 165, 255)"
                         expect(button).to_have_css("background-color", accent)
                         expect(page.locator(".pairing-brand")).to_have_css("color", accent)
@@ -406,10 +427,14 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                             str(locate_wbg_binary("wbg")), "--data-dir", str(profile),
                             "ui", "access-code",
                         ], text=True, timeout=10).strip()
-                        page.get_by_label("Browser access code").fill(code)
-                        page.get_by_role("button", name="Connect browser").click(no_wait_after=True)
+                        page.get_by_label(label).fill(code)
+                        button.click(no_wait_after=True)
                     for selector in ('meta[name="wbg-origin-proof"]', "#btn-cycle-theme"):
                         page.locator(selector).wait_for(state="attached")
+                        if selector.startswith("meta"):
+                            expect(page.locator("html")).to_have_attribute("lang", lang)
+                            expect(page.locator("h1")).to_have_text(
+                                "Abriendo Wobbegong" if spanish else "Opening Wobbegong")
                         expect(page.locator("body")).to_have_css("background-color", expected)
                         self.assertEqual(page.locator("html").get_attribute("data-accent"),
                                          None if automatic else "iris")

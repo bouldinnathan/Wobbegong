@@ -925,8 +925,12 @@ separate native v1 carrier still needs production integration and review.
   playback and reuse of the saved preview without a second download.
   In development builds, a rejected browser pairing code returns focus
   to the empty field with the error and expiry instructions. A full
-  session list focuses the limit notice instead. Physical input methods
-  and screen readers still need verification.
+  session list focuses the limit notice instead. The development
+  [pairing page](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#manual-browser-pairing)
+  uses built-in English and Spanish text. Chromium checked regional
+  language preferences, fallback, keyboard retry and first-frame colors
+  at a 375-pixel width. The main app is still in English. Physical input
+  methods and screen readers still need verification.
 
 - [ ] EXT-10 Separate view-only sharing from remote assistance. Require explicit grants, visible controls, an immediate stop and separately enrolled unattended administration.
 - [ ] EXT-11 Review source licensing, contributor rights, branding, interoperability and independent distribution. Document maintainer delegation, succession and release-key recovery.
