@@ -1794,8 +1794,27 @@ fn live_block_quota_preserves_stored_bytes_and_transfer_reservations() {
         store.set_max_total_bytes(10),
         Err(VaultError::QuotaInUse)
     ));
+    let mut commits = 0;
+    assert!(matches!(
+        store.set_max_total_bytes_with_commit(10, || {
+            commits += 1;
+            Ok(())
+        }),
+        Err(VaultError::QuotaInUse)
+    ));
+    assert_eq!(commits, 0);
+    assert!(matches!(
+        store.set_max_total_bytes_with_commit(11, || Err(std::io::ErrorKind::PermissionDenied.into())),
+        Err(VaultError::Io(err)) if err.kind() == std::io::ErrorKind::PermissionDenied
+    ));
     assert_eq!(store.quota_usage().unwrap(), (12, 5, 6));
-    store.set_max_total_bytes(11).unwrap();
+    store
+        .set_max_total_bytes_with_commit(11, || {
+            commits += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(commits, 1);
     assert_eq!(store.quota_usage().unwrap(), (11, 5, 6));
     assert!(matches!(
         store.put_chunk(&[2; 32], 0, b"x"),

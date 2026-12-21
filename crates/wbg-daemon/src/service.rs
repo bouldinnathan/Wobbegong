@@ -441,7 +441,7 @@ impl DaemonCore {
         config.validate()?;
         let data_dir_lock = acquire_data_dir_lock(&config.data_dir)?;
         if config.mobile_media_controls {
-            config.load_saved_media_quota()?;
+            config.load_mobile_media_quota()?;
         }
         let vault_status = config.vault_status();
         let hop_keypair = crate::config::bind_profile_identity(&config, vault_status)?;

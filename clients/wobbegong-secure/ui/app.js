@@ -2355,8 +2355,22 @@
           label.textContent += " · new attachments try up to " + limit + (limit === 1 ? " relay" : " relays");
         }
         if (mobileTransfers) {
-          if (usage.configured_quota_unavailable || usage.configured_relay_copy_limit_unavailable) {
-            configurationNotes.push("A saved limit is unreadable. Save it again under Storage and transfers on this device.");
+          const buttons = [];
+          if (usage.configured_quota_unavailable) {
+            configurationNotes.push("Wobbegong couldn’t read your saved storage limit. The current limit is " +
+              usage.quota_bytes / (1024 * 1024) + " MiB.");
+            buttons.push("Save storage limit");
+          }
+          if (usage.configured_relay_copy_limit_unavailable) {
+            const limit = usage.relay_copy_limit;
+            configurationNotes.push("Wobbegong couldn’t read your saved router limit. " + (limit === 0
+              ? "Automatic router copies are off."
+              : "New attachments can use up to " + limit + (limit === 1 ? " router." : " routers.")));
+            buttons.push("Save router limit");
+          }
+          if (buttons.length) {
+            configurationNotes.push("Existing files are kept. Open Storage and transfers on this device, " +
+              "choose your limits and tap " + buttons.join(" and ") + ".");
           }
         } else if (usage.configured_quota_unavailable === true) {
           configurationNotes.push("The saved media limit is unreadable. Set a new limit on this host or run wbg media limit default before restarting.");

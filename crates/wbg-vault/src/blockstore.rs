@@ -564,6 +564,21 @@ impl BlockStore {
         self.set_max_total_bytes_with_reserve(max_total_bytes, 0)
     }
 
+    /// Persists a personal quota before making it effective, with no relay reserve.
+    /// After validation, `commit` runs once under the write and reservation lock.
+    /// It must only persist the pre-staged settings file and never re-enter this store.
+    ///
+    /// # Errors
+    /// Validation errors skip `commit`. A failed commit returns [`VaultError::Io`].
+    /// Either failure leaves the running limit unchanged.
+    pub fn set_max_total_bytes_with_commit(
+        &self,
+        max_total_bytes: u64,
+        commit: impl FnOnce() -> std::io::Result<()>,
+    ) -> Result<()> {
+        self.commit_quota(max_total_bytes, 0, commit)
+    }
+
     /// Changes the quota while protecting the local headroom promised at
     /// admission to transfers in progress. Idle stores may retain more bytes
     /// than the new limit. No stored blocks are removed.
@@ -576,6 +591,15 @@ impl BlockStore {
         &self,
         max_total_bytes: u64,
         local_reserve_bytes: u64,
+    ) -> Result<()> {
+        self.commit_quota(max_total_bytes, local_reserve_bytes, || Ok(()))
+    }
+
+    fn commit_quota(
+        &self,
+        max_total_bytes: u64,
+        local_reserve_bytes: u64,
+        commit: impl FnOnce() -> std::io::Result<()>,
     ) -> Result<()> {
         let usable = max_total_bytes
             .checked_sub(local_reserve_bytes)
@@ -590,6 +614,7 @@ impl BlockStore {
         {
             return Err(VaultError::QuotaInUse);
         }
+        commit()?;
         self.max_total_bytes
             .store(max_total_bytes, Ordering::Relaxed);
         Ok(())

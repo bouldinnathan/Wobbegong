@@ -116,6 +116,13 @@ restarts.
   use the first router on mobile data. Extra copies are attempted only while
   optional transfers are allowed.
 
+If a saved value is damaged, the app still lets you unlock your vault.
+It uses 1 MiB for a damaged storage limit and switches off automatic
+router copies for a damaged router limit. Existing files stay in place.
+Choose a replacement under **Storage and transfers on this device** and
+tap **Save storage limit** or **Save router limit**. Each warning clears
+after you save that setting.
+
 Queued offline saves and scheduled repairs pause when the app closes or
 conditions become unsuitable. Saved parts are kept. To resume, keep the app
 open on Android 10 or later, charge to at least 60%, turn off battery saver

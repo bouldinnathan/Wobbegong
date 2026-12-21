@@ -533,7 +533,10 @@ behavior and offline exchange.
 The Android trial has [per-device limits](../clients/wobbegong-android/README.md#limit-storage-and-transfers)
 and pauses optional media transfers. **Why paused?** displays the first
 unmet condition in Android without sharing the reason with the engine
-or browser. The host engine, phone-sized browser and Java policy checks
+or browser. A damaged phone limit leaves the vault accessible and files
+intact. The temporary storage limit is 1 MiB if that value is damaged.
+A damaged router limit turns off automatic copies until the owner saves
+a new limit. The host engine, phone-sized browser and Java policy checks
 cover the controls. Confirm the native dialog and actual power and network
 transitions on a physical phone before marking MOB-08 verified.
 

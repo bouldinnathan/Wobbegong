@@ -4126,6 +4126,24 @@ if (process.argv.includes("--android-wifi")) {
     if (field.value || !byId.get("vault-passphrase-status").textContent.includes(expected) ||
         document.body.classList.contains("vault-locked")) throw new Error("A phone passphrase check must leave the vault open");
   }
+  const limitNote = byId.get("media-storage-configuration");
+  for (const [quota, copies, badQuota, badRouter, expected] of [
+    [1, 0, true, true, ["1 MiB", "Automatic router copies are off"]],
+    [17, 2, true, false, ["17 MiB"]],
+    [17, 2, false, true, ["up to 2 routers"]],
+    [17, 2, false, false, []],
+  ]) {
+    status.media_storage = { used_bytes: 0, quota_bytes: quota * 1024 * 1024, relay_copy_limit: copies,
+      mobile_transfers: "paused", configured_quota_unavailable: badQuota, configured_relay_copy_limit_unavailable: badRouter };
+    await byId.get("mobile-refresh").click();
+    const note = limitNote.textContent;
+    if (hidden("mobile-media-limits") || hidden("media-storage-configuration") !== !expected.length ||
+        note.includes("Save storage limit") !== badQuota || note.includes("Save router limit") !== badRouter ||
+        (expected.length && !["Existing files are kept", "Storage and transfers on this device", ...expected]
+          .every(text => note.includes(text)))) {
+      throw new Error("Phone recovery must explain the active limits and only ask to replace unreadable settings");
+    }
+  }
   if (urls.length || posts.length || accountActions.join() !== "unlock,unlock,check-passphrase,check-passphrase") {
     throw new Error("Phone recovery must not navigate away, lock, pair or send anything else");
   }

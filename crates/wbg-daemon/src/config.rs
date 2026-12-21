@@ -694,6 +694,16 @@ impl DaemonConfig {
         Ok(())
     }
 
+    pub(crate) fn load_mobile_media_quota(&mut self) -> Result<()> {
+        ensure_mobile_limit_file(&self.data_dir.join(MEDIA_LIMIT_FILENAME))?;
+        // The phone can repair a damaged value only after unlocking. Start
+        // with the smallest selectable quota and leave the file for review.
+        if self.load_saved_media_quota().is_err() {
+            self.media_quota_bytes = BYTES_PER_MIB;
+        }
+        Ok(())
+    }
+
     /// Selects a local vault from the current and legacy application directories.
     ///
     /// An explicit path, profile, or environment setting overrides a remembered
@@ -1219,6 +1229,45 @@ pub fn write_saved_media_relay_limit(data_dir: &Path, limit: Option<u8>) -> Resu
         limit.map(|count| count.to_string()),
         "start Wobbegong with this data directory once before changing its saved attachment relay limit",
     )
+}
+
+// An oversized or malformed value is recoverable, but never adopt a link
+// or a setting that someone else can change. This check reads no contents.
+fn ensure_mobile_limit_file(path: &Path) -> Result<()> {
+    match open_local_setting_for_read(path, u64::MAX) {
+        Ok(_file) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if _file.metadata()?.nlink() != 1 {
+                    return Err(io::Error::from(io::ErrorKind::InvalidData).into());
+                }
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(crate) fn stage_mobile_quota(
+    data_dir: &Path,
+    mib: NonZeroU32,
+) -> Result<impl FnOnce() -> io::Result<()> + use<>> {
+    let path = data_dir.join(MEDIA_LIMIT_FILENAME);
+    ensure_mobile_limit_file(&path)?;
+    let staged = stage_private_local_file(&path, format!("{mib}\n").as_bytes())?;
+    Ok(move || {
+        staged
+            .persist(&path)
+            .map(|_| ())
+            .map_err(|error| error.error)
+    })
+}
+
+pub(crate) fn save_mobile_relay_limit(data_dir: &Path, limit: u8) -> Result<()> {
+    ensure_mobile_limit_file(&data_dir.join(MEDIA_RELAY_LIMIT_FILENAME))?;
+    write_saved_media_relay_limit(data_dir, Some(limit))
 }
 
 fn write_media_setting(

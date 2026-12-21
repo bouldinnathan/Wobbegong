@@ -5,9 +5,7 @@ use std::sync::atomic::AtomicU8;
 use tokio::time::{Instant, sleep_until};
 
 use super::{Arc, BYTES_PER_MIB, DaemonCore, DaemonError, Duration, Ordering, Result, watch};
-use crate::config::{
-    read_saved_media_limit, write_saved_media_limit, write_saved_media_relay_limit,
-};
+use crate::config::{save_mobile_relay_limit, stage_mobile_quota};
 
 pub(super) struct MobileMedia {
     relay_limit: AtomicU8,
@@ -105,17 +103,13 @@ impl DaemonCore {
             let dir = &core.config.data_dir;
             match change {
                 MediaLimit::QuotaMib(mib) => {
-                    let previous = read_saved_media_limit(dir)?;
-                    write_saved_media_limit(dir, Some(mib))?;
+                    let commit = stage_mobile_quota(dir, mib)?;
                     let quota = u64::from(mib.get()) * BYTES_PER_MIB;
-                    if let Err(error) = core.blockstore.set_max_total_bytes(quota) {
-                        // A live reservation may prevent lowering the cap.
-                        write_saved_media_limit(dir, previous)?;
-                        return Err(error.into());
-                    }
+                    core.blockstore
+                        .set_max_total_bytes_with_commit(quota, commit)?;
                 }
                 MediaLimit::RelayCopyLimit(limit) => {
-                    write_saved_media_relay_limit(dir, Some(limit))?;
+                    save_mobile_relay_limit(dir, limit)?;
                     mobile.relay_limit.store(limit, Ordering::Release);
                 }
             }
@@ -124,4 +118,91 @@ impl DaemonCore {
         .await
         .map_err(|_| DaemonError::Io)?
     }
+}
+
+#[cfg(all(unix, test))]
+#[tokio::test]
+async fn damaged_mobile_limit_preserves_vault_and_saved_media() {
+    use crate::{CreateAccountRequest, DaemonConfig, DaemonHandle, PassphraseRequest};
+    use std::{fs, os::unix::fs::symlink};
+
+    let dir = tempfile::tempdir().unwrap();
+    let setting = dir.path().join("media-limit-mib");
+    let relay_setting = dir.path().join("media-relay-limit");
+    let mut config = DaemonConfig::new(dir.path());
+    config.mobile_media_controls = true;
+    let quota = |mib| MediaLimit::QuotaMib(NonZeroU32::new(mib).unwrap());
+    let passphrase = "disposable phone vault";
+    let daemon = DaemonHandle::spawn(config.clone()).await.unwrap();
+    let core = &daemon.core;
+    let owner = core
+        .create_account(CreateAccountRequest {
+            alias: "Phone".into(),
+            passphrase: passphrase.into(),
+            home_domain: None,
+        })
+        .await
+        .unwrap()
+        .account
+        .account_id;
+    core.save_mobile_limit(quota(3)).await.unwrap();
+    core.save_mobile_limit(MediaLimit::RelayCopyLimit(2))
+        .await
+        .unwrap();
+    let chunk = vec![0x22; 65536];
+    for index in 0..17 {
+        core.blockstore.put_chunk(&[7; 32], index, &chunk).unwrap();
+    }
+    daemon.shutdown().await;
+
+    let damaged = b"damaged storage setting";
+    fs::write(&setting, damaged).unwrap();
+    fs::write(&relay_setting, [0xff]).unwrap();
+    assert!(config.load_saved_media_quota().is_err());
+    let daemon = DaemonHandle::spawn(config.clone()).await.unwrap();
+    let core = &daemon.core;
+    assert!(matches!(
+        core.save_mobile_limit(quota(9)).await,
+        Err(DaemonError::VaultLocked)
+    ));
+    assert_eq!(fs::read(&setting).unwrap(), damaged);
+    let usage = core.media_storage_status().unwrap();
+    assert!(usage.configured_quota_unavailable && usage.configured_relay_copy_limit_unavailable);
+    assert_eq!(usage.quota_bytes, BYTES_PER_MIB);
+    assert_eq!(usage.relay_copy_limit, Some(0));
+    assert!(usage.used_bytes > usage.quota_bytes);
+    let unlocked = core
+        .unlock_account(PassphraseRequest {
+            passphrase: passphrase.into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(unlocked.account.account_id, owner);
+    assert_eq!(
+        core.blockstore.get_chunk(&[7; 32], 16).unwrap(),
+        Some(chunk)
+    );
+    core.save_mobile_limit(quota(9)).await.unwrap();
+    core.save_mobile_limit(MediaLimit::RelayCopyLimit(1))
+        .await
+        .unwrap();
+    let usage = core.media_storage_status().unwrap();
+    assert_eq!(usage.configured_quota_bytes, Some(9 * BYTES_PER_MIB));
+    assert_eq!(usage.quota_bytes, 9 * BYTES_PER_MIB);
+    assert_eq!(usage.relay_copy_limit, Some(1));
+
+    let original = dir.path().join("original");
+    fs::rename(&setting, &original).unwrap();
+    symlink(&original, &setting).unwrap();
+    assert!(core.save_mobile_limit(quota(2)).await.is_err());
+    assert!(setting.is_symlink());
+    assert_eq!(fs::read(&original).unwrap(), b"9\n");
+    daemon.shutdown().await;
+    assert!(DaemonHandle::spawn(config.clone()).await.is_err());
+    fs::remove_file(&setting).unwrap();
+    fs::rename(&original, &setting).unwrap();
+    let daemon = DaemonHandle::spawn(config).await.unwrap();
+    assert_eq!(daemon.core.blockstore.max_total_bytes(), 9 * BYTES_PER_MIB);
+    assert_eq!(daemon.core.attachment_relay_limit(), Some(1));
+    daemon.shutdown().await;
 }
