@@ -29,6 +29,35 @@ Two independent moratoria apply:
 Lifting one moratorium does not lift the other. A later ADR must name the exact
 new workload and settlement capabilities and the completed review gates.
 
+## Evaluation of optional computing
+
+**Recommendation for LATER-02** — Keep execution disabled. The current
+controls can record a choice to contribute. They cannot enforce that
+choice against a running job or independently establish its result.
+Installing, linking or running a router gives no consent to compute.
+
+| Question | Evidence and limit |
+| --- | --- |
+| Can the operator refuse or stop? | The [local controller checks](../crates/contributor-control/tests/adversarial.rs) passed for every lifecycle mode, rejection of reused consent and revocation from active, paused and draining states. No worker exists to stop. |
+| Can a job exceed its share? | The fourth check rejected policy values beyond the CPU, memory, disk and egress ceilings. A policy rejection gives no measurement of OS enforcement, shared-device contention or cleanup after a crash. |
+| Can an independent party detect an incorrect result? | The [verification fixture](../crates/work-verification/src/lib.rs) supplies synthetic votes and a predetermined output commitment. Agreement between those votes cannot demonstrate correctness. |
+| Can it be removed without affecting chat? | The Linux daemon’s build and runtime dependency graph, including all daemon features, excludes the contributor controller, service and work verifier. Keep their state, enrollment and stop controls separate. |
+
+The smallest useful follow-up would have one reviewed, immutable
+operation on a fixed local synthetic input with an independently
+calculated answer. For example, counting the four values in the sequence
+`0, 1, 1, 3, 3, 3` must return `1, 2, 0, 3`. A verifier must reject a
+wrong count even when every simulated worker agrees. The example is a
+review case only. There is no approved implementation or parser.
+
+Before reconsidering, require independent review of that exact operation
+and parser, external limits on all resources, no network or account
+access, and a local stop that demonstrably removes the running process
+and releases its resources by a declared deadline. Repeat after restart
+with stale consent and an interrupted job. Any resumed work without
+fresh consent or any impact on messaging rules out a pilot. This
+evaluation grants no execution authority.
+
 ## Current local contributor control
 
 `wobbegong-contributor-service` is deliberately separate from every messaging

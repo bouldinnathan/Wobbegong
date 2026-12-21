@@ -13,11 +13,10 @@ remain proposals in [ADRs 0005 through 0010](adrs/README.md). Restating the
 master requirements here neither accepts those proposals nor selects their
 open numeric policies or production mechanisms.
 
-Wobbegong does not currently run a storage, mailbox, cache, repair, relay,
-media-edge, or compute network. The Rust workspace contains bounded local state
-machines and recovery fixtures only. There is no end-user contributor daemon,
-service discovery, real audit traffic, sandbox, coordinator, shielded wallet,
-BFT federation, or valuable reward path.
+The messaging client and private routers already exchange messages and
+encrypted media. The proposed capacity market remains separate. Its Rust
+components contain bounded local models and recovery fixtures. There is no
+market enrollment, live service auditing, public clearing or reward path.
 
 ## Confirmed community requirements for later capacity work
 
@@ -143,6 +142,38 @@ the destination served all 131,137 encrypted bytes with the sender and old
 router offline. The recipient stored no media locally. Subscription
 management, durable migration checkpoints and provider independence remain
 outside this check.
+
+## Evaluation of optional service markets
+
+**Recommendation for LATER-03** — Keep markets disabled. Users can already
+host a router or help a contact without joining one. The cost of a market
+would include separate enrollment, service measurement, independent
+verification, dispute handling and resource enforcement. The current
+product cannot verify the independence of two operators or prove that
+the same storage has not been offered twice. No evidence here justifies
+those costs or tying basic communication to a balance.
+
+At the evaluation, the Linux `wbg-daemon` build and runtime dependency
+graph with all daemon features contained no contributor, capacity-bank
+or federation implementation. [Router activity](../crates/wbg-daemon/src/router_traffic.rs)
+sets `verified_for_credit` to false. A [full media read](MEDIA.md#verify-a-full-relay-copy)
+reports unverified service. A successful transfer alone cannot identify
+who should receive credit.
+
+Use these comparisons if a separate local simulation is proposed.
+The baseline is a client with no market installed.
+
+| Condition | Required behavior compared with the baseline |
+| --- | --- |
+| Enrollment declined or service unavailable | Identity, protected text, permitted local paths, recovery, revocation, leaving, export, deletion and abuse reporting remain available on exactly the same terms. |
+| One service cancelled | Revoke only its credential and future assignments. Preserve other services and the user’s ability to retrieve or migrate authorized data under the disclosed retention terms. |
+| Shared storage falls short | Pause new uncovered storage and show notice and export options. Preserve personal contributions, finite donations, grace and withdrawal deadlines separately. Participation cannot purchase a waiver of reciprocity. |
+| Two services claim one disk or link | Reject excess assignments before consuming foreground or repair capacity. A second identity, provider account or receipt cannot increase the physical limit. |
+| Provider disputes a result | Isolate that claim. Never withhold messages, grant community authority or alter deletion rights. |
+
+Any regression in a protected operation rules out integration. The
+comparisons are acceptance criteria for future work. The current
+evaluation activated no market, token, financial reward or workload.
 
 ## Honest capacity claim
 

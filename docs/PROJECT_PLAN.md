@@ -1092,8 +1092,20 @@ Design approval does not authorize real workloads, money or deployment.
   becoming unreachable and a successful read after restart. No provider,
   subscription or payment system is enabled.
 
-- [ ] LATER-02 Evaluate separate, explicitly enrolled computing with reviewed fixed workloads, synthetic inputs, bounded resources, independent verification and a local stop.
-- [ ] LATER-03 Evaluate optional service markets independently of messaging and storage reciprocity. Keep tokens, financial rewards and arbitrary workloads disabled.
+- [x] LATER-02 Evaluate separate, explicitly enrolled computing with reviewed fixed workloads, synthetic inputs, bounded resources, independent verification and a local stop.
+
+  The [compute evaluation](COMPUTE.md#evaluation-of-optional-computing)
+  recommends keeping execution off. Four local controller checks passed.
+  No approved runner, independent result check or measured process stop
+  exists. This decision covers the evaluation only.
+
+- [x] LATER-03 Evaluate optional service markets independently of messaging and storage reciprocity. Keep tokens, financial rewards and arbitrary workloads disabled.
+
+  The [market evaluation](COOPERATIVE_CAPACITY.md#evaluation-of-optional-service-markets)
+  recommends keeping the service separate and disabled. The messaging
+  build has no market dependency. Service independence and shared resource
+  enforcement remain unproven. This decision grants no activation authority.
+
 - [x] LATER-04 Prototype low-power appliances, long outages and authorized alternative transports. Demonstrate delayed synchronization between isolated networks.
 
   The [offline Linux prototype](TRANSPORTS.md#small-offline-linux-appliance-prototype)
