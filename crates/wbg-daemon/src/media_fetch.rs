@@ -190,17 +190,23 @@ impl DaemonCore {
             let mut pending = FuturesUnordered::new();
             let mut busy = false;
             loop {
-                // A failed attempt frees one slot immediately. A pending
-                // first read keeps the second slot idle until the timer.
-                if pending.len() < 2 {
-                    for hop in candidates.by_ref() {
+                // The first read and a fallback after failure are requested
+                // work. Racing another copy while one is in flight is optional.
+                if pending.is_empty() || (pending.len() == 1 && self.optional_media_ready()) {
+                    while let Some(&hop) = candidates.peek() {
                         if tried.contains(&hop.hop_pk)
                             || !self.client_routers().await.contains(hop)
                             || !self.overlay.has_live_relay_tunnel(hop).await
                         {
+                            candidates.next();
                             continue;
                         }
                         check_access().await?;
+                        if !pending.is_empty() && !self.optional_media_ready() {
+                            // Keep this candidate for a later serial retry.
+                            break;
+                        }
+                        candidates.next();
                         tried.insert(hop.hop_pk);
                         pending.push(async move {
                             let read = self.fetch_media_replica_chunk(
@@ -224,7 +230,8 @@ impl DaemonCore {
                 let (key, reply) = tokio::select! {
                     result = pending.next() => result.expect("at least one active read"),
                     _ = tokio::time::sleep(SECOND_SOURCE_AFTER),
-                        if pending.len() == 1 && candidates.peek().is_some() => continue,
+                        if pending.len() == 1 && candidates.peek().is_some()
+                            && self.optional_media_ready() => continue,
                 };
                 check_access().await?;
                 let verified = match reply {
@@ -288,6 +295,7 @@ fn availability_hints_prioritize_rare_parts_and_distinct_current_holders() {
 
 #[cfg(test)]
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn media_range_fails_over_without_expanding_consent() {
     let root = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(root.path());
@@ -295,8 +303,10 @@ async fn media_range_fails_over_without_expanding_consent() {
     // loopback address for the other host, with no automatic discovery.
     config.allow_pinned_remote_relays = true;
     config.automatic_relay_discovery = false;
+    config.mobile_media_controls = true;
     let daemon = crate::DaemonHandle::spawn(config).await.unwrap();
     let core = &daemon.core;
+    core.update_mobile_conditions(true);
     core.create_account(CreateAccountRequest {
         alias: "Playback fixture".into(),
         passphrase: "temporary playback fixture".into(),
@@ -309,6 +319,7 @@ async fn media_range_fails_over_without_expanding_consent() {
     let mut servers = Vec::new();
     let mut hops = Vec::new();
     let (reads, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let release = Arc::new(tokio::sync::Notify::new());
     for (number, host) in [1, 1, 2, 2, 1, 1].into_iter().enumerate() {
         let server = OverlayNode::bind(OverlayConfig {
             listen_addr: ([127, 0, 0, host], 0).into(),
@@ -319,10 +330,12 @@ async fn media_range_fails_over_without_expanding_consent() {
         .unwrap();
         let data = chunks[0].ciphertext.clone();
         let reads = reads.clone();
+        let release = Arc::clone(&release);
         server
             .set_call_handler(Arc::new(move |call| {
                 let mut data = data.clone();
                 let reads = reads.clone();
+                let release = Arc::clone(&release);
                 Box::pin(async move {
                     if let AppCall::ReplicaProbe { .. } = call {
                         if host == 1 {
@@ -340,6 +353,13 @@ async fn media_range_fails_over_without_expanding_consent() {
                         match number {
                             0 | 1 => tokio::time::sleep(ATTEMPT_TIMEOUT).await,
                             3 => data[0] ^= 1,
+                            4 => {
+                                release.notified().await;
+                                return AppReply::ReplicaGetChunkResult {
+                                    chunk_index,
+                                    data: None,
+                                };
+                            }
                             _ => {}
                         }
                         return AppReply::ReplicaGetChunkResult {
@@ -398,6 +418,29 @@ async fn media_range_fails_over_without_expanding_consent() {
     })
     .await
     .expect("a stalled source cannot block verified playback");
+    // Conditions change while the requested part is in flight. Let the
+    // normal second-source timer pass, then report that the first copy is gone.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let (result, ()) = tokio::join!(
+            core.fetch_authenticated_media_chunk(&probe_hops[..2], handle, 0, &cap, || async {
+                Ok(())
+            }),
+            async {
+                assert_eq!(requests.recv().await, Some(4));
+                core.update_mobile_conditions(false);
+                tokio::time::sleep(SECOND_SOURCE_AFTER + Duration::from_millis(150)).await;
+                assert!(
+                    requests.is_empty(),
+                    "paused transfers must not race a second router"
+                );
+                release.notify_one();
+            },
+        );
+        assert_eq!(result.unwrap().1.as_slice(), b"verified video part");
+        assert_eq!(requests.try_recv(), Ok(5));
+    })
+    .await
+    .expect("a missing copy still permits a serial fallback");
     let reports = core
         .probe_relay_availability(probe_hops, handle, chunks[0].ciphertext.len() as u64)
         .await;

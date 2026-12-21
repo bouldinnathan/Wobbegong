@@ -228,6 +228,13 @@ builds try another host before a second port on the first one. Both
 ports remain available if the other sources fail. This choice uses
 advertised addresses and makes no extra DNS requests.
 
+When Android [pauses optional transfers](../clients/wobbegong-android/README.md#limit-storage-and-transfers),
+development builds reduce each video range to one part at a time as
+outstanding reads finish. A slow reply alone no longer starts another
+download of the same part. A missing, damaged or timed-out part can
+still be retried from an approved source. This can delay playback and
+does not cap the total bytes requested by the player.
+
 Closing the stream, including when a seek cancels the previous range,
 stops outstanding reads for that stream. The app checks access again
 before writing each part. A router may already have received a cancelled

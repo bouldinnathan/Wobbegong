@@ -7,7 +7,7 @@ Tests:
 - Ephemeral HttpOnly; SameSite=Strict session cookie + X-Wbg-Ui-Request: 1 CSRF gate,
   server-side X-Wbg-Capability injection, and direct X-Wbg-Capability auth.
 - Strict Content-Security-Policy, zero external CDNs, zero inline scripts/handlers,
-  DOM ID <-> app.js wiring consistency, and zero '?' characters in launch.py / app.js.
+  DOM ID <-> app.js wiring consistency, and query-free static URLs.
 - All REST endpoints in docs/WBG_E2E_SPEC.md Section 5 plus /api/v1/calls/*.
 - Concurrent long-lived chunked NDJSON event streaming on POST /api/v1/events.
 - Turnkey wbgd child-process spawning and --attach lifecycle.
@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+from html.parser import HTMLParser
 from http import cookies
 import http.client
 import http.server
@@ -1639,7 +1640,20 @@ class WobbegongSecureClientTests(unittest.TestCase):
         # Static API paths carry no query component. The gateway and UI also reject queries at runtime.
         self.assertNotIn("?", launch_text)
         self.assertIsNone(re.search(r"""["']/api/v1/[a-z0-9_/.-]+\?""", js_text))
-        self.assertNotIn("?", html_text)
+        # Allow punctuation in visible text and accessible names. Parse
+        # attribute values so an encoded question mark in a URL is caught too.
+        query_attributes = []
+
+        class StaticReferences(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                for name, value in attrs:
+                    if name not in {"aria-label", "title", "alt", "placeholder"} and "?" in (value or ""):
+                        query_attributes.append((tag, name))
+
+        references = StaticReferences()
+        references.feed(html_text)
+        references.close()
+        self.assertEqual(query_attributes, [])
         self.assertNotIn("?", css_text)
 
         # Zero alice/bob placeholders anywhere in ui/* and zero innerHTML in ui/app.js

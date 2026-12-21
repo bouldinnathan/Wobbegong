@@ -9508,6 +9508,32 @@ async fn queued_offline_save_cancels_and_resumes_missing_parts_after_restart() {
     let (headers, bytes) = api.video_range(&local, "bytes=0-").await;
     assert!(headers.starts_with("HTTP/1.1 206 Partial Content"));
     assert_eq!(bytes, source.video);
+
+    // A user can still play a new video while optional transfers are paused.
+    // One range crosses two parts. The first must finish before requesting the second.
+    assert_eq!(api.get(SAVES).await.1["mobile_transfers"], "paused");
+    let mut playback = stalled_video_relay(&restarted, &api, &contact, 0).await;
+    let path = format!("/media/video/{}/0", playback.message_id);
+    let ((headers, bytes), ()) = tokio::time::timeout(WAIT, async {
+        tokio::join!(api.video_range(&path, "bytes=65530-65541"), async {
+            assert_eq!(playback.requested.recv().await, Some(0));
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), playback.requested.recv())
+                    .await
+                    .is_err(),
+                "a constrained range fetched ahead of the stalled first part"
+            );
+            playback.release.close();
+        })
+    })
+    .await
+    .expect("explicit range playback must continue while optional transfers are paused");
+    assert!(headers.starts_with("HTTP/1.1 206 Partial Content"));
+    assert_eq!(bytes, playback.video[65530..=65541]);
+    assert_eq!(playback.requested.try_recv(), Ok(1));
+    assert!(playback.requested.is_empty());
+    assert_eq!(playback.probes.load(Ordering::SeqCst), 0);
+    playback.relay.shutdown();
     restarted.shutdown().await;
     peer.shutdown().await;
 }

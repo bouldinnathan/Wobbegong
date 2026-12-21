@@ -131,6 +131,13 @@ one. Use **Refresh status** to update the panel. Opening the explanation
 does not change any settings. Explicit messaging, playback and manual
 repairs can still use data.
 
+In development builds, when optional transfers are paused, a video you
+open requests one part at a time per stream. It waits for a router to
+answer or time out before trying the same part elsewhere. This can make
+playback slower. Requests already sent may finish. The player can still
+request the whole video, and seeking can start another request. To avoid
+mobile data for playback, use **Play saved video** on a local copy.
+
 The app uses Android's network state permission to check the connection.
 The reason stays in Android. Only an allow or pause signal goes to the local
 engine. If the signal stops, permission expires within 15 seconds.

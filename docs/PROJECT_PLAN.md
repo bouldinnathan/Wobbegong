@@ -549,8 +549,12 @@ keeps the same account through restarts, network changes and updates.
   and failover between approved sources. In development builds, directly
   uploaded MOV, M4V and MKV files also support authenticated byte ranges.
   Chromium loaded a VP8 MKV through the Linux-hosted Android engine and
-  the original download matched byte for byte. Adaptive renditions,
-  device codec coverage and hardware decoding remain open.
+  the original download matched byte for byte. When Android pauses
+  optional transfers, the engine reduces video read-ahead to one part
+  per range. A stalled read caused no simultaneous request to a second
+  router. A missing part still fell back to another authorized source.
+  Desktop ranges retained parallel reads. Adaptive renditions, device
+  codec coverage and hardware decoding remain open.
 - [x] MEDIA-04 Synchronize play, pause, seek, late join and reconnect for uploads and authorized YouTube sessions.
 - [ ] MEDIA-05 Replace periodic capture frames with endpoint-encrypted, congestion-controlled audio and video. Verify native capture, consent and reconnect.
 - [ ] MEDIA-06 [implemented] Clear screen sharing on both ends after stop, permission loss or disconnect. Check stale frames across browsers and devices.

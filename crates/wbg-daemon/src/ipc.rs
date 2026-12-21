@@ -1891,10 +1891,20 @@ async fn write_video_response(
 
     // Keep the first read inside the ordered window. Dropping the response
     // cancels pending reads and clears any buffered plaintext with it.
-    let mut chunks = futures_util::stream::iter(first..=last)
-        .map(|part| core.read_video_chunk(&video, part, local_only))
-        .buffered(3);
+    let mut chunks = futures_util::stream::FuturesOrdered::new();
+    let mut remaining = first..=last;
     for part in first..=last {
+        // On a metered or power-constrained phone, drain already requested
+        // parts before starting another. Check again as the stream advances.
+        let window = if local_only || core.optional_media_ready() {
+            3
+        } else {
+            1
+        };
+        while chunks.len() < window {
+            let Some(next) = remaining.next() else { break };
+            chunks.push_back(core.read_video_chunk(&video, next, local_only));
+        }
         let chunk = match chunks.next().await.ok_or(DaemonError::Io)? {
             Ok(chunk) => chunk,
             Err(err) if part == first => {
