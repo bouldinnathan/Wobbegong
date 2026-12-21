@@ -64,8 +64,9 @@ specific request first and explain exactly what it enables. Leave out
 addresses, credentials and pairing details.
 
 Use `--state blocked` only when the whole task must stop. A request on its
-own preserves the task state and percentage. The dashboard shows requests
-as space allows. Use `--blockers` for all details or `--list MOBILE` for
+own preserves the task state and percentage. The live dashboard puts new
+or changed requests first, even when space is limited. Use `--blockers`
+for all details or `--list MOBILE` for
 the relevant steps. Remove a resolved request, and restore the previous task
 state if it was on hold. Verified IDs disappear from the request automatically.
 Remove release requests manually after a decision.

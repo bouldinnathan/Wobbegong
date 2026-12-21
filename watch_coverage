@@ -201,6 +201,13 @@ def blocker_details(plan: Plan) -> str:
     return "\n".join(lines).rstrip() or "No active blockers."
 
 
+def prioritize_requests(plan: Plan, previous: list[Blocker]) -> list[Blocker]:
+    """Keep changed requests above older ones across ordinary live refreshes."""
+    added = [item for item in plan.blockers if item not in previous]
+    plan.blockers = added + [item for item in previous if item in plan.blockers]
+    return [item for item in added if item.owner]
+
+
 def display(plan: Plan, listing: str | None, live: bool) -> str:
     cols, rows = shutil.get_terminal_size((80, 24))
     width = min(100, max(36, cols - 1))
@@ -327,14 +334,20 @@ def main() -> int:
     tty = sys.stdout.isatty()
     live = args.watch or (tty and not (args.once or args.list is not None or editing))
     previous = previous_states = None
+    previous_blockers = None
     last_change = ""
     while True:
         try:
             plan = parse(PLAN.read_text(encoding="utf-8"))
+            changed_requests = []
+            if live and previous_blockers is not None:
+                changed_requests = prioritize_requests(plan, previous_blockers)
             screen = display(plan, args.list, live)
             if live:
                 states = {s.code: s.state for s in plan.steps.values()}
-                if previous_states is not None and previous_states != states:
+                if changed_requests:
+                    last_change = "Help requested  " + "  |  ".join(item.summary for item in changed_requests)
+                elif previous_states is not None and previous_states != states:
                     changes = []
                     for state, action in actions.items():
                         ids = [code for code, value in states.items()
@@ -342,7 +355,10 @@ def main() -> int:
                         if ids:
                             changes.append(action + " " + ", ".join(ids))
                     last_change = "  |  ".join(changes)
+                elif previous_blockers != plan.blockers:
+                    last_change = ""
                 previous_states = states
+                previous_blockers = plan.blockers
                 if last_change:
                     width = max(34, shutil.get_terminal_size().columns - 1)
                     screen += "\n" + textwrap.shorten(last_change, width)
