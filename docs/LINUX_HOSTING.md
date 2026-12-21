@@ -162,7 +162,7 @@ Restore the matching package and the complete stopped profile.
 2. Run `systemctl --user stop "$unit"` for the selected service. Check
    that `systemctl --user is-active "$unit"` prints `inactive`.
    Make an encrypted cold backup of the entire vault or router state
-   directory, including `hop.key`, `profile-role`, `blocks/`, `mailboxes/`
+   directory, including `daemon.lock`, `hop.key`, `profile-role`, `blocks/`, `mailboxes/`
    and any `router-identity.pub`, `router-blockstore.id` and
    `router-mailbox.id` files. Include separately mounted directories
    and their contents. Back up the user's
@@ -173,6 +173,8 @@ Restore the matching package and the complete stopped profile.
    Arch and Manjaro upgrade the whole system. Confirm the original data
    disks are mounted and the profile and `hop.key` are present before
    starting. Keep your recorded fingerprint separate from both directories.
+   In development builds, [inspect the stopped mailbox](#check-hosted-data-after-restoring-a-router)
+   before starting a restored router.
 4. Run `systemctl --user daemon-reload && systemctl --user start "$unit"`.
    Check `wbg updates`, unlock the headless vault and compare the recorded
    identity, quota and service limits. Reopen a saved message and an
@@ -187,6 +189,44 @@ with `wbg router fingerprint`. Note the media quota, reserve, active copies
 and next expiry from `wbg router status`.
 Have the recipient disconnect and wait for **Stored remotely** on a new
 test DM. Stop the sender too. Back up the stopped router as described above.
+
+**Before the first restart**, development builds after staged v0.1.4 can
+check the restored mailbox. Run this as the router owner, while the router
+is stopped. Leave the original backup untouched.
+
+```sh
+wbg router verify-mailbox
+```
+
+Compare the fingerprint with your separate record. For a different
+directory, you can check both in one command. Enter just the saved
+`SHA256:…` fingerprint when prompted, without the router address.
+
+```sh
+(
+  printf 'Restored router directory: '
+  IFS= read -r restored_router &&
+  printf 'Fingerprint recorded before backup: ' &&
+  IFS= read -r saved_fingerprint &&
+  wbg --data-dir "${restored_router:?Enter the restored directory}" router verify-mailbox --expect-fingerprint "${saved_fingerprint:?Enter the recorded fingerprint}"
+)
+```
+
+The check uses the existing profile lock, public identity and matching
+mailbox and storage markers. Keep `daemon.lock` in the backup. The check
+opens no database or network connection. It reports only the public fingerprint
+and aggregate counts. A queue can hold messages, receipts and retries.
+
+- **Exit 0** means the available queues passed the structural checks. A
+  missing queue or an older complete copy can pass. This cannot verify
+  the contents, age of the backup, hosted media or delivery.
+- **Exit 1** warns about empty or incomplete files, expiry or excess data.
+  Startup may discard entries. Compare with another stopped copy first.
+- **Exit 2** means the check could not confirm the profile or inspect it
+  safely. Check the fingerprint, owner, private permissions, volume markers
+  and directory contents. Linked or unexpected files, more than 2,048
+  queues or over 128 MiB of queue files stop the scan. Avoid deleting
+  files or creating missing markers to silence an error.
 
 After restoring the router, compare the saved fingerprint, limits, copy
 count and expiry before allowing either client back online. On development

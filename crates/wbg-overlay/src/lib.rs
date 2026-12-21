@@ -40,6 +40,9 @@ pub use envelope::{
     SealedEnvelope, is_valid_bucket_len, select_bucket,
 };
 pub use error::{OverlayError, Result};
+pub use mailbox::MAX_TUNNEL_MAILBOXES;
+#[cfg(target_os = "linux")]
+pub use mailbox::{MailboxQueueInspection, inspect_mailbox_queue};
 pub use node::{
     CallHandler, DEFAULT_IO_TIMEOUT, DEFAULT_MAX_CONNS_PER_IP, DEFAULT_MAX_FRAMES_PER_SEC_PER_CONN,
     DEFAULT_RPC_TIMEOUT, InboundAppMessage, MAX_TUNNEL_MAILBOX_DISK_BYTES,

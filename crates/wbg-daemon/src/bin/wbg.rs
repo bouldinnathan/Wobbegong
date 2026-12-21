@@ -1596,6 +1596,52 @@ enum RouterDisplay {
     InviteQr,
 }
 
+#[cfg(target_os = "linux")]
+fn verify_router_mailbox(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
+    const USAGE: &str = "Usage: wbg [--data-dir DIR] router verify-mailbox [--expect-fingerprint SHA256:…]. Stop the router before checking its mailbox.";
+    let expected = match args {
+        [] => None,
+        [flag, fingerprint]
+            if flag == "--expect-fingerprint" && fingerprint.starts_with("SHA256:") =>
+        {
+            Some(fingerprint)
+        }
+        _ => return Err(USAGE.into()),
+    };
+    let report = wbg_daemon::config::verify_router_mailbox(dir).map_err(|error| match error {
+        DaemonError::DataDirInUse => "Router profile is busy. Stop the router and any other check on this profile first.",
+        _ => "Could not safely inspect the mailbox. Keep the backup untouched. Check the router directory, private permissions, identity and volume markers, queue files and scan limits.",
+    })?;
+    let fingerprint = wbg_daemon::relay_trust::fingerprint(&report.key);
+    if expected.is_some_and(|value| value != &fingerprint) {
+        return Err("Router fingerprint mismatch. Do not start this copy. Check the selected backup against your independent record.".into());
+    }
+    println!("Router fingerprint: {fingerprint}");
+    if expected.is_none() {
+        println!("Compare this fingerprint with the one recorded before the backup.");
+    }
+    println!(
+        "Queue files: {}. Complete frames: {}. Framed bytes: {}.",
+        report.queues, report.frames, report.valid_bytes
+    );
+    println!(
+        "Incomplete queues: {}. Expired queues: {}. Over capacity: {}.",
+        report.incomplete_queues,
+        report.expired_queues,
+        if report.over_capacity { "yes" } else { "no" }
+    );
+    println!(
+        "This read-only check cannot detect missing queues, prove freshness or confirm delivery."
+    );
+    if report.incomplete_queues != 0 || report.expired_queues != 0 || report.over_capacity {
+        eprintln!(
+            "Startup may discard queued data. Keep this backup untouched and compare with another stopped copy before starting."
+        );
+        return Ok(ExitCode::FAILURE);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn show_router_identity(data_dir: &Path, display: RouterDisplay) -> Result<(), String> {
     let (code, status) = send_ipc_request(data_dir, "GET", "/api/v1/status", None)?;
     if code != 200 {
@@ -4079,6 +4125,7 @@ fn usage_text() -> &'static str {
         "  router links               Show uptime, peer activity, retries, links and return paths\n",
         "  router status              Inspect the router without selecting a chat vault\n",
         "  router doctor              Check local routing, mailbox and media status privately\n",
+        "  router verify-mailbox [--expect-fingerprint SHA256:…]   Inspect a stopped Linux router before startup\n",
         "  router traffic [--json]    Show seven days of local forwarding, mailbox and media activity\n",
         "  router traffic share       Let the linked account read new traffic totals for up to one hour\n",
         "  router traffic stop-sharing  End access to traffic totals immediately\n",
@@ -4535,6 +4582,13 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
             );
         }
         match args.as_slice() {
+            #[cfg(target_os = "linux")]
+            [_, cmd, options @ ..] if cmd == "verify-mailbox" => {
+                return verify_router_mailbox(
+                    explicit.as_deref().ok_or("Missing router directory")?,
+                    options,
+                );
+            }
             [_, cmd, options @ ..] if cmd == "doctor" => {
                 if !options.is_empty() {
                     return Err("Usage: wbg router doctor".into());

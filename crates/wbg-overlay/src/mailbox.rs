@@ -22,8 +22,9 @@ pub const MAX_TUNNEL_MAILBOX_FRAMES: usize = 512;
 pub const MAX_TUNNEL_MAILBOX_DISK_BYTES: usize = 64 * 1024 * 1024;
 
 /// Maximum distinct `hop_pk` mailboxes retained simultaneously on a blind relay.
-pub(crate) const MAX_TUNNEL_MAILBOXES: usize = 1024;
+pub const MAX_TUNNEL_MAILBOXES: usize = 1024;
 
+const MAX_SCAN_BYTES: usize = MAX_TUNNEL_MAILBOX_DISK_BYTES.saturating_mul(2);
 const TMP_FILE_PREFIX: &str = ".tmp.";
 // Keep the original opaque wire format. A queue expires after 30 idle days.
 const MAX_MAILBOX_IDLE: Duration = Duration::from_secs(30 * 24 * 3600);
@@ -731,10 +732,21 @@ fn read_complete(reader: &mut impl Read, bytes: &mut [u8]) -> io::Result<bool> {
 /// truncated or corrupted. Also returns the size of the entire valid prefix,
 /// including any frames displaced from the bounded ring.
 fn read_validated_envelopes(path: &Path) -> io::Result<(Vec<SealedEnvelope>, u64)> {
-    const MAX_SCAN_BYTES: usize = MAX_TUNNEL_MAILBOX_DISK_BYTES.saturating_mul(2);
-
-    let mut reader = BufReader::new(File::open(path)?);
     let mut ring: VecDeque<SealedEnvelope> = VecDeque::with_capacity(MAX_TUNNEL_MAILBOX_FRAMES);
+    let valid_bytes = scan_validated_envelopes(File::open(path)?, |env| {
+        if ring.len() >= MAX_TUNNEL_MAILBOX_FRAMES {
+            ring.pop_front();
+        }
+        ring.push_back(env);
+    })?;
+    Ok((Vec::from(ring), valid_bytes))
+}
+
+fn scan_validated_envelopes(
+    input: impl Read,
+    mut visit: impl FnMut(SealedEnvelope),
+) -> io::Result<u64> {
+    let mut reader = BufReader::new(input);
     let mut scanned_bytes: usize = 0;
 
     while scanned_bytes < MAX_SCAN_BYTES {
@@ -754,16 +766,104 @@ fn read_validated_envelopes(path: &Path) -> io::Result<(Vec<SealedEnvelope>, u64
         }
         if let Ok(env) = SealedEnvelope::from_wire_bytes(wire) {
             scanned_bytes = scanned_bytes.saturating_add(frame_len);
-            if ring.len() >= MAX_TUNNEL_MAILBOX_FRAMES {
-                ring.pop_front();
-            }
-            ring.push_back(env);
+            visit(env);
         } else {
             break;
         }
     }
 
-    Ok((Vec::from(ring), scanned_bytes as u64))
+    Ok(scanned_bytes as u64)
+}
+
+/// Framing and retention facts for a single stopped router queue.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MailboxQueueInspection {
+    /// All complete frames in the valid prefix, including any past the ring limit.
+    pub frames: usize,
+    /// Length of the valid prefix in bytes.
+    pub valid_bytes: u64,
+    /// The last write is old enough for the idle expiry policy to apply.
+    pub expired: bool,
+    /// Startup would retain only the most recent frames in the valid prefix.
+    pub over_capacity: bool,
+    /// An empty queue file, a damaged suffix or the scan limit needs review.
+    pub incomplete: bool,
+}
+
+/// Inspect an already opened regular file without replaying, repairing or expiring it.
+/// The caller must keep the router stopped and check the file's origin. This checks
+/// opaque framing only, without authenticating the contents or confirming delivery.
+#[cfg(target_os = "linux")]
+pub fn inspect_mailbox_queue(
+    mut file: File,
+    now: SystemTime,
+) -> io::Result<MailboxQueueInspection> {
+    use std::io::Seek;
+
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let modified = metadata.modified()?;
+    file.rewind()?;
+    let mut frames = 0;
+    let input = (&file).take(metadata.len().min(MAX_SCAN_BYTES as u64));
+    let valid_bytes = scan_validated_envelopes(input, |_| frames += 1)?;
+    let after = file.metadata()?;
+    if after.len() != metadata.len() || after.modified()? != modified {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(MailboxQueueInspection {
+        frames,
+        valid_bytes,
+        expired: idle_expired(modified, now),
+        over_capacity: frames > MAX_TUNNEL_MAILBOX_FRAMES,
+        // Normal compaction unlinks an empty queue. A zero-length file can
+        // be the only trace left after a truncated backup.
+        incomplete: frames == 0 || valid_bytes != metadata.len(),
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn stopped_mailbox_scan_preserves_torn_queue_and_counts_valid_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue");
+    let target = crate::HopKeyPair::generate().unwrap().public_key();
+    let frame = SealedEnvelope::seal_to_x25519(&target, &[1]).unwrap();
+    let mut bytes = frame.as_wire_bytes().repeat(MAX_TUNNEL_MAILBOX_FRAMES);
+    fs::write(&path, &bytes).unwrap();
+    let inspect = |now| inspect_mailbox_queue(File::open(&path).unwrap(), now).unwrap();
+    let full = inspect(SystemTime::now());
+    assert_eq!(full.frames, MAX_TUNNEL_MAILBOX_FRAMES);
+    assert!(!full.over_capacity && !full.incomplete);
+
+    bytes.extend_from_slice(frame.as_wire_bytes());
+    let valid_bytes = bytes.len() as u64;
+    bytes.extend_from_slice(&frame.as_wire_bytes()[..6]);
+    fs::write(&path, &bytes).unwrap();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let torn = MailboxQueueInspection {
+        frames: MAX_TUNNEL_MAILBOX_FRAMES + 1,
+        valid_bytes,
+        expired: false,
+        over_capacity: true,
+        incomplete: true,
+    };
+    assert_eq!(inspect(modified), torn);
+    assert_eq!(inspect(modified), torn);
+    assert_eq!(
+        inspect(modified + MAX_MAILBOX_IDLE),
+        MailboxQueueInspection {
+            expired: true,
+            ..torn
+        }
+    );
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    fs::write(&path, []).unwrap();
+    assert!(inspect(modified).incomplete);
 }
 
 #[test]

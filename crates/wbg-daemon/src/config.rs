@@ -1947,6 +1947,207 @@ fn router_store_binding(dir: &Path, managed: bool) -> Result<RouterBinding> {
         .map_err(|_| DaemonError::InvalidRouterStore)
 }
 
+#[cfg(target_os = "linux")]
+pub use stopped_mailbox::{RouterMailboxReport, verify_router_mailbox};
+
+#[cfg(target_os = "linux")]
+mod stopped_mailbox {
+    use super::*;
+    use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+    use wbg_overlay::{
+        MAX_TUNNEL_MAILBOXES, inspect_mailbox_queue, node::MAX_TUNNEL_MAILBOX_DISK_BYTES,
+    };
+
+    /// Read-only queue inventory before startup expiry, eviction or compaction.
+    #[derive(Default)]
+    pub struct RouterMailboxReport {
+        /// Public hop key of the stopped router.
+        pub key: [u8; 32],
+        /// Number of queue files, including expired and incomplete queues.
+        pub queues: usize,
+        /// All complete frames parsed, including those subject to eviction.
+        pub frames: usize,
+        /// Sum of the validated prefixes, excluding any unreadable tails.
+        pub valid_bytes: u64,
+        /// Queue files past the idle deadline at the time of inspection.
+        pub expired_queues: usize,
+        /// Queue files with an unparseable suffix.
+        pub incomplete_queues: usize,
+        /// A queue or the aggregate inventory exceeds the normal retention limits.
+        pub over_capacity: bool,
+    }
+
+    #[derive(Default)]
+    struct Inputs {
+        directories: Vec<File>,
+        seen: HashSet<(u64, u64)>,
+        entries: Vec<(PathBuf, fs::Metadata)>,
+    }
+
+    fn unchanged(before: &fs::Metadata, after: &fs::Metadata) -> Result<()> {
+        if before.dev() != after.dev()
+            || before.ino() != after.ino()
+            || before.len() != after.len()
+            || before.ctime() != after.ctime()
+            || before.ctime_nsec() != after.ctime_nsec()
+            || before.modified()? != after.modified()?
+        {
+            return Err(DaemonError::InvalidRouterMailbox);
+        }
+        Ok(())
+    }
+
+    impl Inputs {
+        fn track(&mut self, path: &Path, directory: bool) -> Result<fs::Metadata> {
+            let meta = fs::symlink_metadata(path)?;
+            let private = if directory {
+                meta.is_dir()
+                    && meta.uid() == rustix::process::geteuid().as_raw()
+                    && meta.mode() & 0o077 == 0
+            } else {
+                is_regular_local_file(&meta)
+            };
+            if !private || !self.seen.insert((meta.dev(), meta.ino())) {
+                return Err(DaemonError::InvalidRouterMailbox);
+            }
+            self.entries.push((path.to_owned(), meta.clone()));
+            Ok(meta)
+        }
+
+        // Resolve children through the held directory, never a replacement mount.
+        fn pin(&mut self, path: &Path) -> Result<PathBuf> {
+            let before = self.track(path, true)?;
+            let handle = open_unix_local_file(path, OFlags::RDONLY | OFlags::DIRECTORY)?;
+            let pinned = PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd()));
+            unchanged(&before, &handle.metadata()?)?;
+            unchanged(&before, &fs::metadata(&pinned)?)?;
+            self.directories.push(handle);
+            Ok(pinned)
+        }
+
+        fn marker(&mut self, dir: &Path, name: &str) -> Result<[u8; 32]> {
+            let path = dir.join(name);
+            self.track(&path, false)?;
+            RouterBinding::read_id(&path)?.ok_or(DaemonError::InvalidRouterMailbox)
+        }
+
+        fn profile(&mut self, selected: &Path, root: &Path, queues: &Path) -> Result<[u8; 32]> {
+            let role = root.join(PROFILE_ROLE_FILENAME);
+            self.track(&role, false)?;
+            let mut stored = Vec::new();
+            open_private_local_file(&role)?
+                .take(8)
+                .read_to_end(&mut stored)?;
+            if stored.as_slice() != b"router\n"
+                || has_profile_files(
+                    root,
+                    &[
+                        wbg_vault::VAULT_DB_FILENAME,
+                        wbg_vault::VAULT_SALT_FILENAME,
+                        wbg_vault::vault::SNAPSHOT_SALT_FILENAME,
+                        ".vault-setup-salt",
+                    ],
+                )?
+            {
+                return Err(DaemonError::ProfileRoleConflict);
+            }
+            wbg_vault::vault::require_no_sidecars(root)?;
+            let hop = root.join(HOP_KEY_FILENAME);
+            self.track(&hop, false)?;
+            let key = read_hop_key(&hop)?
+                .ok_or(DaemonError::InvalidHopKey)?
+                .public_key();
+            let id = self.marker(queues, ROUTER_MAILBOX_FILENAME)?;
+            for folder in router_identity_dirs(selected) {
+                let source = if folder == selected {
+                    root.to_owned()
+                } else {
+                    self.pin(&folder)?
+                };
+                if self.marker(&source, ROUTER_IDENTITY_FILENAME)? != key
+                    || self.marker(&source, ROUTER_STORE_FILENAME)? != id
+                    || self.marker(&source, ROUTER_MAILBOX_FILENAME)? != id
+                {
+                    return Err(DaemonError::InvalidRouterMailbox);
+                }
+            }
+            Ok(key)
+        }
+
+        fn inspect(&mut self, dir: &Path) -> Result<RouterMailboxReport> {
+            // Strip trailing separators so a final symlink cannot be followed
+            // as an intermediate directory. A symlinked home is still usable.
+            let selected: PathBuf = std::path::absolute(dir)?.components().collect();
+            let root = self.pin(&selected)?;
+            let lock = self.track(&root.join(DAEMON_LOCK_FILENAME), false)?;
+            let lease = lock_vault_copy(&root)?;
+            unchanged(&lock, &lease.metadata()?)?;
+            let queues = self.pin(&root.join("mailboxes"))?;
+            let key = self.profile(&selected, &root, &queues)?;
+            let first = self.entries.len();
+            let mut bytes = 0_u64;
+            for entry in fs::read_dir(&queues)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                if name == ROUTER_MAILBOX_FILENAME {
+                    continue;
+                }
+                let raw = name.as_encoded_bytes();
+                if self.entries.len() - first >= 2 * MAX_TUNNEL_MAILBOXES
+                    || raw.len() != 64
+                    || !raw
+                        .iter()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+                {
+                    return Err(DaemonError::InvalidRouterMailbox);
+                }
+                bytes = bytes.saturating_add(self.track(&entry.path(), false)?.len());
+                if bytes > 2 * MAX_TUNNEL_MAILBOX_DISK_BYTES as u64 {
+                    return Err(DaemonError::InvalidRouterMailbox);
+                }
+            }
+            // Check the aggregate budget before parsing. Open just one queue at
+            // a time so a full router does not need 1,024 free descriptors.
+            let now = std::time::SystemTime::now();
+            let mut report = RouterMailboxReport {
+                key,
+                ..Default::default()
+            };
+            for (path, before) in &self.entries[first..] {
+                let file = open_private_local_file(path)?;
+                unchanged(before, &file.metadata()?)?;
+                let queue = inspect_mailbox_queue(file, now)?;
+                report.queues += 1;
+                report.frames += queue.frames;
+                report.valid_bytes += queue.valid_bytes;
+                report.expired_queues += usize::from(queue.expired);
+                report.incomplete_queues += usize::from(queue.incomplete);
+                report.over_capacity |= queue.over_capacity;
+            }
+            report.over_capacity |= report.queues > MAX_TUNNEL_MAILBOXES
+                || report.valid_bytes > MAX_TUNNEL_MAILBOX_DISK_BYTES as u64;
+            // Recheck the configured paths last, including the locked inode.
+            for (path, before) in self.entries.iter().rev() {
+                unchanged(before, &fs::symlink_metadata(path)?)?;
+            }
+            Ok(report)
+        }
+    }
+
+    /// Inspect a stopped Linux router without opening its databases or changing any queue.
+    /// This checks frame structure, not delivery or recipient authentication.
+    ///
+    /// # Errors
+    /// Refuses busy, unsafe, unbound or changing profiles, unknown queue entries,
+    /// and scans exceeding twice the normal queue count or disk byte limit.
+    pub fn verify_router_mailbox(dir: &Path) -> Result<RouterMailboxReport> {
+        Inputs::default().inspect(dir).map_err(|error| match error {
+            DaemonError::DataDirInUse => error,
+            _ => DaemonError::InvalidRouterMailbox,
+        })
+    }
+}
+
 /// Called under the directory lease, before opening a listener. A first
 /// startup may have written the key before failing to load network settings.
 /// An established directory or queued mail requires the original database.
