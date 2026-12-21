@@ -177,6 +177,65 @@ envelope, checks the verified contact's signature over the recipient and
 frame, then validates the existing DM ratchet or delivery proof. A stale
 return route from a file never replaces the current route.
 
+### Small offline Linux appliance prototype
+
+The prototype runs one Wobbegong endpoint on each isolated network.
+Each endpoint stays off between transfers. The owner starts it with the
+same local vault, unlocks it, carries selected encrypted files and shuts
+it down again. There is no polling service, always-on bridge or stored
+passphrase. Each site keeps its own account and history.
+
+Use two disposable **development** accounts. While connected, verify
+each other and exchange a DM and receipt. On both, save Offline with
+strict mode off, restart and check the active mode. Stop both processes
+before disconnecting the networks. Keep clocks accurate.
+
+On a Linux host with a systemd user session, try this resource limit
+from the root of a development build. Give the absolute path to the
+stopped test profile. A hard memory limit can terminate the process.
+Keep this experiment separate from your everyday account.
+
+```sh
+printf 'Stopped test profile: ' && IFS= read -r profile &&
+  test -f "$profile/vault.db" && test -f "$profile/vault.salt" &&
+  systemd-run --user --quiet --wait --pipe --collect --unit=wbg-offline-trial \
+    -p CPUQuota=25% -p MemoryMax=256M -p NoNewPrivileges=yes \
+    --setenv=TOKIO_WORKER_THREADS=2 \
+    "$PWD/target/debug/wbgd" --data-dir "$profile" --offline --no-relay-discovery
+```
+
+Use a second terminal on that host. Enter the same profile path. Check
+that the diagnostic says automatic connections are off. It cannot tell
+you whether you saved Offline in Mesh, which is required separately.
+
+```sh
+printf 'Same test profile: ' && IFS= read -r profile &&
+  test -f "$profile/vault.db" &&
+  "$PWD/target/debug/wbg" --data-dir "$profile" account unlock &&
+  "$PWD/target/debug/wbg" --data-dir "$profile" doctor
+```
+
+For the [file exchange](#offline-dm-files), replace `wbg` with
+`"$PWD/target/debug/wbg" --data-dir "$profile"`. When you finish,
+run `systemctl --user stop wbg-offline-trial.service` on that host.
+
+In the Linux trial, the entire fixture shared a quarter of one CPU and
+256 MiB of memory. After contact setup, the two clients ran in distinct
+network namespaces with only loopback. A test clock advanced only in the
+disposable processes. No system clock change is needed for normal use.
+
+| Simulated day | What happened after restart |
+| --- | --- |
+| 0 | The sender queued and exported three DMs. Export confirmed none of them. |
+| 5 | The recipient imported two messages once each, rejected replays and exported delivery receipts. |
+| 6 | The sender imported one receipt. It confirmed only the matching message. A second import failed. |
+| 8 | Both devices retained the earlier results. The third message and the delayed second receipt had expired. Both stayed unconfirmed at the sender. |
+
+This demonstrates delayed delivery and confirmation of selected text.
+It does not synchronize whole histories. The limits exercise a small
+Linux configuration. They do not measure power use, battery life or
+eight real days of operation.
+
 ## Current implementation boundary
 
 The following table covers the portable transport crates separately from

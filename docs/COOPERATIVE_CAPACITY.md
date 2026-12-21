@@ -59,6 +59,91 @@ Contribution must never be required for identity, revocation, leaving,
 migration, export, deletion, abuse reporting/appeal, emergency control, basic
 protected text, or authorized direct/local paths.
 
+## Changing an optional host
+
+This is a design for **LATER-01**. Start with encrypted DM attachments.
+Today’s [manual copy](MEDIA.md#copy-between-relays) and
+[full read](MEDIA.md#verify-a-full-relay-copy) are available in development
+builds. Wobbegong does not open subscriptions, charge users or guarantee
+retention. This design leaves the economic restrictions in place.
+
+### Choose and leave services independently
+
+The user can keep a local copy, use a permitted volunteer host, run a host
+or choose an outside provider. A subscription covers one provider, service
+and scope. A storage subscription cannot enroll the user in routing,
+mailboxes, discovery or compute. It grants no community role. Ending one
+subscription leaves the others alone. Basic protected text, local access,
+identity, recovery, revocation, export, migration, deletion and abuse
+reporting stay free even if every provider refuses service.
+
+Before approval, show the operator, verified endpoint, files in scope,
+quota, retention, renewal terms, costs and exit deadline. Keep a separate
+local record for each approval in the encrypted vault. Bind it to the
+provider key, limited service credential, scope, budget, expiry and terms
+version. Give the provider access only to opaque objects under that
+agreement. Never transfer identity, recovery or content keys. Disclose
+that each host sees timing, network addresses and sizes, and that matching
+ciphertext can link copies. Keep the contact and file list on the client.
+
+Start with renewal off. A changed key, broader scope, higher limit or new
+terms require fresh approval. Stop new assignments when authorization,
+funding or available capacity runs out. Show the last confirmed read,
+remaining retention and any exit deadline while export is still possible.
+Keep contribution grace, archive retention and host withdrawal separate.
+None can extend a revoked user’s access.
+
+### Move one authorized copy
+
+1. **Plan.** Show the selected source and destination, their keys, copy
+   count, shared failure risks and temporary space needed on both hosts.
+   Require consent for the transfer and for a full destination read.
+   Keep the old placement until the user switches or the source leaves.
+2. **Copy.** Recheck current access, pinned identities, expiry and quotas.
+   Authenticate the complete source on the client before forwarding
+   ciphertext. Record each item as pending, acknowledged, verified or
+   interrupted in the encrypted vault. Identify it by the local reference,
+   version and both service approvals. Leave content and keys out of logs.
+3. **Read back.** Fetch every part from the destination alone. Check part
+   authentication, size and whole-file digest. A local cache, fallback
+   router, upload acknowledgment or availability report cannot satisfy
+   this check. After interruption recheck authorization and read the
+   destination first to avoid uploading a second copy unnecessarily.
+4. **Switch.** Recheck access and approval versions at commit. For verified
+   items, atomically record the new placement and completion together.
+   List all remaining gaps. Relinquish an old lease only with separate
+   approval and when the requested protection remains. Never withdraw
+   unrelated files to finish one move. No result proves remote erasure.
+
+**Cancel** stops new work immediately and disables renewal for the selected
+service. Explain what may already have been sent and show any confirmed
+end date. An outside provider may require separate cancellation. Display
+that step until confirmed. A withdrawal or revocation interrupts pending
+work even across restart. Clear obsolete checkpoints on deletion. If the
+only source disappears, report the item as unavailable and offer another
+authorized source or local export where possible. A mailbox must
+[drain separately](ROUTER_LINKS.md#drain-a-router-before-stopping-it).
+
+### Measure what was actually readable
+
+For each approved host, show the observation window and last success.
+Count explicit full reads once per logical attempt, including timeouts,
+missing data and authentication failures in the denominator. Report
+offline, cancelled and skipped checks separately. With no completed
+attempts show **unknown**. Show verified bytes and elapsed time alongside
+the fraction. Keep only bounded aggregates locally. Background probes
+require a separate frequency and byte budget. Two successful reads and
+one timeout means **2 of 3 reads succeeded**. That sample cannot establish
+uptime, operator independence, durability or earned credit.
+
+In a local design check, a destination acknowledged an upload and went
+offline. A read pinned to it failed while the source remained readable.
+Blocking uploads to a third router prevented migration there. After restart
+the destination served all 131,137 encrypted bytes with the sender and old
+router offline. The recipient stored no media locally. Subscription
+management, durable migration checkpoints and provider independence remain
+outside this check.
+
 ## Honest capacity claim
 
 More participants improve the system only when their reachable, compatible,

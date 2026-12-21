@@ -1072,10 +1072,23 @@ These steps are outside the v1.0 release requirements. Retain the separate
 [compute](COMPUTE.md) and [economic](COOPERATIVE_CAPACITY.md) restrictions.
 Design approval does not authorize real workloads, money or deployment.
 
-- [ ] LATER-01 Design optional replaceable hosting with encrypted migration, measured availability and independent subscriptions. Preserve free essential communication.
+- [x] LATER-01 Design optional replaceable hosting with encrypted migration, measured availability and independent subscriptions. Preserve free essential communication.
+
+  The [optional hosting design](COOPERATIVE_CAPACITY.md#changing-an-optional-host)
+  separates service approval, cancellation, migration, measured reads and
+  host withdrawal. The local handoff check covered an acknowledged copy
+  becoming unreachable and a successful read after restart. No provider,
+  subscription or payment system is enabled.
+
 - [ ] LATER-02 Evaluate separate, explicitly enrolled computing with reviewed fixed workloads, synthetic inputs, bounded resources, independent verification and a local stop.
 - [ ] LATER-03 Evaluate optional service markets independently of messaging and storage reciprocity. Keep tokens, financial rewards and arbitrary workloads disabled.
-- [ ] LATER-04 Prototype low-power appliances, long outages and authorized alternative transports. Demonstrate delayed synchronization between isolated networks.
+- [x] LATER-04 Prototype low-power appliances, long outages and authorized alternative transports. Demonstrate delayed synchronization between isolated networks.
+
+  The [offline Linux prototype](TRANSPORTS.md#small-offline-linux-appliance-prototype)
+  used a quarter of a CPU and 256 MiB for two isolated endpoints. Selected
+  DMs and a receipt survived restarts on simulated days five and six.
+  Duplicate and expired imports were rejected. The prototype measures
+  neither physical power consumption nor real-world uptime.
 
 **Exit** — Evaluate each project separately. Wobbegong must remain usable
 without any of these systems.
