@@ -1002,6 +1002,13 @@ mod tests {
                 &serde_json::json!({"old_id": old_id, "keep_id": keep_id}).to_string(),
             )
         };
+        let revoke_others = |keep_id: &str| {
+            owner_request(
+                "POST",
+                "/api/v1/ui/revoke-others",
+                &serde_json::json!({"keep_id": keep_id}).to_string(),
+            )
+        };
         let code = access_code(&raw_http(ipc, &mint).await);
         check_pairing(false, false).await;
         let pair = |code: &str, origin: &str| {
@@ -1056,6 +1063,7 @@ mod tests {
             ("GET", "/api/v1/ui/sessions"),
             ("GET", "/api/v1/ui/pairing-status"),
             ("POST", "/api/v1/ui/revoke-session"),
+            ("POST", "/api/v1/ui/revoke-others"),
             ("POST", "/api/v1/ui/handoff"),
             ("POST", "/api/v1/ui/cancel-code"),
             ("POST", "/api/v1/ui/lockdown"),
@@ -1207,6 +1215,12 @@ mod tests {
             &first_id.to_ascii_uppercase(),
             &second_id.to_ascii_uppercase(),
         );
+        let keep_second = revoke_others(&second_id.to_ascii_uppercase());
+        assert!(
+            raw_http(ipc, &keep_second)
+                .await
+                .starts_with("HTTP/1.1 409 ")
+        );
         assert!(raw_http(ipc, &transfer).await.starts_with("HTTP/1.1 409 "));
         let reopened = raw_http(
             ipc,
@@ -1270,6 +1284,7 @@ mod tests {
             handoff("invalid", second_id),
             handoff(&first_id, "invalid"),
             handoff(&first_id, &first_id.to_ascii_uppercase()),
+            revoke_others("invalid"),
         ] {
             assert!(raw_http(ipc, &invalid).await.starts_with("HTTP/1.1 400 "));
         }
@@ -1376,6 +1391,67 @@ mod tests {
             raw_http(ui, &request("/api/v1/status", self_cookie, "GET"))
                 .await
                 .starts_with("HTTP/1.1 401 ")
+        );
+
+        // A rejected keeper must leave both other sessions and the unused
+        // ticket intact. The successful request below accounts for all three.
+        let pair_extra = async || {
+            let code = access_code(&raw_http(ipc, &mint).await);
+            browser_auth(&raw_http(ui, &pair(&code, &origin)).await)
+        };
+        let live_cookie = pair_extra().await;
+        let mut extra_events = open_events(&live_cookie).await;
+        assert_eq!(
+            read_event(&mut extra_events, "peer_status").await["vault_lock_generation"],
+            generation
+        );
+        let idle_cookie = pair_extra().await;
+        let idle = json_body(&raw_http(ui, &request("/api/v1/status", &idle_cookie, "GET")).await);
+        let unused = access_code(&raw_http(ipc, &mint).await);
+        for unavailable in [
+            first_id.as_str(),
+            idle["browser_session_id"].as_str().unwrap(),
+        ] {
+            assert!(
+                raw_http(ipc, &revoke_others(unavailable))
+                    .await
+                    .starts_with("HTTP/1.1 409 ")
+            );
+        }
+        let kept = raw_http(ipc, &keep_second).await;
+        assert!(kept.starts_with("HTTP/1.1 200 "));
+        assert_eq!(
+            json_body(&kept),
+            serde_json::json!({"revoked":true,"kept":true,"sessions_revoked":2,"codes_cancelled":1})
+        );
+        timeout(
+            Duration::from_secs(2),
+            extra_events.read_to_end(&mut Vec::new()),
+        )
+        .await
+        .expect("revoking other browsers closes their live event streams")
+        .unwrap();
+        for removed in [&live_cookie, &idle_cookie] {
+            assert!(
+                raw_http(ui, &request("/api/v1/status", removed, "GET"))
+                    .await
+                    .starts_with("HTTP/1.1 401 ")
+            );
+        }
+        assert!(
+            raw_http(ui, &pair(&unused, &origin))
+                .await
+                .starts_with("HTTP/1.1 403 ")
+        );
+        assert_eq!(
+            json_body(&raw_http(ipc, &keep_second).await),
+            serde_json::json!({"revoked":true,"kept":true,"sessions_revoked":0,"codes_cancelled":0})
+        );
+        check_sessions(&[(second_id, true)]).await;
+        assert!(
+            raw_http(ui, &request("/api/v1/contacts", second_cookie, "GET"))
+                .await
+                .starts_with("HTTP/1.1 200 ")
         );
 
         let pending = access_code(&raw_http(ipc, &mint).await);

@@ -65,6 +65,7 @@ const ARCHIVE_SEARCH_PATH: &str = "/api/v1/archives/discord/search";
 const CHECK_PASSPHRASE_PATH: &str = "/api/v1/account/check-passphrase";
 const UI_LOCKDOWN_PATH: &str = "/api/v1/ui/lockdown";
 const UI_HANDOFF_PATH: &str = "/api/v1/ui/handoff";
+const UI_REVOKE_OTHERS_PATH: &str = "/api/v1/ui/revoke-others";
 
 fn percent_encode_segment(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 8);
@@ -175,10 +176,10 @@ fn send_ipc_to(
         .and_then(|s| s.parse::<u16>().ok())
         .ok_or_else(|| "invalid HTTP status code".to_string())?;
 
-    // Older hosts may return plain text. Handoff errors use fixed guidance
+    // Older hosts may return plain text. Browser access errors use fixed guidance
     // based on status only, never response content or session identifiers.
     if (path == UI_LOCKDOWN_PATH && status_code == 404)
-        || (path == UI_HANDOFF_PATH && status_code != 200)
+        || (matches!(path, UI_HANDOFF_PATH | UI_REVOKE_OTHERS_PATH) && status_code != 200)
     {
         return Ok((status_code, Value::Null));
     }
@@ -1542,6 +1543,10 @@ fn request_limits_body(args: &[String]) -> Result<Option<Value>, String> {
     }
 }
 
+fn valid_browser_session_id(id: &str) -> bool {
+    id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn handoff_browser(data_dir: &Path, args: &[String]) -> std::result::Result<ExitCode, String> {
     const USAGE: &str = "Use 'wbg ui handoff OLD_ID --keep NEW_ID'. Get the old ID from 'wbg ui sessions' and the new ID from Account and Vault in the replacement browser.";
     const INVALID: &str = "Use two different 16-digit hexadecimal browser session IDs. Check the new ID in the replacement browser.";
@@ -1553,9 +1558,8 @@ fn handoff_browser(data_dir: &Path, args: &[String]) -> std::result::Result<Exit
         return Err(USAGE.into());
     }
     if old_id.eq_ignore_ascii_case(keep_id)
-        || [old_id, keep_id]
-            .iter()
-            .any(|id| id.len() != 16 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        || !valid_browser_session_id(old_id)
+        || !valid_browser_session_id(keep_id)
     {
         return Err(INVALID.into());
     }
@@ -1570,6 +1574,42 @@ fn handoff_browser(data_dir: &Path, args: &[String]) -> std::result::Result<Exit
         400 => Err(INVALID.into()),
         404 => Err("Browser handoff is unavailable on this host. Keep the old browser connected. Check the selected vault and update the host before trying again.".into()),
         409 => Err("Handoff stopped. Unlock the vault, keep the replacement browser connected, and check both IDs with 'wbg ui sessions' before retrying.".into()),
+        _ => Err(UNKNOWN.into()),
+    }
+}
+
+fn revoke_other_browsers(data_dir: &Path, args: &[String]) -> Result<ExitCode, String> {
+    const USAGE: &str = "Use 'wbg ui revoke-others --keep ID'. Enter the 16-digit hexadecimal session ID shown in Account and Vault on the trusted, connected browser with the vault unlocked. If no browser is trusted, use 'wbg ui lockdown'.";
+    const UNKNOWN: &str = "Could not confirm browser revocation. Keep the trusted browser open and check 'wbg ui sessions' on this host with the same vault selection.";
+    let [keep, id] = args else {
+        return Err(USAGE.into());
+    };
+    if keep != "--keep" || !valid_browser_session_id(id) {
+        return Err(USAGE.into());
+    }
+    let request = json!({ "keep_id": id });
+    let (status, reply) = send_ipc_request(data_dir, "POST", UI_REVOKE_OTHERS_PATH, Some(&request))
+        .map_err(|_| UNKNOWN)?;
+    match status {
+        200 => {
+            let (Some(true), Some(true), Some(sessions), Some(codes)) = (
+                reply["revoked"].as_bool(),
+                reply["kept"].as_bool(),
+                reply["sessions_revoked"].as_u64(),
+                reply["codes_cancelled"].as_u64(),
+            ) else {
+                return Err(UNKNOWN.into());
+            };
+            let session_word = if sessions == 1 { "session" } else { "sessions" };
+            let code_word = if codes == 1 { "code" } else { "codes" };
+            println!(
+                "The trusted browser kept access to this vault. Revoked {sessions} other {session_word} and cancelled {codes} unused pairing or launch {code_word}."
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        400 => Err(USAGE.into()),
+        404 => Err("This host cannot revoke other browsers while keeping one session. Check the selected vault and update the host. Use 'wbg ui lockdown' if no browser is trusted.".into()),
+        409 => Err("No changes made. Unlock the vault in the trusted browser, keep it connected and recheck its session ID in Account and Vault. Use 'wbg ui lockdown' if no browser is trusted.".into()),
         _ => Err(UNKNOWN.into()),
     }
 }
@@ -1640,6 +1680,9 @@ fn execute_subcommand(
                     [command, args @ ..] if command == "handoff" => {
                         return handoff_browser(data_dir, args);
                     }
+                    [command, args @ ..] if command == "revoke-others" => {
+                        return revoke_other_browsers(data_dir, args);
+                    }
                     [command, id] if command == "revoke-session" => (
                         "POST",
                         "/api/v1/ui/revoke-session",
@@ -1658,7 +1701,7 @@ fn execute_subcommand(
                         None,
                         "the daemon did not confirm browser revocation and vault lock",
                     ),
-                    _ => return Err("expected wbg ui url [--port], access-code, cancel-code, sessions, handoff OLD_ID --keep NEW_ID, revoke-session ID, revoke-access, or lockdown".into()),
+                    _ => return Err("expected wbg ui url [--port], access-code, cancel-code, sessions, handoff OLD_ID --keep NEW_ID, revoke-others --keep ID, revoke-session ID, revoke-access, or lockdown".into()),
                 };
                 let (status, mut reply) = send_ipc_request(data_dir, method, path, body.as_ref())?;
                 if status == 404 && path == UI_LOCKDOWN_PATH {
@@ -2837,6 +2880,8 @@ fn usage_text() -> &'static str {
         "  ui handoff OLD_ID --keep NEW_ID  Disconnect the old browser only if the replacement is connected\n",
         "    Unlock the vault and enter the new session ID shown in Account and Vault on the replacement browser.\n",
         "  ui revoke-session <ID>   Disconnect one headless browser\n",
+        "  ui revoke-others --keep ID  Disconnect all other browsers and cancel unused pairing and launch codes\n",
+        "    Use the session ID from Account and Vault in a connected, unlocked browser you trust. If none is trusted, use ui lockdown.\n",
         "  ui revoke-access         Revoke headless browser sessions and unused codes\n",
         "  ui lockdown              Revoke all browser sessions and unused codes and lock this vault\n",
         "  vault list                List local vault files without starting the daemon\n",

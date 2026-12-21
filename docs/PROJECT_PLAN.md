@@ -613,6 +613,10 @@ when a peer leaves. Follow the [shared storage decisions](DISCORD_COMMUNITY_BETA
 The host can [list and revoke browser sessions](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#if-a-paired-browser-is-lost-or-untrusted).
 Development builds show which paired browsers have a live event stream.
 Revoked IDs disappear from the list.
+Use [revoke-others](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#keep-one-trusted-browser-connected)
+on the original host to keep one live browser and disconnect the rest.
+This also cancels unused manual pairing and desktop launch codes. A stale
+or disconnected session cannot serve as the browser to keep.
 In development builds, [browser handoff](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#switch-to-a-replacement-browser)
 requires an active replacement connection to the same unlocked vault.
 Two separate browser profiles confirmed that the old one returned to pairing

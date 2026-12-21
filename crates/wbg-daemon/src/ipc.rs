@@ -118,7 +118,7 @@ pub(crate) struct HeadlessUi {
 pub(crate) struct UiPairing {
     state: Mutex<UiPairingState>,
     revoked: watch::Sender<()>,
-    // Serialize owner lockdown with sign-in, never with reading an HTTP body.
+    // Serialize host containment with sign-in, never with reading an HTTP body.
     activation: tokio::sync::RwLock<()>,
 }
 
@@ -168,11 +168,33 @@ struct BrowserHandoff {
     keep_id: String,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevokeOtherBrowsers {
+    keep_id: String,
+}
+
 fn valid_session_id(id: &str) -> bool {
     id.len() == UI_SESSION_ID_HEX_LEN && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 impl UiPairingState {
+    fn live_session(&self, id: &str, generation: u64) -> bool {
+        self.sessions
+            .iter()
+            .any(|session| session.id.eq_ignore_ascii_case(id) && session.live_in(generation))
+    }
+
+    fn cancel_tickets(&mut self) -> usize {
+        let now = Instant::now();
+        let manual = self.pending.take().is_some_and(|(_, expiry)| expiry > now);
+        let desktop = self
+            .desktop
+            .take()
+            .is_some_and(|(_, expiry, _)| expiry > now);
+        usize::from(manual) + usize::from(desktop)
+    }
+
     fn session_index(&self, candidate: &[u8]) -> Option<usize> {
         self.sessions
             .iter()
@@ -428,9 +450,7 @@ a{{color:inherit}}form{{display:none}}
         // A remembered session can outlive a browser window. Require an
         // authenticated connection to the current open vault and do both
         // lookups under the same registry lock as the removal.
-        let ready = state.sessions.iter().any(|session| {
-            session.id.eq_ignore_ascii_case(&request.keep_id) && session.live_in(generation)
-        });
+        let ready = state.live_session(&request.keep_id, generation);
         let old = state
             .sessions
             .iter()
@@ -500,22 +520,30 @@ a{{color:inherit}}form{{display:none}}
         true
     }
 
+    fn revoke_others(&self, keep_id: &str, generation: u64) -> Result<(usize, usize)> {
+        if !valid_session_id(keep_id) {
+            return Err(DaemonError::InvalidInput(
+                "expected a 16-digit hexadecimal browser session ID".into(),
+            ));
+        }
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if !state.live_session(keep_id, generation) {
+            return Err(DaemonError::Conflict("trusted browser unavailable".into()));
+        }
+        // Removing each session drops its lifetime sender. Broadcasting a global
+        // revocation here would also interrupt the browser the owner kept.
+        let removed = state.sessions.len() - 1;
+        state
+            .sessions
+            .retain(|session| session.id.eq_ignore_ascii_case(keep_id));
+        Ok((removed, state.cancel_tickets()))
+    }
+
     fn revoke(&self) -> (usize, usize) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let sessions = state.sessions.len();
-        let now = Instant::now();
-        let codes = usize::from(
-            state
-                .pending
-                .as_ref()
-                .is_some_and(|(_, expiry)| *expiry > now),
-        ) + usize::from(
-            state
-                .desktop
-                .as_ref()
-                .is_some_and(|(_, expiry, _)| *expiry > now),
-        );
-        *state = UiPairingState::default();
+        let codes = state.cancel_tickets();
+        state.sessions.clear();
         self.revoked.send_replace(());
         (sessions, codes)
     }
@@ -1913,7 +1941,12 @@ async fn handle_ipc_connection(
             .iter()
             .map(String::as_str)
             .eq(["api", "v1", "ui", "handoff"]);
-    if pairing_status || list_sessions || revoke_session || handoff {
+    let revoke_others = parsed.method == "POST"
+        && segments
+            .iter()
+            .map(String::as_str)
+            .eq(["api", "v1", "ui", "revoke-others"]);
+    if pairing_status || list_sessions || revoke_session || handoff || revoke_others {
         let Some(ui) = pairing.get() else {
             return write_error_response(&mut stream, &DaemonError::NotFound("headless UI".into()))
                 .await;
@@ -1932,6 +1965,38 @@ async fn handle_ipc_connection(
                 &json!({ "sessions": ui.pairing.list_sessions(generation) }),
             )
             .await;
+        }
+        if revoke_others {
+            let request = parse_json_body::<RevokeOtherBrowsers>(&body.bytes);
+            drop(body);
+            let result = {
+                // Finish any sign-in first. A waiting sign-in has to recheck its
+                // session after removal. The vault cannot relock during the check.
+                let _exclusive = ui.pairing.activation.write().await;
+                let vault = core.unlocked.lock().await;
+                request.and_then(|request| {
+                    if vault.is_none() {
+                        return Err(DaemonError::Conflict("unlock the trusted browser".into()));
+                    }
+                    ui.pairing
+                        .revoke_others(&request.keep_id, *core.subscribe_vault_locks().borrow())
+                })
+            };
+            return match result {
+                Ok((sessions, codes)) => {
+                    write_json_response(
+                        &mut stream,
+                        200,
+                        "OK",
+                        &json!({
+                            "revoked": true, "kept": true,
+                            "sessions_revoked": sessions, "codes_cancelled": codes,
+                        }),
+                    )
+                    .await
+                }
+                Err(err) => write_error_response(&mut stream, &err).await,
+            };
         }
         if handoff {
             let request = parse_json_body::<BrowserHandoff>(&body.bytes);
@@ -3905,6 +3970,51 @@ mod tests {
         std::fs::set_permissions(&snap, std::fs::Permissions::from_mode(0o777)).unwrap();
         assert!(firefox_snap_directory(home.path()).is_err());
         assert!(!snap.join("firefox").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn keep_one_browser_checks_the_lock_generation_before_cancelling_both_tickets() {
+        let pairing = Arc::new(UiPairing::default());
+        let code = pairing.issue().unwrap();
+        let (token, _) = pairing
+            .redeem(code.as_bytes(), None, 7, false)
+            .unwrap()
+            .unwrap();
+        let id = pairing.session_id(token.as_bytes()).unwrap();
+        let _live = pairing
+            .event_stream(token.as_bytes(), 7)
+            .unwrap()
+            .upgrade()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let url = pairing
+            .desktop_launch("127.0.0.1:18420".parse().unwrap(), dir.path())
+            .unwrap();
+        let path = reqwest::Url::parse(&url).unwrap().to_file_path().unwrap();
+        let pending = pairing.issue().unwrap();
+        let revocations = pairing.revoked.subscribe();
+        let (lifetime, _) = pairing.session_access(token.as_bytes()).unwrap();
+        let _exclusive = pairing.activation.write().await;
+        assert!(matches!(
+            pairing.revoke_others(&id, 8),
+            Err(DaemonError::Conflict(_))
+        ));
+        assert!(path.exists());
+        assert_eq!(
+            pairing.revoke_others(&id.to_ascii_uppercase(), 7).unwrap(),
+            (0, 2)
+        );
+        assert!(!path.exists());
+        assert!(
+            pairing
+                .redeem(pending.as_bytes(), None, 7, false)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!revocations.has_changed().unwrap());
+        assert!(!lifetime.has_changed().unwrap());
+        assert!(pairing.has_token(token.as_bytes()));
     }
 
     #[cfg(target_os = "linux")]

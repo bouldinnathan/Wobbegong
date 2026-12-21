@@ -356,6 +356,28 @@ If the command loses its connection, check `wbg ui sessions` before retrying.
 The host checks access at the time of the switch. The replacement still
 depends on this host and its vault. It cannot recover a lost host.
 
+### Keep one trusted browser connected
+
+Development builds after v0.1.4 let you disconnect every other paired
+browser at once. If you have no trusted browser or suspect compromise,
+use [lockdown](#if-a-paired-browser-is-lost-or-untrusted) instead.
+
+1. Keep the trusted browser open and the vault unlocked. Read its **Browser
+   session** ID in **Account and Vault**.
+2. On the original host, run `wbg ui sessions` as the Linux user running
+   Wobbegong. Use the same vault options throughout, including
+   `--service-vault` after `wbg` for an explicitly selected service vault.
+   Confirm the exact ID shows `"live": true`.
+3. Replace `ID` in `wbg ui revoke-others --keep ID` with that browser’s ID.
+   This immediately disconnects all other sessions and cancels unused
+   manual pairing and desktop launch codes. **There is no undo.** Check
+   the printed counts and run `wbg ui sessions` again to verify only the
+   trusted ID remains.
+
+A malformed, stale or disconnected ID leaves all sessions and codes
+unchanged. This command keeps the vault unlocked and does not revoke
+devices or account keys.
+
 ## If a paired browser is lost or untrusted
 
 Use a trusted terminal on the host as the Linux user running Wobbegong.
