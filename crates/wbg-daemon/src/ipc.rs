@@ -1253,6 +1253,10 @@ async fn serve_ui_gateway_request(
                     .map_or((UI_INDEX_HTML, STRICT_UI_CSP), |player| {
                         (player.app_index.as_str(), player.app_csp.as_str())
                     });
+                let phone = (core.config.mobile_media_controls
+                    && matches!(state.access, UiAccess::PrivateHeader(_)))
+                .then(|| crate::mobile_display::index(&core.config.data_dir, index));
+                let index = phone.as_deref().unwrap_or(index);
                 return write_ui_static_response(
                     stream,
                     (200, "OK"),
@@ -1411,6 +1415,18 @@ async fn serve_ui_gateway_request(
         && state.has_session_cookie(&parsed.headers)
         && find_header(&parsed.headers, "x-wbg-ui-request") == Some("1");
     let mut response = match (mobile, parsed.method.as_str(), seg_refs.as_slice()) {
+        (true, "POST", ["api", "v1", "android", "display-settings"]) => {
+            if body.bytes.len() > 1024 {
+                Err(DaemonError::InvalidInput("invalid display settings".into()))
+            } else {
+                match parse_json_body(&body.bytes) {
+                    Ok(change) => crate::mobile_display::save(&core.config.data_dir, change)
+                        .await
+                        .map(|()| json!({"ok": true})),
+                    Err(error) => Err(error),
+                }
+            }
+        }
         (true, "POST", ["api", "v1", "android", "media-limit"]) => {
             match parse_json_body(&body.bytes) {
                 Ok(change) => core

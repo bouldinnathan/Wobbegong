@@ -17,6 +17,7 @@ mod media_inventory;
 mod media_repair;
 pub(crate) mod media_seeds;
 mod mesh_access;
+mod mobile_display;
 pub mod relay_trust;
 mod replicas;
 mod router_directory;
@@ -897,6 +898,7 @@ mod tests {
         assert!(index.starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(index.contains("HttpOnly; SameSite=Strict"));
         // A private gateway on an ordinary daemon cannot opt in by claiming a phone UA.
+        assert!(!index.contains("data-phone-display="));
         let session = index
             .lines()
             .find_map(|line| line.strip_prefix("Set-Cookie: "))
@@ -904,16 +906,18 @@ mod tests {
             .split(';')
             .next()
             .unwrap();
-        let desktop = raw_http(
-            private_addr,
-            &format!(
-                "POST /api/v1/android/media-limit HTTP/1.1\r\n{host}\r\n\
+        for action in ["media-limit", "display-settings"] {
+            let desktop = raw_http(
+                private_addr,
+                &format!(
+                    "POST /api/v1/android/{action} HTTP/1.1\r\n{host}\r\n\
                 Cookie: {session}\r\nX-Wbg-Ui-Request: 1\r\nUser-Agent: WobbegongAndroidTest\r\n\
                 Content-Length: 2\r\nConnection: close\r\n\r\n{{}}"
-            ),
-        )
-        .await;
-        assert!(desktop.starts_with("HTTP/1.1 404 "));
+                ),
+            )
+            .await;
+            assert!(desktop.starts_with("HTTP/1.1 404 "));
+        }
         let cap_only = raw_http(
             private_addr,
             &format!("GET /api/v1/status HTTP/1.1\r\n{host}\r\n{header}\r\nX-Wbg-Ui-Request: 1\r\nConnection: close\r\n\r\n"),
@@ -1076,6 +1080,7 @@ mod tests {
             ("POST", "/api/v1/host/dm-file/import"),
             ("POST", "/api/v1/android/dm-file/export"),
             ("POST", "/api/v1/android/dm-file/import"),
+            ("POST", "/api/v1/android/display-settings"),
         ] {
             assert!(
                 raw_http(ui, &request(path, cookie, method))

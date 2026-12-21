@@ -802,7 +802,10 @@
       err.code = detail;
       throw err;
     }
+    // Display saves acknowledge device preferences only. A vault lock can
+    // race the reply without invalidating the phone's saved selection.
     if (state.mediaSession !== session && path !== "/api/v1/account/lock" &&
+        path !== "/api/v1/android/display-settings" &&
         path !== "/api/v1/ui/disconnect-browser") {
       throw new Error("vault_session_changed");
     }
@@ -1470,6 +1473,43 @@
     return typeof state.account.address === "string" ? state.account.address.trim() : "";
   }
 
+  // Persist only display choices, never account state, notification permission
+  // or automatic transfer consent. Wait for each write before the next one
+  // so fast changes do not arrive out of order at the owner-only gateway.
+  let savedPhoneDisplay = window.wbgTheme?.phone;
+  let phoneWrite = Promise.resolve();
+  const phoneStatusWrites = new WeakMap();
+  function savePhoneDisplay(statusId) {
+    const next = {
+      theme: window.wbgTheme.current.id,
+      accent: window.wbgTheme.accent.id,
+      layout: el("browser-layout").value,
+      quiet_hours: { ...state.quietHours },
+    };
+    const status = statusId ? el(statusId) : null;
+    const pending = "Saving on this phone…";
+    if (status) status.textContent = pending;
+    const session = state.mediaSession;
+    const write = phoneWrite.then(async () => {
+      const response = await apiRequest("POST", "/api/v1/android/display-settings",
+        { previous: savedPhoneDisplay, next });
+      if (response?.ok !== true) throw new Error("Display settings unconfirmed");
+      savedPhoneDisplay = next;
+    });
+    phoneWrite = write.then(() => true, () => false);
+    const latest = phoneWrite;
+    if (status) phoneStatusWrites.set(status, latest);
+    latest.then(saved => {
+      if (session !== state.mediaSession) return;
+      const message = saved ? "Saved on this phone."
+        : "Applied for this session only. Reopen the app to check the saved settings.";
+      if (status && phoneStatusWrites.get(status) === latest && status.textContent === pending) {
+        status.textContent = message;
+      }
+      if (latest === phoneWrite && (!status || !saved)) showToast(message, saved ? "info" : "error");
+    });
+  }
+
   function setupAppearance() {
     if (!window.wbgTheme?.accents) {
       // A failed preference script must not prevent unlocking the vault.
@@ -1478,6 +1518,10 @@
       el("browser-appearance-status").textContent = "Reload to use appearance and transfer settings.";
       el("settings-transfer").hidden = true;
       return;
+    }
+    if (savedPhoneDisplay) {
+      el("browser-layout-help").textContent = "Simple starts with technical details collapsed. Appearance, layout and quiet hours are saved on this phone.";
+      el("quiet-hours-help").textContent = "Uses your phone’s local time. Calls, unread counts and Android mailbox notifications are separate.";
     }
     const { themes, accents, select, selectAccent } = window.wbgTheme;
     for (const [field, choices, choose] of [
@@ -1493,6 +1537,7 @@
       field.addEventListener("change", () => {
         const saved = choose(field.value);
         renderAppearance();
+        if (savedPhoneDisplay) return savePhoneDisplay("browser-appearance-status");
         el("browser-appearance-status").textContent = saved
           ? "Saved for this browser at this address."
           : "Applied in this tab only. This browser could not save the setting.";
@@ -1514,6 +1559,7 @@
   function cycleTheme() {
     const saved = window.wbgTheme.cycle();
     renderAppearance();
+    if (savedPhoneDisplay) return savePhoneDisplay(null);
     showToast("Switched theme to " + window.wbgTheme.current.label + (saved ? "." : " in this tab only."), "info");
   }
 
@@ -1527,8 +1573,13 @@
     setInspectorOpen(advanced, false);
   }
 
-  function saveBrowserLayout() {
+  function saveBrowserLayout(commit = true) {
     applyBrowserLayout(el("browser-layout").value);
+    if (savedPhoneDisplay) {
+      if (commit) savePhoneDisplay("browser-layout-status");
+      else el("browser-layout-status").textContent = "";
+      return true;
+    }
     const layout = el("browser-layout").value;
     writeUiPref(PREF_KEY_LAYOUT, layout);
     const saved = readUiPref(PREF_KEY_LAYOUT, "") === layout;
@@ -1565,12 +1616,17 @@
     refreshQuietHours();
   }
 
-  function loadQuietHours() {
+  function savedQuietHours() {
+    if (savedPhoneDisplay) return { ...savedPhoneDisplay.quiet_hours };
     let pref;
     try { pref = JSON.parse(readUiPref(PREF_KEY_QUIET_HOURS, "null")); } catch (_) {}
-    state.quietHours = typeof pref?.enabled === "boolean" && validQuietTimes(pref.start, pref.end)
+    return typeof pref?.enabled === "boolean" && validQuietTimes(pref.start, pref.end)
       ? { enabled: pref.enabled, start: pref.start, end: pref.end }
       : { enabled: false, start: "22:00", end: "07:00" };
+  }
+
+  function loadQuietHours() {
+    state.quietHours = savedQuietHours();
     el("quiet-hours-status").textContent = "";
     syncQuietHours();
   }
@@ -1586,6 +1642,7 @@
       return;
     }
     const saved = applyQuietHours({ enabled, start, end });
+    if (savedPhoneDisplay) return savePhoneDisplay("quiet-hours-status");
     const message = enabled ? "Quiet hours saved." : "Quiet hours off.";
     status.textContent = saved ? message : "Applied in this tab only. This browser could not save the setting.";
   }
@@ -1593,9 +1650,9 @@
   function applyQuietHours({ enabled, start, end }) {
     state.quietHours = enabled ? { enabled, start, end } : { ...state.quietHours, enabled };
     const value = JSON.stringify(state.quietHours);
-    writeUiPref(PREF_KEY_QUIET_HOURS, value);
+    if (!savedPhoneDisplay) writeUiPref(PREF_KEY_QUIET_HOURS, value);
     syncQuietHours();
-    return readUiPref(PREF_KEY_QUIET_HOURS, "") === value;
+    return !!savedPhoneDisplay || readUiPref(PREF_KEY_QUIET_HOURS, "") === value;
   }
 
   // This is a readable preference code. Never serialize the app state, a
@@ -1666,24 +1723,46 @@
     return prefs.theme || prefs.accent || prefs.layout || prefs.quiet_hours ? prefs : null;
   }
 
+  // Appearance and layout can stay different in another tab. Review both
+  // this tab and the saved destination, even before a storage event arrives.
+  function transferDestination(key) {
+    if (savedPhoneDisplay) {
+      if (key === "theme") return [window.wbgTheme.current.id];
+      if (key === "accent") return [window.wbgTheme.accent.id];
+      if (key === "layout") return [el("browser-layout").value];
+      return [state.quietHours];
+    }
+    if (key === "theme") return [window.wbgTheme.current.id, readUiPref("wbg_ui_pref_theme", "system")];
+    if (key === "accent") return [window.wbgTheme.accent.id, readUiPref("wbg_ui_pref_accent", "default")];
+    if (key === "layout") return [el("browser-layout").value, readUiPref(PREF_KEY_LAYOUT, "advanced")];
+    return [state.quietHours, savedQuietHours()];
+  }
+
   function previewSettings() {
     if (!state.unlocked) return;
     const code = el("transfer-code").value.trim();
     const prefs = parseSettings(code);
     if (!prefs) return resetSettingsPreview("Use an unedited Wobbegong settings code. Nothing changed.");
-    const quietLabel = q => q.enabled ? q.start + "–" + q.end + " local time" : "Off";
-    const change = (key, label) => {
-      el("transfer-" + key + "-row").classList.toggle("hidden", !label);
-      el("apply-" + key).checked = Boolean(label);
-      el("transfer-" + key + "-label").textContent = label || "";
+    const destinations = {};
+    const change = (key, name, incoming, label) => {
+      el("transfer-" + key + "-row").classList.toggle("hidden", !incoming);
+      el("apply-" + key).checked = Boolean(incoming);
+      const description = el("transfer-" + key + "-label");
+      description.textContent = "";
+      if (!incoming) return;
+      const destination = transferDestination(key);
+      destinations[key] = JSON.stringify(destination);
+      const [active, saved] = destination.map(label);
+      const from = saved && saved !== active ? active + " in this tab, " + saved + " saved" : active;
+      description.textContent = name + " · " + from + " → " + label(incoming);
     };
-    change("theme", prefs.theme && "Theme · " + window.wbgTheme.current.label + " → " + window.wbgTheme.labelFor(prefs.theme));
-    change("accent", prefs.accent && "Accent color · " + window.wbgTheme.accent.label + " → " + window.wbgTheme.accentLabelFor(prefs.accent));
-    const layoutLabel = value => value === "simple" ? "Simple" : "Advanced";
-    change("layout", prefs.layout && "Browser layout · " + layoutLabel(el("browser-layout").value) + " → " + layoutLabel(prefs.layout));
-    change("quiet", prefs.quiet_hours && "Quiet hours · " + quietLabel(state.quietHours) + " → " + quietLabel(prefs.quiet_hours));
-    settingsPreview = { code, prefs };
-    el("transfer-status").textContent = "Choose which changes to apply in this browser.";
+    change("theme", "Theme", prefs.theme, window.wbgTheme.labelFor);
+    change("accent", "Accent color", prefs.accent, window.wbgTheme.accentLabelFor);
+    change("layout", "Browser layout", prefs.layout, value => value === "simple" ? "Simple" : "Advanced");
+    change("quiet", "Quiet hours", prefs.quiet_hours, q => q.enabled ? q.start + "–" + q.end + " local time" : "Off");
+    settingsPreview = { code, prefs, destinations };
+    el("transfer-status").textContent = savedPhoneDisplay
+      ? "Choose which changes to apply on this phone." : "Choose which changes to apply in this browser.";
     el("transfer-changes").classList.remove("hidden");
   }
 
@@ -1700,17 +1779,28 @@
       el("transfer-status").textContent = "Select a change to apply.";
       return;
     }
+    const changed = key => settingsPreview.destinations[key] !== JSON.stringify(transferDestination(key));
+    if ((useTheme && changed("theme")) || (useAccent && changed("accent")) ||
+        (useLayout && changed("layout")) || (useHours && changed("quiet"))) {
+      resetSettingsPreview("A selected setting changed. Nothing was applied. Preview changes again to review it.");
+      el("transfer-preview").focus();
+      return;
+    }
     const unsaved = [];
     if (useTheme && !window.wbgTheme.select(theme)) unsaved.push("theme");
     if (useAccent && !window.wbgTheme.selectAccent(accent)) unsaved.push("accent color");
     if (useTheme || useAccent) renderAppearance();
     if (useLayout) {
       el("browser-layout").value = layout;
-      if (!saveBrowserLayout()) unsaved.push("layout");
+      if (!saveBrowserLayout(false)) unsaved.push("layout");
     }
     if (useHours) {
       if (!applyQuietHours(hours)) unsaved.push("quiet hours");
       el("quiet-hours-status").textContent = "";
+    }
+    if (savedPhoneDisplay) {
+      clearSettingsTransfer();
+      return savePhoneDisplay("transfer-status");
     }
     clearSettingsTransfer(unsaved.length
       ? "Applied changes. These settings will last only in this tab — " + unsaved.join(", ") + "."
@@ -19917,7 +20007,7 @@
     });
     window.addEventListener("focus", refreshQuietHours);
     window.addEventListener("storage", event => {
-      if (event.key === PREF_KEY_QUIET_HOURS || event.key === null) loadQuietHours();
+      if (!savedPhoneDisplay && (event.key === PREF_KEY_QUIET_HOURS || event.key === null)) loadQuietHours();
       if (dmVideoPrefKey && (event.key === dmVideoPrefKey || event.key === null)) {
         syncDmVideoPreference(state.account, true);
       }
@@ -21091,7 +21181,7 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     state.notificationsEnabled = readUiPref(PREF_KEY_NOTIFY, "0") === "1";
-    applyBrowserLayout(readUiPref(PREF_KEY_LAYOUT, "advanced"));
+    applyBrowserLayout(savedPhoneDisplay?.layout || readUiPref(PREF_KEY_LAYOUT, "advanced"));
     loadQuietHours();
     setupAppearance();
     const cacheMedia = el("cache-downloaded-media");

@@ -7,6 +7,21 @@ storage and locks when it leaves the foreground. Its WebView and IPC stay on
 loopback. Device recovery, public router discovery, external link previews
 and production distribution are outside this build.
 
+## Transfer display settings
+
+In development builds after staged v0.1.4, open **Account and Vault →
+Transfer browser settings**. You can [copy selected settings](../wobbegong-secure/README.md#transfer-browser-settings)
+between a browser and a phone. The code is readable. Include quiet hours
+only if you are comfortable sharing your schedule.
+
+Android saves your theme, accent, layout and quiet hours in private app
+storage. Wait for **Saved on this phone** before closing the app. These
+choices survive a restart even when the local address changes. A phone
+does not inherit another browser’s settings from a reused port. The
+transfer leaves accounts, notifications, automatic downloads, storage
+limits and router trust alone. Android mailbox alerts are separate from
+quiet hours in the app.
+
 ## Connect a phone to a known Linux router
 
 This foreground trial uses a separate phone account. It does not link your

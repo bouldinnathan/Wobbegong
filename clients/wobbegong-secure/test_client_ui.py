@@ -5814,7 +5814,34 @@ await alertsFixturePost("/api/v1/contacts/dm-alerts", { contact_id: bobAlertsCon
   if (!changes.classList.contains("hidden") || !isDeepStrictEqual(localStore, original)) {
     throw new Error("Editing a settings code must invalidate the preview");
   }
-  await preview(JSON.stringify({ ...incoming, layout: "simple", accent: "iris" }));
+  const combined = JSON.stringify({ ...incoming, layout: "simple", accent: "iris" });
+  const otherTab = (key, value) => {
+    if (value === undefined) localStore.delete(key);
+    else localStore.set(key, value);
+    for (const notify of winListeners.get("storage") || []) notify({ key });
+  };
+  for (const [setting, key, value, label] of [
+    ["theme", "wbg_ui_pref_theme", "midnight-oled", "Midnight OLED saved"],
+    ["accent", "wbg_ui_pref_accent", "teal", "Teal saved"],
+    ["layout", "wbg_ui_pref_layout", "simple", "Simple saved"],
+    ["quiet", preference, JSON.stringify({ enabled: true, start: "21:00", end: "06:00" }), "21:00"],
+  ]) {
+    await preview(combined);
+    otherTab(key, value);
+    await apply.click();
+    if (!changes.classList.contains("hidden") || code.value !== combined ||
+        !byId.get("transfer-status").textContent.includes("Preview changes again") ||
+        document.activeElement !== byId.get("transfer-preview") ||
+        !isDeepStrictEqual(localStore, new Map(original).set(key, value))) {
+      throw new Error("Stale " + setting + " must prevent every write and preserve the pasted code");
+    }
+    await byId.get("transfer-preview").click();
+    if (!byId.get("transfer-" + setting + "-label").textContent.includes(label)) {
+      throw new Error("A new preview must show the updated destination " + setting);
+    }
+    otherTab(key, original.get(key));
+  }
+  await preview(combined);
   const applyQuiet = byId.get("apply-quiet");
   if (changes.classList.contains("hidden") || !byId.get("apply-theme").checked || !applyQuiet.checked ||
       !applyAccent.checked || !byId.get("transfer-accent-label").textContent.includes("Theme default → Iris") ||
@@ -5826,11 +5853,12 @@ await alertsFixturePost("/api/v1/contacts/dm-alerts", { contact_id: bobAlertsCon
   await applyLayout.dispatch("change");
   applyQuiet.checked = false;
   await applyQuiet.dispatch("change");
+  otherTab("wbg_ui_pref_accent", "sky");
   await apply.click();
-  const expected = new Map(original).set("wbg_ui_pref_theme", "daylight");
+  const expected = new Map(original).set("wbg_ui_pref_theme", "daylight").set("wbg_ui_pref_accent", "sky");
   if (code.value || shareLayout.checked || layout.value !== "advanced" || accent.value !== "default" ||
       fakeDocEl.dataset.theme !== "daylight" || !isDeepStrictEqual(localStore, expected)) {
-    throw new Error("Applying only the theme must leave layout and quiet hours untouched");
+    throw new Error("A change to an unchecked accent must neither block nor be overwritten by the theme transfer");
   }
   await preview(JSON.stringify({ ...layoutOnly, layout: "simple" }));
   if (!applyLayout.checked || byId.get("apply-theme").checked || applyQuiet.checked) {

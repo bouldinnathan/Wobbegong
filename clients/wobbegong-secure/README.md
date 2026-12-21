@@ -124,6 +124,8 @@ admitted for human or production use.
    through a channel you trust. Anyone with the code can read it.
 3. Open the same panel there, paste the code and choose **Preview changes**.
    Uncheck anything you want to leave alone. Choose **Apply selected settings**.
+   If a selected setting changed after the preview, the code stays in the
+   form. Preview it again to compare the new values before applying.
 
 Older versions reject the entire code if it includes an unfamiliar setting.
 When copying to one, leave **Accent color** and **Browser layout** unchecked.
@@ -134,6 +136,7 @@ intact. Closing the panel or locking clears the code in the form. Clear
 your clipboard separately, including any synchronized clipboard history.
 
 The selected preferences apply to the receiving browser and site address.
+The Android development app [saves these four choices on the phone](../wobbegong-android/README.md#transfer-display-settings).
 Accounts, notification permissions, router approvals, privacy controls,
 network and media storage settings stay separate. You still need your
 normal sign-in and recovery method.

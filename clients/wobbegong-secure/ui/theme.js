@@ -21,9 +21,16 @@
   ];
   const root = document.documentElement;
   const light = window.matchMedia("(prefers-color-scheme: light)");
+  // A private phone session changes ports on restart. Use its own validated
+  // choices before painting, even if a different WebView once used this port.
+  let phone = null;
+  if (root.dataset.phoneDisplay) {
+    try { phone = JSON.parse(window.atob(root.dataset.phoneDisplay)); } catch {}
+    delete root.dataset.phoneDisplay;
+  }
   function read(key, choices) {
     try {
-      const saved = window.localStorage.getItem(key);
+      const saved = phone ? (key === themeKey ? phone.theme : phone.accent) : window.localStorage.getItem(key);
       return choices.find(item => item.id === saved) || choices[0];
     } catch {
       return choices[0];
@@ -44,6 +51,7 @@
 
   function save(key, id) {
     apply();
+    if (phone) return true; // The private app saves the whole selection together.
     try {
       window.localStorage.setItem(key, id);
       return window.localStorage.getItem(key) === id;
@@ -61,7 +69,7 @@
   }
 
   window.wbgTheme = {
-    themes, accents,
+    themes, accents, phone,
     get current() { return selected; },
     get accent() { return accent; },
     labelFor(id) { return themes.find(item => item.id === id)?.label; },

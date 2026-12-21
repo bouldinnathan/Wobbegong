@@ -97,6 +97,7 @@
     "crates/wbg-daemon/src/media_seeds.rs",
     "crates/wbg-daemon/src/membership.rs",
     "crates/wbg-daemon/src/mesh_access.rs",
+    "crates/wbg-daemon/src/mobile_display.rs",
     "crates/wbg-daemon/src/mobile_media.rs",
     "crates/wbg-daemon/src/network.rs",
     "crates/wbg-daemon/src/node_links.rs",

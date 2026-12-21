@@ -229,6 +229,13 @@ at that address share the setting. A different browser, port or device
 can have its own schedule. If storage is unavailable, the change lasts
 only in the open tab.
 
+The Android development app uses a fresh local address on restart.
+The [phone display preferences](../clients/wobbegong-android/README.md#transfer-display-settings)
+are stored outside the chat database in private app storage. They include
+the local schedule so the phone can load it at launch. They contain no
+account identifier or permissions. Quiet hours do not silence Android
+mailbox alerts.
+
 ## Android development trial — mailbox notifications
 
 Android notification permission alone starts no network checks. Choosing

@@ -1057,6 +1057,11 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
   [Browser settings transfer](../clients/wobbegong-secure/README.md#transfer-browser-settings)
   copies the selected theme, accent, layout and quiet hours. The
   receiving browser previews each change and can skip any of them.
+  A stale preview leaves the code available for review. The Android
+  development app saves these four settings across local port changes.
+  A Linux-hosted phone engine and a fresh browser session restored them
+  after a locked restart. An unrelated preference and a stale write were
+  rejected.
   Leave layout unchecked when copying to older builds. Linux development
   builds can [create a chat snapshot](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#make-a-stopped-chat-snapshot).
   A stopped chat and its selected settings matched the staged copy.
