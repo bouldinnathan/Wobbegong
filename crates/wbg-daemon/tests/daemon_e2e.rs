@@ -6025,6 +6025,7 @@ async fn owner_can_pause_new_relay_uploads_without_interrupting_existing_copies(
             availability: wbg_overlay::ReplicaAvailability::Missing,
             present: Vec::new(),
             expires_at_ms: None,
+            draining: false,
         }
     );
     assert_eq!(
@@ -6081,6 +6082,7 @@ async fn owner_can_pause_new_relay_uploads_without_interrupting_existing_copies(
             availability: wbg_overlay::ReplicaAvailability::Complete,
             present: Vec::new(),
             expires_at_ms: None,
+            draining: true,
         }
     );
     assert_eq!(
@@ -6140,6 +6142,16 @@ async fn owner_can_pause_new_relay_uploads_without_interrupting_existing_copies(
     assert_eq!(removed["replicas_removed"], 1);
     assert_eq!(removed["ciphertext_bytes_freed"], total);
     assert_eq!(removed["remaining_copies"], 0);
+    // The host still drains, but a missing copy discloses no drain state.
+    assert_eq!(
+        sender.overlay().call_direct(&hop, probe()).await.unwrap(),
+        AppReply::ReplicaProbeResult {
+            availability: wbg_overlay::ReplicaAvailability::Missing,
+            present: Vec::new(),
+            expires_at_ms: None,
+            draining: false,
+        }
+    );
     let cancelled = cli(&["router", "drain", "cancel"]);
     assert_eq!(cancelled["draining"], false);
     assert_eq!(cancelled["uploads_paused"], true);
@@ -6544,6 +6556,7 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
                 AppReply::ReplicaProbeResult {
                     availability: wbg_overlay::ReplicaAvailability::Missing,
                     expires_at_ms: None,
+                    draining: false,
                     ..
                 }
             ));
@@ -6956,6 +6969,37 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
             json!({"complete": 0, "partial": 0, "expired": 0, "missing": 1, "unchecked": 0, "copy_goal": 3})
         )
     );
+    // A draining source can still serve the complete video. Only its detail
+    // row carries the warning, and cancelling the drain removes that warning.
+    for draining in [true, false] {
+        assert_eq!(
+            relay_api
+                .post("/api/v1/host/router-drain", json!({ "draining": draining }))
+                .await
+                .0,
+            200
+        );
+        let (status, details) = recipient_api
+            .post(&check_relays, json!({"include_details": true}))
+            .await;
+        assert_eq!(status, 200);
+        assert_eq!(details["complete"], 1);
+        let mut row = json!({
+            "relay_spec": relay.peer_spec(), "status": "complete", "expires_at_ms": expiry,
+        });
+        if draining {
+            row["draining"] = json!(true);
+            let (status, missing) = recipient_api
+                .post(&check_file_relays, json!({"include_details": true}))
+                .await;
+            assert_eq!(status, 200);
+            assert_eq!(
+                missing["relays"],
+                json!([{"relay_spec": relay.peer_spec(), "status": "missing"}])
+            );
+        }
+        assert_eq!(details["relays"], json!([row]));
+    }
     let missing_attachment = format!(
         "/api/v1/messages/{}/attachments/25/check-relays",
         pct_seg(message_id)
@@ -8891,12 +8935,14 @@ async fn partial_repair_source(
                             availability: wbg_overlay::ReplicaAvailability::Complete,
                             present: Vec::new(),
                             expires_at_ms: None,
+                            draining: false,
                         }
                     }
                     AppCall::ReplicaProbe { .. } => AppReply::ReplicaProbeResult {
                         availability: wbg_overlay::ReplicaAvailability::Partial,
                         present: vec![1 << part.chunk_index],
                         expires_at_ms: None,
+                        draining: false,
                     },
                     AppCall::ReplicaGetChunk { chunk_index, .. } => {
                         if chunk_index == part.chunk_index && chunk_index == 1 {
@@ -9024,6 +9070,7 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
                     availability: wbg_overlay::ReplicaAvailability::Missing,
                     present: Vec::new(),
                     expires_at_ms: None,
+                    draining: false,
                 }
             }
             AppCall::ReplicaStageChunk {
@@ -9221,6 +9268,7 @@ async fn stalled_video_relay(
                             availability: wbg_overlay::ReplicaAvailability::Partial,
                             present: vec![1 << 2],
                             expires_at_ms: None,
+                            draining: false,
                         };
                     }
                     if let AppCall::ReplicaGetChunk { chunk_index, .. } = call {

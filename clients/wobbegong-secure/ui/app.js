@@ -8853,17 +8853,22 @@
 
   function relayRetentionAdvice(status, isDm) {
     let earliest = relayExpiryDate(status.earliest_relay_expiry_ms);
+    let draining = false;
     for (const relay of status.relays || []) {
       if (relay.status !== "complete") continue;
+      if (relay.draining === true) draining = true;
       const date = relayExpiryDate(relay.expires_at_ms);
       if (date && (!earliest || date < earliest)) earliest = date;
     }
     const action = isDm ? "Keep offline or copy to another relay" : "Save a local copy";
-    if (!earliest) return " Expiry unknown. Copies can disappear. " + action + ".";
-    const expiry = " Earliest reported expiry " + earliest.toLocaleString() + ".";
-    return expiry + (earliest.getTime() <= Date.now()
-      ? " That date has passed. Check again before relying on this copy."
-      : " " + action + " before then. Copies can disappear sooner.");
+    let expiry = earliest ? " Earliest reported expiry " + earliest.toLocaleString() + "." : " Expiry unknown.";
+    const passed = earliest && earliest.getTime() <= Date.now();
+    if (passed) expiry += " That date has passed. Check again before relying on this copy.";
+    if (draining) {
+      return expiry + " A router with a complete copy is winding down. Its copy could disappear sooner. " + action + " now.";
+    }
+    if (passed) return expiry;
+    return expiry + (earliest ? " " + action + " before then. Copies can disappear sooner." : " Copies can disappear. " + action + ".");
   }
 
   function relayAttachmentPath(messageId, attachmentIndex) {
@@ -8889,11 +8894,12 @@
   }
 
   function renderRelayProbeDetails(list, relays) {
-    const entries = (relays || []).map(({ relay_spec: spec, status, expires_at_ms }) => {
+    const entries = (relays || []).map(({ relay_spec: spec, status, expires_at_ms, draining }) => {
       const label = Object.hasOwn(RELAY_COPY_LABELS, status) ? RELAY_COPY_LABELS[status] : "Unchecked";
       const expiry = status === "complete" ? relayExpiryDate(expires_at_ms) : null;
       const note = status !== "complete" ? "" : expiry ? " · Reported expiry " + expiry.toLocaleString() : " · Expiry unknown";
-      return makeEl("li", "", relayDisplayName(spec) + " · " + label + note);
+      const warning = status === "complete" && draining === true ? " · Router winding down" : "";
+      return makeEl("li", "", relayDisplayName(spec) + " · " + label + warning + note);
     });
     list.replaceChildren(...entries);
     list.classList.toggle("hidden", !entries.length);

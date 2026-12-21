@@ -7627,21 +7627,25 @@ for (const [first, second, key, shared] of [
   }
 }
 nextRelayCheck = { complete: 1, unchecked: 1, earliest_relay_expiry_ms: relayDeadline, relays: [
-  { relay_spec: restoreRelaySpec, status: "complete", expires_at_ms: relayDeadline },
+  { relay_spec: restoreRelaySpec, status: "complete", expires_at_ms: relayDeadline, draining: true },
   { relay_spec: handoffDestinationSpec, status: "unchecked", expires_at_ms: relayDeadline - 3600000 },
 ] };
 await checkVideoRelays.click();
 if (!relayCopyNote.textContent.includes("Earliest reported expiry " + statedDate) ||
+    !relayCopyNote.textContent.includes("winding down") || !relayCopyNote.textContent.includes("disappear sooner") ||
     !relayCopyNote.textContent.includes("Keep offline or copy to another relay") ||
+    !collectText(watchRelayDetails.children[0]).includes("Router winding down") ||
+    collectText(watchRelayDetails.children[1]).includes("winding down") ||
     !collectText(watchRelayDetails.children[0]).includes("Reported expiry " + statedDate) ||
     collectText(watchRelayDetails.children[1]).includes("expiry") || videoRequests().length) {
-  throw new Error("Only complete copies can report an advisory expiry in Watch");
+  throw new Error("Watch must identify a withdrawing router while retaining the reported expiry");
 }
 nextRelayCheck = { complete: 1, earliest_relay_expiry_ms: -1, relays: [
-  { relay_spec: restoreRelaySpec, status: "complete", expires_at_ms: Number.MAX_SAFE_INTEGER },
+  { relay_spec: restoreRelaySpec, status: "complete", expires_at_ms: Number.MAX_SAFE_INTEGER, draining: false },
 ] };
 await checkVideoRelays.click();
 if (!relayCopyNote.textContent.includes("Expiry unknown") || relayCopyNote.textContent.includes(statedDate) ||
+    relayCopyNote.textContent.includes("winding down") || collectText(watchRelayDetails).includes("winding down") ||
     !collectText(watchRelayDetails).includes("Expiry unknown") || videoRequests().length ||
     relayRestoreCalls.length || relayScheduleCalls.length) {
   throw new Error("An invalid date must clear the earlier deadline without starting a transfer or repair");
@@ -7878,18 +7882,18 @@ if (dmEstimate() || relayGoalChanges.length !== 1 || relayGoalChanges[0].contact
 const checkOfflineRelays = findNodes(attachmentCard("offline.webm"), (node) =>
   node.tagName === "BUTTON" && node.textContent === "Check relay copies")[0];
 nextRelayCheck = { complete: 2, relays: [
-  reportedCopy("router.test:8080", "a"), reportedCopy("router.test:19410", "b"),
+  reportedCopy("router.test:8080", "a"), { ...reportedCopy("router.test:19410", "b"), draining: true },
 ] };
 await checkOfflineRelays.click();
 const sharedGoalReport = collectText(attachmentCard("offline.webm"));
-if (!["2 of 3", "Independent storage is unverified", sharedHostText, "separate hosts and operators"]
+if (!["2 of 3", "Independent storage is unverified", sharedHostText, "separate hosts and operators", "winding down"]
     .every(note => sharedGoalReport.includes(note))) {
   throw new Error("A shared host must prompt a warning without reducing the reported copy count");
 }
 await checkOfflineRelays.click();
 const goalReport = collectText(attachmentCard("offline.webm"));
 if (!goalReport.includes("1 of 3") || !goalReport.includes("1 unchecked") || goalReport.includes(sharedHostText) ||
-    !goalReport.includes("Expiry unknown. Copies can disappear.") ||
+    !goalReport.includes("Expiry unknown. Copies can disappear.") || goalReport.includes("winding down") ||
     attachmentRelayChecks.length + videoRelayChecks.length !== checksBeforeGoal + 2 ||
     !attachmentRelayChecks.at(-1).body.include_details || mediaDownloads.length !== downloadsBeforeGoal) {
   throw new Error("Only complete relay copies count toward the goal, even when a copy is available offline");

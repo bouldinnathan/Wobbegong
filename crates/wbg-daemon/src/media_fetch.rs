@@ -332,6 +332,7 @@ async fn media_range_fails_over_without_expanding_consent() {
                             availability: ReplicaAvailability::Complete,
                             present: Vec::new(),
                             expires_at_ms: None,
+                            draining: false,
                         };
                     }
                     if let AppCall::ReplicaGetChunk { chunk_index, .. } = call {

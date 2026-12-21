@@ -326,6 +326,14 @@ that router’s warning. This sends no file request. A reconnected router
 could have lost the file, so check again after a repair or network
 change. Use **Relay copy** to choose another destination.
 
+**Router winding down** means the operator was preparing to stop taking
+work when you last checked. That router still reported a complete copy.
+It may remove the copy before the displayed expiry. For a DM, use
+**Keep offline** or [copy between relays](#copy-between-relays) while
+you can still read it. For a channel file, save a local copy. Checking
+alone never downloads or moves a file. Older routers may give no warning,
+and any router can stop without notice.
+
 In development builds, the browser also compares the last detailed DM
 attachment report by router key with your [current choices for new
 uploads](#choose-where-new-dm-files-go). Suppose you select A and B with

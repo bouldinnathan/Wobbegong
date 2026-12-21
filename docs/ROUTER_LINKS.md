@@ -235,6 +235,13 @@ expire. An empty queue does not prove delivery or transfer to another router.
 Hosted media is counted separately and stays available until expiry or
 withdrawal. The router remains running.
 
+In development builds, a reader checking a complete hosted copy can see
+**Router winding down** while the router drains. The warning travels
+with the existing copy report. It sends no separate alert and grants
+no permission to move or erase a file. Missing, partial and expired
+copies carry no drain flag. A new check after cancellation clears the
+warning. Older clients can still read the file and may show no warning.
+
 Choose `off` to stop the service and disable automatic startup. Draining
 survives restarts. To accept work again, start the service if needed and
 choose `cancel` or run `wbg router drain cancel`. This restores the previous

@@ -642,6 +642,10 @@ pub enum AppReply {
         /// An omitted deadline does not promise permanent retention.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expires_at_ms: Option<u64>,
+        /// The router is winding down and this complete copy may be
+        /// withdrawn early. Absence makes no promise about retention.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        draining: bool,
     },
     /// Result of checking a relay forwarding link.
     RelayForwardStatus {

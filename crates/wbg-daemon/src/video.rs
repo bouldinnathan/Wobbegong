@@ -215,6 +215,8 @@ pub(crate) struct MediaRelayStatus {
 struct RelayProbeReport {
     relay_spec: String,
     status: &'static str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    draining: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     expires_at_ms: Option<u64>,
 }
@@ -224,6 +226,7 @@ pub(crate) struct RelayObservation {
     pub(crate) availability: ReplicaAvailability,
     pub(crate) present: Vec<u8>,
     pub(crate) expires_at_ms: Option<u64>,
+    draining: bool,
 }
 
 impl VideoPlayback {
@@ -766,6 +769,7 @@ impl DaemonCore {
                         relay_spec: hop.to_peer_spec(),
                         status: "unchecked",
                         expires_at_ms: None,
+                        draining: false,
                     })
                     .collect()
             }),
@@ -804,6 +808,7 @@ impl DaemonCore {
             availability,
             present,
             expires_at_ms,
+            draining,
         } in reports
         {
             // Only an existing user-requested probe can supply range hints.
@@ -826,6 +831,7 @@ impl DaemonCore {
             if let Some(relays) = status.relays.as_mut() {
                 relays[index].status = label;
                 relays[index].expires_at_ms = expires_at_ms;
+                relays[index].draining = draining;
             }
         }
         if let Some(relays) = status.relays.as_mut() {
@@ -865,6 +871,7 @@ impl DaemonCore {
                 availability,
                 present,
                 expires_at_ms,
+                draining,
             }) = reply
             {
                 // Display only representable dates on complete copies.
@@ -878,6 +885,8 @@ impl DaemonCore {
                     availability,
                     present,
                     expires_at_ms,
+                    // This is display-only. It grants no repair or download.
+                    draining: draining && availability == ReplicaAvailability::Complete,
                 });
             }
         }

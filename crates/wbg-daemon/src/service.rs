@@ -7989,6 +7989,8 @@ fn handle_overlay_rpc_call(call: AppCall, core: &DaemonCore) -> AppReply {
                     availability,
                     present,
                     expires_at_ms,
+                    draining: availability == wbg_overlay::ReplicaAvailability::Complete
+                        && core.overlay.router_draining(),
                 },
             ),
         AppCall::RouteDescriptorFetch { target_id } => AppReply::RouteDescriptorResult {

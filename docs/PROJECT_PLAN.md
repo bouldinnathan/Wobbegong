@@ -731,8 +731,13 @@ no credit. Keep payouts, markets and outside compute disabled.
   different hosts before a second port. Availability checks use the same
   ordering. Four stalled ports on one host left the complete copy on a
   second host visible at its original position without downloading data.
-  Independent operators, withdrawal and separate disk, NAS and cloud
-  quotas still need verification.
+  A [draining router](ROUTER_LINKS.md#change-router-limits) can warn
+  readers checking a complete copy. In a mixed trial, v0.1.3 counted
+  all three copies and the development client identified the one winding
+  down. Explicit withdrawal left two complete copies. The recipient
+  recovered the original bytes from a surviving router after both other
+  routers and the sender stopped. Independent operators and separate
+  disk, NAS and cloud quotas still need verification.
 
 - [ ] STORE-16 Enforce conversation retention, edit and retraction windows across managed quotes, indexes and restores. Keep independent grants separate from revocable references.
 
