@@ -41,6 +41,11 @@ matches, the app can connect without a separate fingerprint prompt.
 This only connects the router. You still need a contact invitation.
 Keep the clipboard and QR code private.
 
+Someone connected to the router can also open **Mesh** and choose
+**Copy router invitation** beside that saved router. If their browser
+blocks automatic copying, the invitation appears selected on one line.
+Use **Copy** before switching apps. Share it privately.
+
 Create the contact code **after** connecting. A code made in Phone only
 or Offline can contain a route that works only on the sender’s device.
 Connecting later leaves the old code unchanged. If the recipient sees

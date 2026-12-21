@@ -538,6 +538,11 @@ router’s exact address, port and public key from the terminal. The QR
 option refused loopback addresses and redirected output. This gives the
 phone a router pin. Account enrollment and a phone camera trial remain open.
 
+When clipboard access fails in **Mesh**, the shared client rechecks
+the saved router against the live connection before offering manual
+copying on one line. The gateway check covered a delayed refusal, a
+changed key and clearing the invitation when focus moved away.
+
 The Android trial offers a [single Wi-Fi search](../clients/wobbegong-android/README.md#find-your-first-router-on-wi-fi)
 for the first router. The phone asks before broadcasting on its default
 Wi-Fi interface. Replies only suggest an address for fingerprint review.

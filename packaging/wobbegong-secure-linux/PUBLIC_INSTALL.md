@@ -975,7 +975,10 @@ wbg router invite
 For a custom profile, use `wbg --data-dir "$profile" relay invite`.
 On a desktop, open **Mesh** and select **Copy router invitation** next
 to a saved, connected router. The app checks that the live key still
-matches the saved key before copying.
+matches the saved key before copying. If the browser blocks clipboard
+access, the app checks again and selects the invitation on one line.
+Press **Ctrl+C** or use **Copy** before leaving the field. The field
+disappears when you leave it. Share only with people you trust.
 
 To connect a nearby phone, choose **qr** in Router Settings or run
 

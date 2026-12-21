@@ -4717,16 +4717,43 @@ if (clipboardWrites.at(-1) !== unavailableRelaySpec || relayForgetCalls.length |
 }
 const invitationWrites = clipboardWrites.length;
 const saveClipboard = navigator.clipboard.writeText;
+const manualRouter = () => byId.get("mesh-peers-list").children[0].children.find(
+  node => node.classList.contains("manual-code-copy"));
 navigator.clipboard.writeText = async () => { throw new Error("Clipboard denied"); };
 await primaryInvite.click();
-navigator.clipboard.writeText = saveClipboard;
-if (primaryInvite.disabled || !collectText(byId.get("toast-container")).includes("Allow clipboard access")) {
-  throw new Error("Clipboard refusal must explain how to retry copying an invitation");
+const routerField = manualRouter();
+if (primaryInvite.getAttribute("aria-disabled") || !routerField || routerField !== document.activeElement ||
+    routerField.tagName !== "INPUT" || !routerField.readOnly || routerField.value !== restoreRelaySpec ||
+    routerField.selectionStart !== 0 || routerField.selectionEnd !== restoreRelaySpec.length) {
+  throw new Error("Clipboard refusal must select exactly the live saved invitation on one line");
 }
-invitationStatus.relay_connections.restore_targets[0] = "relay.thedead.dog:8080#" + "x".repeat(43);
+await routerField.dispatch("blur");
+if (routerField.value || routerField.isConnected) throw new Error("Leaving the manual invitation must clear it");
+let refuseInvitation;
+navigator.clipboard.writeText = () => new Promise((_, reject) => {
+  refuseInvitation = () => reject(new Error("Clipboard denied"));
+});
+const pendingInvitation = primaryInvite.click();
+await waitForUi(() => refuseInvitation, "Wait for the router clipboard prompt");
+await primaryInvite.dispatch("blur");
+copySavedRelay.focus();
+refuseInvitation();
+await pendingInvitation;
+if (manualRouter() || document.activeElement !== copySavedRelay) {
+  throw new Error("A delayed refusal must not select an invitation after leaving the button");
+}
+navigator.clipboard.writeText = async () => {
+  invitationStatus.relay_connections.restore_targets[0] = "relay.thedead.dog:8080#" + "x".repeat(43);
+  throw new Error("Clipboard denied");
+};
+await primaryInvite.click();
+if (manualRouter() || !collectText(byId.get("toast-container")).includes("Invitation not copied")) {
+  throw new Error("A key change during clipboard approval must prevent manual disclosure");
+}
+navigator.clipboard.writeText = saveClipboard;
 await primaryInvite.click();
 invitationStatus = null;
-if (clipboardWrites.length !== invitationWrites ||
+if (clipboardWrites.length !== invitationWrites || manualRouter() ||
     !collectText(byId.get("toast-container")).includes("Invitation not copied")) {
   throw new Error("A changed live key must stop a stale invitation from reaching the clipboard");
 }

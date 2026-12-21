@@ -5113,6 +5113,7 @@
       state.eventAbortController = null;
     }
     state.streamConnected = false;
+    clearRouterInvitationCopy();
     clearSharedVideoActivity();
     refreshRelayReportNotes();
     renderTopRibbon();
@@ -5258,6 +5259,7 @@
         if (state.eventAbortController === controller) {
           state.eventAbortController = null;
           state.streamConnected = false;
+          clearRouterInvitationCopy();
           refreshRelayReportNotes();
           clearDmStorageEstimate();
           renderInspectorMembersPane();
@@ -17526,6 +17528,7 @@
     refreshRelayReportNotes();
     renderNetwork();
     const ul = el("mesh-peers-list");
+    clearRouterInvitationCopy();
     ul.replaceChildren();
     const relayConnections = state.relayConnections;
     const entries = relayConnections?.entries || [];
@@ -17638,38 +17641,63 @@
   // The daemon lists authenticated connections, including the primary, in restore_targets.
   function canShareRouter(connections, entry) {
     const spec = entry?.saved_spec;
+    const sameKey = item => typeof item === "string" && item.split("#")[1] === spec.split("#")[1];
     return entry?.saved === true && !connections.saved_pins_unavailable &&
       (entry.role === "primary" || entry.role === "standby") &&
       typeof spec === "string" && spec.startsWith(entry.address + "#") &&
+      looksLikeRelayInvitation(spec) && /#[A-Za-z0-9_-]{43}$/.test(spec) &&
+      !connections.blocked_specs?.some(sameKey) && !connections.disconnected_specs?.some(sameKey) &&
       (!entry.prefer_spec || entry.prefer_spec === spec) &&
       Array.isArray(connections.restore_targets) && connections.restore_targets.includes(spec);
+  }
+
+  function clearRouterInvitationCopy() {
+    if (manualCodeCopy?.router) clearManualCodeCopy();
   }
 
   function routerInvitationButton(entry) {
     const button = makeEl("button", "btn btn-xs btn-secondary", "Copy router invitation");
     button.type = "button";
     button.setAttribute("aria-label", "Copy router invitation for " + entry.address);
+    button.addEventListener("blur", () => {
+      // Moving focus to the selected manual field is intentional.
+      if (!manualCodeCopy?.field) clearManualCodeCopy(button);
+    });
     button.addEventListener("click", async () => {
-      if (button.disabled || !state.unlocked || !button.isConnected) return;
+      if (button.disabled || button.getAttribute("aria-disabled") || !state.unlocked || !button.isConnected ||
+          activeModal !== el("modal-mesh") || document.hidden) return;
+      clearManualCodeCopy();
+      button.focus({ preventScroll: true });
+      const request = { button, field: null, router: true };
+      manualCodeCopy = request;
       const session = state.mediaSession;
-      const current = () => state.unlocked && state.mediaSession === session &&
-        button.isConnected && !el("modal-mesh").classList.contains("hidden");
-      button.disabled = true;
-      try {
+      const current = () => manualCodeCopy === request && state.unlocked && state.mediaSession === session &&
+        !document.hidden && document.hasFocus?.() !== false && document.activeElement === button &&
+        button.isConnected && activeModal === el("modal-mesh");
+      const verify = async () => {
         const { unlocked, relay_connections: connections } = await apiRequest("GET", "/api/v1/status");
-        if (!current()) return;
+        if (!current()) return false;
         const live = connections?.entries?.find(row => row.address === entry.address);
         if (!unlocked || !canShareRouter(connections, live) || live.saved_spec !== entry.saved_spec) {
           showToast("Invitation not copied. The router disconnected or its saved key changed. Reopen Mesh to check it.", "error");
-          return;
+          return false;
         }
-        await copyToClipboard(live.saved_spec, "router invitation", () => {
-          if (current()) showToast("Allow clipboard access, then copy the router invitation again.", "error");
-        });
+        return true;
+      };
+      // Keep keyboard focus on the button while the clipboard prompt is pending.
+      button.setAttribute("aria-disabled", "true");
+      try {
+        if (!(await verify()) || !current()) return;
+        const copied = await copyToClipboard(entry.saved_spec, "router invitation", () => {});
+        // Permission prompts can outlive the connection or the user's focus.
+        if (copied || !current() || !(await verify()) || !current()) return;
+        showManualCodeCopy(request, entry.saved_spec, "router invitation");
+        showToast("Select and copy the router invitation manually. Share only with trusted people.", "info");
       } catch (_err) {
         if (current()) showToast("Could not verify the router. Reopen Mesh and try again.", "error");
       } finally {
-        button.disabled = false;
+        button.removeAttribute("aria-disabled");
+        if (manualCodeCopy === request && !request.field) clearManualCodeCopy(button);
       }
     });
     return button;
@@ -18030,6 +18058,7 @@
   let meshPeerAttempt = 0;
 
   function clearMeshPeerInput() {
+    clearRouterInvitationCopy();
     meshPeerAttempt++;
     meshPeerInvitation = "";
     el("mesh-peer-addr").value = "";
@@ -19005,6 +19034,11 @@
       clearManualCodeCopy();
       return;
     }
+    showManualCodeCopy(request, text, label);
+  }
+
+  function showManualCodeCopy(request, text, label) {
+    const { button } = request;
     const field = makeEl("input", "field-input mono-sm manual-code-copy");
     field.type = "text";
     field.readOnly = true;
@@ -20168,11 +20202,13 @@
     el("btn-youtube-watch-follow").addEventListener("click", () => startYouTubeWatch("follow"));
     el("btn-youtube-watch-resync").addEventListener("click", () => requestWatchPlayback(youtubeReview?.watch));
     el("btn-youtube-watch-stop").addEventListener("click", () => stopYouTubeWatch(youtubeReview));
+    window.addEventListener("blur", clearRouterInvitationCopy);
     document.addEventListener("visibilitychange", () => {
       renderAndroidNetworkControls();
       if (!document.hidden) refreshQuietHours();
       if (savedVideoPreview) renderSavedVideoStorage(savedVideoPreview);
       if (document.hidden) {
+        clearRouterInvitationCopy();
         window.clearTimeout(state.networkTimer);
         if (offlineSaveView) {
           window.clearTimeout(offlineSaveView.timer);
