@@ -4116,10 +4116,10 @@ globalThis.window = {
               JSON.stringify({ event: "reaction_update", data: { message_id, reactions } }) + "\n")),
             channelEdit: (message_id, body, edited_at_ms, edit_verified) => controller.enqueue(new TextEncoder().encode(
               JSON.stringify({ event: "message_edited", data: { message_id, body, edited_at_ms, edit_verified } }) + "\n")),
-            channelPost: (channel_id, thread_root_id) => controller.enqueue(new TextEncoder().encode(
+            channelPost: (channel_id, thread_root_id, fields = {}) => controller.enqueue(new TextEncoder().encode(
               JSON.stringify({ event: "channel_message", data: { channel_id, message: {
                 message_id: thread_root_id ? "reaction-reply" : "unread-channel-post", thread_root_id,
-                sender_id: "WBG0:host_01", body: "Hidden channel body",
+                sender_id: "WBG0:host_01", body: "Hidden channel body", ...fields,
               } } }) + "\n")),
             invitationsChanged: () => controller.enqueue(new TextEncoder().encode(
               JSON.stringify({ event: "space_invitations_changed", data: {} }) + "\n")),
@@ -11572,9 +11572,19 @@ await openFixtureThread(otherRoot.dataset.messageId);
 if (threadInput.value) throw new Error("A second thread in the same channel must open with a blank draft");
 {
   const rootId = otherRoot.dataset.messageId;
-  fixtureEventStream.channelPost("joined-space-code-general", rootId);
+  const postReply = fields => fixtureEventStream.channelPost("joined-space-code-general", rootId,
+    { created_at_ms: 124, ...fields });
+  postReply({ post_verified: false });
   const replies = byId.get("thread-replies-list");
   await waitForUi(() => replies.children[0]?.dataset.messageId === "reaction-reply", "Missing reaction test reply");
+  const proof = card => findNodes(card, node => node.classList?.contains("msg-edit-info"))[0]?.children[0]?.textContent;
+  if (![messageCardById(rootId), byId.get("thread-root-container").children[0], replies.children[0]]
+      .every(card => proof(card) === "Unconfirmed post")) {
+    throw new Error("Older and explicitly unconfirmed Space posts need the same label in both views");
+  }
+  postReply({ post_verified: true });
+  await waitForUi(() => proof(replies.children[0]) === "Signed post" && collectText(replies).includes("attachment details"),
+    "A later confirmation should identify the signed original and explain its scope");
   const timelineRoot = messageCardById(rootId);
   const drawerRoot = byId.get("thread-root-container").children[0];
   const reply = replies.children[0];
@@ -11599,6 +11609,11 @@ if (threadInput.value) throw new Error("A second thread in the same channel must
   if (option.isConnected || document.activeElement !== picker || !picker.isConnected || messageCardById(rootId) !== timelineRoot) {
     throw new Error("Closing a reaction picker should restore its button without rebuilding either view");
   }
+  fixtureEventStream.channelEdit("reaction-reply", "Edited reply", 125, false);
+  await waitForUi(() => proof(replies.children[0]) === "Unconfirmed edit", "An edit must lose the original proof");
+  postReply({ post_verified: true, deleted: true });
+  await waitForUi(() => collectText(replies).includes("Message deleted") && !proof(replies.children[0]),
+    "Deleted posts must show no proof even with a stale positive flag");
 }
 await openFixtureThread("member-moderation-sample");
 if (!collectText(byId.get("thread-root-container")).includes("Signed edit") ||

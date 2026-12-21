@@ -39,6 +39,7 @@ use crate::service::{
     media_replica_handle, random_hex_8, saved_media_handle, unix_ms,
     wrap_dm_ratchet_payload_for_contact,
 };
+use crate::space_posts;
 use crate::types::{
     ActiveCallView, ActiveCallsResponse, CallRoomRequest, ChannelEnvelopeResponse,
     ChannelFrameBundle, ChannelView, ChannelWirePayload, CreateChannelRequest, CreateSpaceRequest,
@@ -162,6 +163,7 @@ fn space_edit_proof_binds_author_channel_message_body_and_time() {
         deleted: false,
         created_at_ms: 40,
         edited_at_ms: Some(42),
+        post_proof: None,
         edit_proof: Some(STANDARD.encode(&proof)),
         reactions: vec![],
     };
@@ -1983,7 +1985,7 @@ impl DaemonCore {
             let dist = sender_state.export_distribution();
             let sealed_distribution = dist.seal_with_epoch_key(&epoch_key)?;
 
-            let wire_payload = ChannelWirePayload {
+            let mut wire_payload = ChannelWirePayload {
                 message_id: msg_id.clone(),
                 space_id: space.space_id.clone(),
                 channel_id: channel_id.to_string(),
@@ -2000,8 +2002,12 @@ impl DaemonCore {
                 edit_target_id: None,
                 edited_at_ms: None,
                 edit_sig: None,
+                post_sig: None,
                 typing_only: false,
             };
+            let rec = space_posts::from_wire(&wire_payload, ReceiptState::QueuedLocal)?;
+            let (signature, post_proof) = space_posts::sign(&rt.identity, &space.space_id, &rec)?;
+            wire_payload.post_sig = Some(signature);
             let plain_bytes = Zeroizing::new(encode_cbor_vec(&wire_payload)?);
             let ct = sender_state.encrypt(&plain_bytes)?;
 
@@ -2020,28 +2026,8 @@ impl DaemonCore {
             };
             let frame_bytes = encode_cbor_vec(&bundle)?;
 
-            let attachments_json = serde_json::to_string(&req.attachments)?;
-            let embed_json = match &req.embed {
-                Some(e) => serde_json::to_string(e)?,
-                None => String::new(),
-            };
-            let rec = MessageRecord {
-                message_id: msg_id.clone(),
-                scope_kind: MessageScopeKind::Channel,
-                scope_id: channel_id.to_string(),
-                thread_root_id: req.thread_root_id,
-                reply_to_id: req.reply_to_id,
-                sender_id: rt.account_id_str.clone(),
-                sender_alias: rt.alias.clone(),
-                body: req.body,
-                attachments_json,
-                embed_json,
-                receipt_state: ReceiptState::QueuedLocal,
-                deleted: false,
-                created_at_ms: now_ms,
-                edited_at_ms: None,
-            };
             rt.vault.put_local_channel_message(&rec)?;
+            rt.vault.save_channel_post_proof(&rec, &post_proof)?;
             rt.finish_attachment_drafts(&req.attachments);
             let access = SpaceAccess::capture(&rt.vault, &space.space_id)?;
             let targets = Self::collect_member_routes(rt, &space, true)?;
@@ -2273,6 +2259,8 @@ impl DaemonCore {
                 ));
             }
 
+            let original = space_posts::receive(&mut wire)?;
+
             // Persist updated `SenderKeyRecipientState` only after full inner validation.
             let now_ms = unix_ms();
             rt.vault.put_sender_key(&SenderKeyRecord {
@@ -2374,32 +2362,13 @@ impl DaemonCore {
                     (InboundChannelAction::NoOp, owner_slot2)
                 }
             } else {
-                crate::video::sanitize_video_choices(
-                    MessageScopeKind::Channel,
-                    &mut wire.attachments,
-                );
-                let attachments_json = serde_json::to_string(&wire.attachments)?;
-                let embed_json = match &wire.embed {
-                    Some(e) => serde_json::to_string(e)?,
-                    None => String::new(),
-                };
-                let msg_rec = MessageRecord {
-                    message_id: wire.message_id.clone(),
-                    scope_kind: MessageScopeKind::Channel,
-                    scope_id: channel_id.to_string(),
-                    thread_root_id: wire.thread_root_id,
-                    reply_to_id: wire.reply_to_id,
-                    sender_id: author_id_str,
-                    sender_alias: wire.sender_alias,
-                    body: wire.body,
-                    attachments_json,
-                    embed_json,
-                    receipt_state: ReceiptState::DeliveredToRecipient,
-                    deleted: false,
-                    created_at_ms: wire.created_at_ms,
-                    edited_at_ms: None,
-                };
+                let (msg_rec, proof) = original.ok_or_else(|| {
+                    DaemonError::InvalidInput("Missing original channel post.".into())
+                })?;
                 rt.vault.put_message(&msg_rec)?;
+                if let Some(proof) = proof {
+                    rt.vault.save_channel_post_proof(&msg_rec, &proof)?;
+                }
                 let stored = rt
                     .vault
                     .get_message(msg_id)?
@@ -3123,6 +3092,7 @@ impl DaemonCore {
                         edit_target_id: Some(message_id.to_string()),
                         edited_at_ms: Some(edited_at_ms),
                         edit_sig: Some(sig),
+                        post_sig: None,
                         typing_only: false,
                     };
                     let plain_bytes = Zeroizing::new(encode_cbor_vec(&wire_payload)?);
@@ -3332,6 +3302,7 @@ impl DaemonCore {
                     edit_target_id: None,
                     edited_at_ms: None,
                     edit_sig: None,
+                    post_sig: None,
                     typing_only: true,
                 };
                 let plain = Zeroizing::new(encode_cbor_vec(&wire)?);
@@ -3454,6 +3425,8 @@ impl DaemonCore {
                         created_at_ms: rec.created_at_ms,
                         edited_at_ms: if rec.deleted { None } else { rec.edited_at_ms },
                         edit_proof: saved_edit_proof(&rt.vault, &rec)?
+                            .map(|proof| STANDARD.encode(proof)),
+                        post_proof: space_posts::saved(&rt.vault, space_id, &rec)?
                             .map(|proof| STANDARD.encode(proof)),
                         reactions,
                     });
@@ -3729,8 +3702,16 @@ impl DaemonCore {
                             created_at_ms: hm.created_at_ms,
                             edited_at_ms: if hm.deleted { None } else { hm.edited_at_ms },
                         };
+                        let Ok(original) =
+                            space_posts::history(space_id, hm.post_proof.as_deref(), &rec)
+                        else {
+                            continue;
+                        };
                         let stored_live = rt.vault.put_message(&rec)? && !hm.deleted;
                         if stored_live {
+                            if let Some(original) = original {
+                                rt.vault.save_channel_post_proof(&rec, &original)?;
+                            }
                             if let (Some(at), Some(proof)) = (rec.edited_at_ms, proof.as_deref()) {
                                 rt.vault.save_channel_edit_proof(
                                     &rec.message_id,
@@ -3775,6 +3756,25 @@ impl DaemonCore {
                             self.offline_message_removed();
                             new_deletes.push(hm.message_id);
                         } else if !existing.deleted && !hm.deleted {
+                            // An older client may have relayed the same post
+                            // without the signature. Verify a late proof against
+                            // the exact local content. Never replace it here.
+                            if existing.edited_at_ms.is_none()
+                                && hm.edited_at_ms.is_none()
+                                && hm.post_proof.is_some()
+                                && rt.vault.channel_post_proof(&hm.message_id)?.is_none()
+                                && let Ok(Some(original)) = space_posts::history(
+                                    space_id,
+                                    hm.post_proof.as_deref(),
+                                    &existing,
+                                )
+                                && rt.vault.save_channel_post_proof(&existing, &original)?
+                            {
+                                new_messages.push((
+                                    hm.channel_id.clone(),
+                                    Self::build_message_view(&rt.vault, &existing)?,
+                                ));
+                            }
                             // A legacy first observation remains unconfirmed.
                             // Its timestamp cannot replace an existing post.
                             if let (Some(remote_edit_ts), Some(proof)) =

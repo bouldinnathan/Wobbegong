@@ -22,6 +22,7 @@ pub mod relay_trust;
 mod replicas;
 mod router_directory;
 pub(crate) mod service;
+mod space_posts;
 pub(crate) mod spaces;
 pub mod types;
 pub mod unfurl;

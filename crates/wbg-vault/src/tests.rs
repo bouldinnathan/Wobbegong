@@ -2291,11 +2291,33 @@ fn channel_export_requires_local_origin_through_edits_and_removal() {
         )
     };
     let proof = |id: &str| vault.channel_edit_proof(id).unwrap();
+    let original = |id: &str| vault.channel_post_proof(id).unwrap();
+    let save = |rec: &MessageRecord| vault.save_channel_post_proof(rec, b"original").unwrap();
+    assert!(!save(&legacy));
     vault.put_message(&legacy).unwrap();
     assert!(vault.put_local_channel_message(&legacy).is_err());
+    assert!(!save(&post("legacy", "substitute")));
+    let mut mismatched = legacy.clone();
+    mismatched.sender_id = "WBG0:bob_id".into();
+    assert!(!save(&mismatched));
+    assert!(vault.save_channel_post_proof(&legacy, &[]).is_err());
+    assert!(
+        vault
+            .save_channel_post_proof(&legacy, &[0; 16_385])
+            .is_err()
+    );
+    assert!(save(&legacy));
+    assert!(
+        !vault
+            .save_channel_post_proof(&legacy, b"replacement")
+            .unwrap()
+    );
+    assert_eq!(original("legacy").as_deref(), Some(b"original".as_slice()));
     vault
         .edit_local_channel_message("legacy", author, "updated", time + 2)
         .unwrap();
+    assert!(original("legacy").is_none());
+    assert!(!save(&post("legacy", "updated")));
     // An unsigned snapshot's timestamp is not authoritative. Once a
     // verified correction is saved it cannot be replaced by a stale edit.
     assert!(verified("legacy", "correction", 1, false).unwrap());
@@ -2322,19 +2344,30 @@ fn channel_export_requires_local_origin_through_edits_and_removal() {
     let dm = sample_message("dm", MessageScopeKind::Dm, "chan-ops", "private");
     assert!(vault.put_local_channel_message(&dm).is_err());
     vault.put_message(&dm).unwrap();
+    assert!(!save(&dm));
+    assert!(!save(&post("dm", "private")));
     assert!(verified("dm", "forbidden", 1, false).is_err());
     assert!(proof("dm").is_none());
     vault.put_message(&other).unwrap();
+    assert!(save(&other));
+    vault
+        .apply_tombstone("other", &other.sender_id, time + 1, |_, _| None)
+        .unwrap();
+    assert!(!vault.put_message(&other).unwrap());
+    assert!(original("other").is_none() && !save(&other));
     vault.put_local_channel_message(&post("empty", "")).unwrap();
+    assert!(save(&post("empty", "")));
     assert_eq!(export(), (vec![], 1));
 
     let mut later = post("a", "later");
     later.created_at_ms += 1;
     vault.put_local_channel_message(&later).unwrap();
+    assert!(save(&later));
     vault
         .put_local_channel_message(&post("b", "earlier"))
         .unwrap();
     vault.record_carrier_acceptance("a").unwrap();
+    assert!(original("a").is_some());
     vault
         .edit_local_channel_message("b", author, "local", time + 3)
         .unwrap();
@@ -2374,6 +2407,14 @@ fn channel_export_requires_local_origin_through_edits_and_removal() {
     vault.edit_message("b", author, "remote", time + 4).unwrap();
     assert!(proof("b").is_none());
     assert!(verified("b", "same time correction", 4, false).unwrap());
+    // A metadata-only substitution must not inherit the same ID's proof,
+    // even after restoring the original metadata.
+    let mut replaced = later.clone();
+    replaced.attachments_json = "[]".into();
+    vault.put_message(&replaced).unwrap();
+    assert!(!save(&later));
+    vault.put_message(&later).unwrap();
+    assert!(original("a").is_none());
     later.body = "overwritten".into();
     vault.put_message(&later).unwrap();
     assert_eq!(export(), (vec![], 3));
@@ -2429,6 +2470,7 @@ fn channel_export_requires_local_origin_through_edits_and_removal() {
         .unwrap();
     assert_eq!(export(), (vec![], 0));
     assert!(proof("active").is_none() && proof("snapshot").is_none());
+    assert!(original("empty").is_none());
 }
 
 #[test]

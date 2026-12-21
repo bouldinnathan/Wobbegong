@@ -8021,6 +8021,14 @@ impl DaemonCore {
             deleted: rec.deleted,
             created_at_ms: rec.created_at_ms,
             edited_at_ms: if rec.deleted { None } else { rec.edited_at_ms },
+            post_verified: if !rec.deleted
+                && rec.scope_kind == MessageScopeKind::Channel
+                && rec.edited_at_ms.is_none()
+            {
+                Some(crate::space_posts::verified(vault, rec)?)
+            } else {
+                None
+            },
             edit_verified: if !rec.deleted
                 && rec.scope_kind == MessageScopeKind::Channel
                 && rec.edited_at_ms.is_some()

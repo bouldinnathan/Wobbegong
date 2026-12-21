@@ -17267,6 +17267,7 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
         )
         .await;
     assert_eq!(status, 200);
+    assert_eq!(first_msg_resp["message"]["post_verified"], true);
     let ch_msg_1 = first_msg_resp["message"]["message_id"]
         .as_str()
         .unwrap()
@@ -17277,6 +17278,7 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
     })
     .await;
     assert_eq!(received["data"]["message"]["attachments"][0], attachment);
+    assert_eq!(received["data"]["message"]["post_verified"], true);
 
     let (ch_edit_code, ch_edit_resp) = alice_c
         .post(
@@ -17286,6 +17288,7 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
         .await;
     assert_eq!(ch_edit_code, 200);
     assert_eq!(ch_edit_resp["message"]["edit_verified"], true);
+    assert!(ch_edit_resp["message"].get("post_verified").is_none());
     let ch1_edit_ts = ch_edit_resp["message"]["edited_at_ms"].as_u64().unwrap();
 
     let bob_ch_edit_ev = recv_matching_event(&mut bob_events, Duration::from_secs(10), |ev| {
@@ -17298,6 +17301,7 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
     );
     assert_eq!(bob_ch_edit_ev["data"]["scope_id"], general_id);
     assert_eq!(bob_ch_edit_ev["data"]["edit_verified"], true);
+    assert!(bob_ch_edit_ev["data"].get("post_verified").is_none());
 
     let (react_code, _) = bob_c
         .post(
@@ -17306,6 +17310,25 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
         )
         .await;
     assert_eq!(react_code, 200);
+
+    // Keep one original from another author in the snapshot Charlie will replay.
+    let original_text = "Unchanged post before Charlie joined";
+    let (status, original) = bob_c
+        .post(
+            &format!("/api/v1/channels/{}/send", pct_seg(&general_id)),
+            json!({ "body": original_text }),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let original = &original["message"];
+    assert_eq!(original["post_verified"], true);
+    let received = recv_matching_event(&mut alice_events, Duration::from_secs(10), |ev| {
+        ev["event"] == "channel_message"
+            && ev["data"]["message"]["message_id"] == original["message_id"]
+    })
+    .await;
+    assert_eq!(received["data"]["message"]["body"], original_text);
+    assert_eq!(received["data"]["message"]["post_verified"], true);
 
     let (_, second_msg_resp) = bob_c
         .post(
@@ -17412,7 +17435,15 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
     let (c_list_code, c_list) = charlie_c.get(&history).await;
     assert_eq!(c_list_code, 200);
     let c_msgs = c_list["messages"].as_array().unwrap();
-    assert_eq!(c_msgs.len(), 3);
+    assert_eq!(c_msgs.len(), 4);
+
+    let synced_original = c_msgs
+        .iter()
+        .find(|m| m["message_id"] == original["message_id"])
+        .expect("Charlie must sync Bob's original post");
+    assert_eq!(synced_original["body"], original_text);
+    assert_eq!(synced_original["post_verified"], true);
+    assert!(synced_original.get("edit_verified").is_none());
 
     let synced_1 = c_msgs
         .iter()
@@ -17424,6 +17455,7 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
     );
     assert_eq!(synced_1["edited_at_ms"], ch1_edit_ts);
     assert_eq!(synced_1["edit_verified"], true);
+    assert!(synced_1.get("post_verified").is_none());
     assert!(synced_1.get("edit_proof").is_none());
     assert_eq!(synced_1["reactions"]["🦈"], json!([bob_id]));
     assert_eq!(synced_1["attachments"][0], attachment);
@@ -17437,6 +17469,7 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
     assert_eq!(synced_2["attachments"], json!([]));
     assert!(synced_2["edited_at_ms"].is_null());
     assert!(synced_2.get("edit_verified").is_none());
+    assert!(synced_2.get("post_verified").is_none());
 
     // Only Alice's local text survives this export. No reaction, earlier
     // version, attachment key, deleted post or late joiner's copy belongs.
@@ -17451,7 +17484,13 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
     );
     let (code, export) = bob_c.post(&mine, consent.clone()).await;
     assert_eq!(code, 200);
-    assert_eq!(export["posts"], json!([]));
+    assert_eq!(
+        export["posts"],
+        json!([{
+            "created_at_ms": original["created_at_ms"], "edited_at_ms": null,
+            "text": original_text
+        }])
+    );
     let (code, export) = charlie_c.post(&mine, consent.clone()).await;
     assert_eq!(code, 200);
     assert_eq!(

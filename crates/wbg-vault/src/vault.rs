@@ -423,6 +423,19 @@ CREATE INDEX IF NOT EXISTS idx_channel_posts_by_sender
 CREATE TABLE IF NOT EXISTS local_channel_posts (
     message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(message_id) ON DELETE CASCADE
 ) WITHOUT ROWID;
+-- Original authorship evidence is independent of local origin and edits.
+-- Never copy the original body, attachment references or digest here.
+CREATE TABLE IF NOT EXISTS channel_post_proofs (
+    message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(message_id) ON DELETE CASCADE,
+    channel_id TEXT NOT NULL REFERENCES channels(channel_id) ON DELETE CASCADE,
+    proof BLOB NOT NULL CHECK (length(proof) BETWEEN 1 AND 16384)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_channel_post_proofs_channel ON channel_post_proofs(channel_id);
+CREATE TRIGGER IF NOT EXISTS invalidate_moved_channel_post_proofs
+AFTER UPDATE OF space_id ON channels WHEN NEW.space_id IS NOT OLD.space_id
+BEGIN
+    DELETE FROM channel_post_proofs WHERE channel_id = OLD.channel_id;
+END;
 -- Only the current edit can have evidence. Removing the channel must also
 -- remove it even on paths that do not delete the message row itself.
 CREATE TABLE IF NOT EXISTS channel_edit_proofs (
@@ -4258,6 +4271,69 @@ impl VaultDb {
         Ok(true)
     }
 
+    /// Attach caller-verified evidence once to the exact live, unedited post.
+    /// Local delivery status can advance independently of the authored fields.
+    /// Returns false for a missing, changed, deleted or already proven post.
+    ///
+    /// # Errors
+    /// Rejects invalid proof sizes, unrepresentable times and database failures.
+    pub fn save_channel_post_proof(&self, rec: &MessageRecord, proof: &[u8]) -> Result<bool> {
+        if proof.is_empty() || proof.len() > 16 * 1024 {
+            return Err(VaultError::InvalidInput(
+                "invalid channel post proof size".into(),
+            ));
+        }
+        if rec.scope_kind != MessageScopeKind::Channel || rec.deleted || rec.edited_at_ms.is_some()
+        {
+            return Ok(false);
+        }
+        let created = u64_to_sql(rec.created_at_ms, "created_at_ms")?;
+        let conn = self.lock_conn()?;
+        let saved = conn.execute(
+            "INSERT INTO channel_post_proofs (message_id, channel_id, proof)
+             SELECT m.message_id, m.scope_id, ?11
+             FROM messages m JOIN channels c ON c.channel_id = m.scope_id
+             JOIN spaces s ON s.space_id = c.space_id
+             WHERE m.message_id = ?1 AND m.scope_kind = 'channel' AND m.scope_id = ?2
+               AND m.thread_root_id IS ?3 AND m.reply_to_id IS ?4
+               AND m.sender_id = ?5 AND m.sender_alias = ?6 AND m.body = ?7
+               AND m.attachments_json = ?8 AND m.embed_json = ?9 AND m.created_at_ms = ?10
+               AND m.deleted = 0 AND m.edited_at_ms IS NULL AND length(s.epoch_key_bytes) > 0
+               AND NOT EXISTS (SELECT 1 FROM tombstones WHERE message_id = m.message_id)
+             ON CONFLICT(message_id) DO NOTHING",
+            params![
+                rec.message_id,
+                rec.scope_id,
+                rec.thread_root_id,
+                rec.reply_to_id,
+                rec.sender_id,
+                rec.sender_alias,
+                rec.body,
+                rec.attachments_json,
+                rec.embed_json,
+                created,
+                proof,
+            ],
+        )?;
+        Ok(saved == 1)
+    }
+
+    /// Read evidence for the original post. The caller must authorize Space
+    /// access and verify the proof against the exact record before using it.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot be read.
+    pub fn channel_post_proof(&self, message_id: &str) -> Result<Option<Vec<u8>>> {
+        let conn = self.lock_conn()?;
+        Ok(conn
+            .query_row(
+                "SELECT proof FROM channel_post_proofs WHERE message_id = ?1",
+                [message_id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Save opaque edit evidence only if the live post still matches the
     /// verified edit exactly. A stale write leaves any newer proof intact.
     /// The caller verifies the signature and current Space access.
@@ -6808,6 +6884,19 @@ fn initialize_connection(conn: &mut Connection) -> Result<()> {
          BEGIN
             DELETE FROM local_channel_posts WHERE message_id = OLD.message_id;
             DELETE FROM channel_edit_proofs WHERE message_id = OLD.message_id;
+         END;
+         CREATE TRIGGER IF NOT EXISTS invalidate_original_channel_post_proof
+         AFTER UPDATE OF scope_kind, scope_id, thread_root_id, reply_to_id, sender_id, sender_alias,
+                         body, attachments_json, embed_json, created_at_ms, edited_at_ms, deleted ON messages
+         WHEN OLD.scope_kind = 'channel' AND (
+              NEW.deleted = 1 OR NEW.edited_at_ms IS NOT NULL
+              OR NEW.scope_kind IS NOT OLD.scope_kind OR NEW.scope_id IS NOT OLD.scope_id
+              OR NEW.thread_root_id IS NOT OLD.thread_root_id OR NEW.reply_to_id IS NOT OLD.reply_to_id
+              OR NEW.sender_id IS NOT OLD.sender_id OR NEW.sender_alias IS NOT OLD.sender_alias
+              OR NEW.body IS NOT OLD.body OR NEW.attachments_json IS NOT OLD.attachments_json
+              OR NEW.embed_json IS NOT OLD.embed_json OR NEW.created_at_ms IS NOT OLD.created_at_ms)
+         BEGIN
+            DELETE FROM channel_post_proofs WHERE message_id = OLD.message_id;
          END;",
     )?;
     if !tx.query_row(

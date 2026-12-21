@@ -502,6 +502,27 @@ updates cannot silently switch it to a different record. A newer signed
 membership list that removes you still takes effect when received.
 This cannot recover updates that never reached the device.
 
+### Check an original Space post
+
+In a development build, open **Signed post** next to a new Space message.
+Wobbegong checked the original author's account signature over the Space,
+channel, message and account IDs, display name at posting, reply and thread
+links, timestamp, text, attachment details and link preview. The author
+supplies the name and time. This check cannot verify a person's real identity,
+the accuracy of the post or other members' reactions.
+
+**Unconfirmed post** means there is no matching signature on file. Older
+clients can send or forward a post without one. Anyone able to write shared
+history could have supplied that version. Verify important requests with
+the author separately. A new client rejects a mismatched signature and
+can confirm an existing unchanged copy if its proof arrives later.
+
+The signature and public identity travel inside encrypted Space history.
+They contain no route or private key. As with any signed content, someone
+who receives it could show it to others. Editing or deleting a post removes
+the original proof from the current vault. This does not erase earlier
+exports, snapshots or copies held by others.
+
 ### Check an edited Space post
 
 In a development build, open **Signed edit** beside a post to see what

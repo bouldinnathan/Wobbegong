@@ -812,6 +812,9 @@ pub struct MessageView {
     /// Only the current edited channel text is covered. Older snapshots may lack a proof.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit_verified: Option<bool>,
+    /// Only the original, unedited channel post is covered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_verified: Option<bool>,
     /// Device-local DM expiry. Never sent in a conversation payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_expires_at_ms: Option<u64>,
@@ -1870,6 +1873,9 @@ pub struct ChannelWirePayload {
     pub sender_descriptor_bytes: Vec<u8>,
     /// Author `PrivateRoute::to_bytes()`.
     pub sender_route_bytes: Vec<u8>,
+    /// Author signature on the original post. Excludes routing information.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_sig: Option<Vec<u8>>,
     /// When `Some`, applies an author-signed edit to `edit_target_id` instead of inserting a new message.
     #[serde(default)]
     pub edit_target_id: Option<String>,
@@ -1954,6 +1960,9 @@ pub struct SpaceHistoryMessage {
     /// Existing author edit signature and descriptor, encoded as base64.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit_proof: Option<String>,
+    /// Author signature and public descriptor for an unedited post.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_proof: Option<String>,
     /// Aggregated reactions (`emoji -> sender_ids`).
     #[serde(default)]
     pub reactions: Vec<SpaceHistoryReaction>,

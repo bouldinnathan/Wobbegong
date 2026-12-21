@@ -1097,11 +1097,18 @@ installations remain open.
 
 - [ ] COM-05 Record affirmative agreement to versioned rules. Enforce export, retention, erasure, moderation, appeals and audit permissions.
 
+  Development clients [check original Space posts](PRIVACY.md#check-an-original-space-post)
+  on receipt and when reading shared history. The signature covers the
+  author, Space, channel, thread, reply, time, text, attachment details
+  and preview. Older unsigned originals are labeled **Unconfirmed post**.
+  An edit or removal retires the original proof in the current vault.
+
   Development clients [verify edited Space text](PRIVACY.md#check-an-edited-space-post)
   in live messages and shared history. An edit must match the channel,
   author, message, text and timestamp. Unsigned history can show an
-  unconfirmed first copy but cannot overwrite an existing post. The proof
-  does not certify original posts or removals in shared history.
+  unconfirmed first copy but cannot overwrite an existing post. The edit
+  signature covers replacement text only. Reactions and removals in shared
+  history still lack separate author verification.
 
   In development builds, recipients [review Space rules](PRIVACY.md#before-joining-a-space)
   before activating a pushed or pasted invitation. The vault records the

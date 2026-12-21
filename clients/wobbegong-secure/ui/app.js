@@ -1095,6 +1095,7 @@
       reactions: raw.reactions || {},
       deleted,
       edited_at_ms: choose(deleted, null, editedAtMs),
+      post_verified: !deleted && scopeKind === "channel" && editedAtMs === null && raw.post_verified === true,
       edit_verified: !deleted && scopeKind === "channel" && hasVerifiedEdit(raw),
       created_at_ms: Number(raw.created_at_ms || raw.timestamp_ms || Date.now()),
     };
@@ -1285,10 +1286,11 @@
     if (row.deleted || row.tombstoned) return;
     if (change.deleted) {
       Object.assign(row, { deleted: true, body: "", attachments: [], embed: null, edited_at_ms: null,
-        edit_verified: false, localExpiry: null });
+        post_verified: false, edit_verified: false, localExpiry: null });
     } else if (!keepExistingEdit(row, change)) {
       row.body = change.body;
       row.edited_at_ms = change.edited_at_ms;
+      row.post_verified = false;
       row.edit_verified = hasVerifiedEdit(change);
     }
   }
@@ -1425,6 +1427,8 @@
         deleted: mergedDeleted,
         localExpiry: mergedDeleted ? null : (msg.localExpiry ?? prev.localExpiry),
         edited_at_ms: mergedDeleted ? null : version.edited_at_ms,
+        // Only a complete incoming original can attest to all of its displayed fields.
+        post_verified: !mergedDeleted && version === msg && msg.post_verified === true,
         edit_verified: !mergedDeleted && hasVerifiedEdit(version),
         body: mergedDeleted ? "" : version.body,
         attachments: choose(mergedDeleted, [], msg.attachments),
@@ -13275,21 +13279,26 @@
 
     const edit = state.messageEdit;
     const editingHere = isMine && edit?.messageId === msg.message_id && edit.listId === listId;
-    if (msg.edited_at_ms && !msg.deleted && !(editingHere && msg.scope_kind === "channel")) {
-      const when = "Edited at " + formatTimestamp(msg.edited_at_ms);
-      if (msg.scope_kind === "channel") {
+    if (msg.scope_kind === "channel" && !msg.deleted && !editingHere) {
+      const info = makeEl("details", "msg-edit-info");
+      if (msg.edited_at_ms === null) {
+        info.appendChild(makeEl("summary", "", msg.post_verified ? "Signed post" : "Unconfirmed post"));
+        info.appendChild(makeEl("p", "", msg.post_verified ?
+          "The author’s account signed the text, original alias, time, Space, channel, thread and reply links, attachment details and link preview. This does not verify reactions, anyone’s real identity or the accuracy of the post." :
+          "Wobbegong could not verify the author’s signature on this post. Older posts may have no signature."));
+      } else {
+        const when = "Edited at " + formatTimestamp(msg.edited_at_ms);
         const signed = hasVerifiedEdit(msg);
-        const info = makeEl("details", "msg-edit-info");
         info.appendChild(makeEl("summary", "", signed ? "Signed edit" : "Unconfirmed edit"));
         info.appendChild(makeEl("p", "", when + ". " + (signed ?
           "The signature covers only the edited text. It does not confirm attachments, the original sender’s approval or anyone’s identity." :
           "Wobbegong could not verify a signature for this edited text.")));
-        authorRow.appendChild(info);
-      } else {
-        const editedBadge = makeEl("span", "msg-edited-badge", "(edited)");
-        editedBadge.title = when;
-        authorRow.appendChild(editedBadge);
       }
+      authorRow.appendChild(info);
+    } else if (msg.scope_kind === "dm" && msg.edited_at_ms && !msg.deleted) {
+      const editedBadge = makeEl("span", "msg-edited-badge", "(edited)");
+      editedBadge.title = "Edited at " + formatTimestamp(msg.edited_at_ms);
+      authorRow.appendChild(editedBadge);
     }
 
     if (msg.scope_kind === "dm" && !msg.deleted) {
