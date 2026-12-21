@@ -470,14 +470,26 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             expect(page.locator("#gate-vault-discovery")).not_to_have_text("Checking for a vault…")
             return launcher, page
 
-        def pair(browser, name):
+        def pair(browser, name, *, replace=False):
             profile = self.temp_dir / name
             cli = [str(locate_wbg_binary("wbg")), "--data-dir", str(profile), "ui"]
             url = subprocess.check_output([*cli, "url"], text=True, timeout=10).strip()
             page = browser.new_page(viewport=VIEWPORT)
             page.set_default_timeout(7000)
             page.goto(url)
-            code = subprocess.check_output([*cli, "access-code"], text=True, timeout=10).strip()
+            if replace:
+                preview = subprocess.run([*cli, "replace-browser"], capture_output=True,
+                                         text=True, timeout=10)
+                self.assertNotEqual(preview.returncode, 0)
+                self.assertIn("--revoke-all", preview.stderr)
+                self.assertFalse(preview.stdout.strip())
+                issued = subprocess.run([*cli, "replace-browser", "--revoke-all"],
+                                        capture_output=True, text=True, timeout=10, check=True)
+                self.assertIn("Browser sessions revoked: 1", issued.stderr)
+                code = issued.stdout.strip()
+            else:
+                code = subprocess.check_output([*cli, "access-code"], text=True, timeout=10).strip()
+            self.assertTrue(bool(re.fullmatch("[0-9a-fA-F]{64}", code)))
             page.get_by_label("Browser access code").fill(code)
             page.get_by_role("button", name="Connect browser").click()
             return page
@@ -656,6 +668,18 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             self.assertEqual(api(fresh, "status")["account"]["account_id"], original["account"]["account_id"])
             fresh.locator("#contacts-list").get_by_text("diver", exact=True).click()
             expect(fresh.locator("#message-timeline .msg-body")).to_have_text([message])
+            replacement = pair(browser, "source", replace=True)
+            expect(replacement.locator("#gate-unlock-button")).to_be_enabled()
+            self.assertIsNone(api(replacement, "status").get("account"))
+            fresh.reload()
+            expect(fresh.get_by_label("Browser access code")).to_be_visible()
+            replacement.locator("#gate-unlock-passphrase").fill(passphrase)
+            replacement.locator("#gate-unlock-button").click()
+            expect(replacement.locator("#vault-status-label")).to_have_text("SQLCipher Unlocked")
+            self.assertEqual(api(replacement, "status")["account"]["account_id"],
+                             original["account"]["account_id"])
+            replacement.locator("#contacts-list").get_by_text("diver", exact=True).click()
+            expect(replacement.locator("#message-timeline .msg-body")).to_have_text([message])
             browser.close()
 
     def test_consent_loads_isolated_youtube_player(self) -> None:

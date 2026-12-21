@@ -105,9 +105,15 @@ pub(crate) struct UiPairing {
 
 #[derive(Default)]
 struct UiPairingState {
-    pending: Option<(Zeroizing<String>, Instant)>,
+    pending: Option<ManualTicket>,
     desktop: Option<(Zeroizing<String>, Instant, tempfile::NamedTempFile)>,
     sessions: Vec<PairedBrowser>,
+}
+
+struct ManualTicket {
+    code: Zeroizing<String>,
+    expiry: Instant,
+    require_unlock: bool,
 }
 
 struct PairedBrowser {
@@ -117,7 +123,9 @@ struct PairedBrowser {
     // Cookies cross ports. Only the origin that redeemed the one-use code
     // receives this second, independently generated session credential.
     origin_proof: Zeroizing<String>,
-    vault_generation: u64,
+    // A replacement browser must unlock for itself, even if another owner
+    // session has already reopened the same vault.
+    vault_generation: Option<u64>,
     // Dropped when this browser is disconnected. Existing requests stop then.
     lifetime: watch::Sender<()>,
     // Only authenticated event streams in this lock generation hold clones.
@@ -126,7 +134,7 @@ struct PairedBrowser {
 
 impl PairedBrowser {
     fn live_in(&self, generation: u64) -> bool {
-        self.vault_generation == generation && Arc::strong_count(&self.event_streams) > 1
+        self.vault_generation == Some(generation) && Arc::strong_count(&self.event_streams) > 1
     }
 }
 
@@ -172,7 +180,7 @@ impl UiPairingState {
         let manual = self
             .pending
             .as_ref()
-            .is_some_and(|(_, expiry)| *expiry > now);
+            .is_some_and(|ticket| ticket.expiry > now);
         let desktop = self
             .desktop
             .as_ref()
@@ -323,9 +331,18 @@ a{{color:inherit}}form{{display:none}}
             .activation
             .try_read()
             .map_err(|_| DaemonError::LocalRequestBusy)?;
+        self.issue_guarded(false)
+    }
+
+    // The caller holds the activation guard until the ticket is installed.
+    fn issue_guarded(&self, require_unlock: bool) -> Result<Zeroizing<String>> {
         let code = random_ui_token()?;
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.pending = Some((code.clone(), Instant::now() + UI_CODE_LIFETIME));
+        state.pending = Some(ManualTicket {
+            code: code.clone(),
+            expiry: Instant::now() + UI_CODE_LIFETIME,
+            require_unlock,
+        });
         Ok(code)
     }
 
@@ -334,7 +351,7 @@ a{{color:inherit}}form{{display:none}}
         state
             .pending
             .take()
-            .is_some_and(|(_, expiry)| Instant::now() < expiry)
+            .is_some_and(|ticket| Instant::now() < ticket.expiry)
     }
 
     fn redeem(
@@ -349,16 +366,17 @@ a{{color:inherit}}form{{display:none}}
             state
                 .desktop
                 .as_ref()
-                .map(|(secret, expiry, _)| (secret, expiry))
+                .map(|(secret, expiry, _)| (secret, expiry, false))
         } else {
             state
                 .pending
                 .as_ref()
-                .map(|(secret, expiry)| (secret, expiry))
+                .map(|ticket| (&ticket.code, &ticket.expiry, ticket.require_unlock))
         };
-        if !ticket.is_some_and(|(expected, expiry)| {
-            Instant::now() < *expiry && matches_ui_token(code, expected.as_bytes())
-        }) {
+        let Some((expected, expiry, require_unlock)) = ticket else {
+            return Ok(None);
+        };
+        if Instant::now() >= *expiry || !matches_ui_token(code, expected.as_bytes()) {
             return Ok(None);
         }
         let replace = previous.and_then(|token| state.session_index(token.as_bytes()));
@@ -381,7 +399,7 @@ a{{color:inherit}}form{{display:none}}
             paired_at: Instant::now(),
             token: token.clone(),
             origin_proof: origin_proof.clone(),
-            vault_generation,
+            vault_generation: (!require_unlock).then_some(vault_generation),
             lifetime: watch::channel(()).0,
             event_streams: Arc::new(()),
         });
@@ -405,7 +423,7 @@ a{{color:inherit}}form{{display:none}}
         })
     }
 
-    fn session_access(&self, candidate: &[u8]) -> Option<(watch::Receiver<()>, u64)> {
+    fn session_access(&self, candidate: &[u8]) -> Option<(watch::Receiver<()>, Option<u64>)> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let index = state.session_index(candidate)?;
         let session = &state.sessions[index];
@@ -416,8 +434,8 @@ a{{color:inherit}}form{{display:none}}
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(index) = state.session_index(candidate) {
             let session = &mut state.sessions[index];
-            if session.vault_generation < vault_generation {
-                session.vault_generation = vault_generation;
+            if session.vault_generation < Some(vault_generation) {
+                session.vault_generation = Some(vault_generation);
                 session.event_streams = Arc::new(());
             }
         }
@@ -426,7 +444,8 @@ a{{color:inherit}}form{{display:none}}
     fn event_stream(&self, candidate: &[u8], generation: u64) -> Option<Weak<()>> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let session = &state.sessions[state.session_index(candidate)?];
-        (session.vault_generation == generation).then(|| Arc::downgrade(&session.event_streams))
+        (session.vault_generation == Some(generation))
+            .then(|| Arc::downgrade(&session.event_streams))
     }
 
     fn handoff(&self, request: BrowserHandoff, generation: u64) -> Result<()> {
@@ -484,7 +503,7 @@ a{{color:inherit}}form{{display:none}}
                 live: session.live_in(generation),
                 // A browser with its cookie and origin proof can reconnect
                 // without a current event stream until this generation ends.
-                vault_access: vault_unlocked && session.vault_generation == generation,
+                vault_access: vault_unlocked && session.vault_generation == Some(generation),
             })
             .collect();
         json!({
@@ -1096,7 +1115,16 @@ async fn handle_ui_gateway_connection(
         let path: Vec<_> = segments.iter().map(String::as_str).collect();
         let vault_access = requires_paired_vault_access(&state, &parsed, &path);
         let mut vault_locks = core.subscribe_vault_locks();
-        if vault_access && generation != *vault_locks.borrow_and_update() {
+        // A replacement starts with no grant. Only discovery and passphrase
+        // unlock are available until this exact browser proves access.
+        if generation.is_none()
+            && path.first() == Some(&"api")
+            && !matches!(
+                (parsed.method.as_str(), path.as_slice()),
+                ("GET", ["api", "v1", "status"]) | ("POST", ["api", "v1", "account", "unlock"])
+            )
+            || (vault_access && generation != Some(*vault_locks.borrow_and_update()))
+        {
             return write_ui_error_response(&mut stream, &DaemonError::VaultLocked).await;
         }
         // Event streams send a final lock notice before closing. Other vault reads
@@ -1109,7 +1137,7 @@ async fn handle_ui_gateway_connection(
             &segments,
             parsed,
             shutdown_rx,
-            Some(generation),
+            generation,
         );
         tokio::select! {
             biased;
@@ -2224,9 +2252,14 @@ async fn handle_ipc_connection(
         .iter()
         .map(String::as_str)
         .eq(["api", "v1", "ui", "lockdown"]);
+    let replace = segments
+        .iter()
+        .map(String::as_str)
+        .eq(["api", "v1", "ui", "replace-browser"]);
     if parsed.method == "POST"
         && (cancel_code
             || lockdown
+            || replace
             || segments
                 .iter()
                 .map(String::as_str)
@@ -2246,22 +2279,52 @@ async fn handle_ipc_connection(
             )
             .await;
         }
-        if lockdown {
+        if lockdown || replace {
+            if replace && core.config.vault_status() != crate::types::VaultStatus::Found {
+                return write_error_response(
+                    &mut stream,
+                    &DaemonError::Conflict(
+                        "select the original vault for browser replacement".into(),
+                    ),
+                )
+                .await;
+            }
+            #[derive(Serialize)]
+            struct Containment<'a> {
+                revoked: bool,
+                locked: bool,
+                sessions_revoked: usize,
+                codes_cancelled: usize,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                code: Option<&'a str>,
+            }
             // This route exists only on capability-authenticated owner IPC.
             // Do not hold the synchronous pairing mutex across a vault lock.
-            let (sessions, codes, locked) = {
+            let (sessions, codes, locked, ticket) = {
                 let _exclusive = ui.pairing.activation.write().await;
                 let (sessions, codes) = ui.pairing.revoke();
-                (sessions, codes, core.lock_account().await.locked)
+                let locked = core.lock_account().await.locked;
+                // Issue last so entropy failure leaves the vault closed.
+                let ticket = (replace && locked)
+                    .then(|| ui.pairing.issue_guarded(true))
+                    .transpose();
+                (sessions, codes, locked, ticket)
+            };
+            let ticket = match ticket {
+                Ok(code) => code,
+                Err(error) => return write_error_response(&mut stream, &error).await,
             };
             return write_json_response(
                 &mut stream,
                 200,
                 "OK",
-                &json!({
-                    "revoked": true, "locked": locked,
-                    "sessions_revoked": sessions, "codes_cancelled": codes,
-                }),
+                &Containment {
+                    revoked: true,
+                    locked,
+                    sessions_revoked: sessions,
+                    codes_cancelled: codes,
+                    code: ticket.as_ref().map(|code| code.as_str()),
+                },
             )
             .await;
         }
@@ -4375,7 +4438,14 @@ mod tests {
         assert_eq!(report["desktop_codes_pending"], 0);
         drop(exclusive);
         let _expired = pairing.issue().unwrap();
-        pairing.state.lock().unwrap().pending.as_mut().unwrap().1 = Instant::now();
+        pairing
+            .state
+            .lock()
+            .unwrap()
+            .pending
+            .as_mut()
+            .unwrap()
+            .expiry = Instant::now();
         assert_eq!(pairing.list_sessions(7, true)["manual_codes_pending"], 0);
     }
 

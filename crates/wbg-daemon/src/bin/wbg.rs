@@ -64,6 +64,7 @@ const ARCHIVES_PATH: &str = "/api/v1/archives/discord";
 const ARCHIVE_SEARCH_PATH: &str = "/api/v1/archives/discord/search";
 const CHECK_PASSPHRASE_PATH: &str = "/api/v1/account/check-passphrase";
 const UI_LOCKDOWN_PATH: &str = "/api/v1/ui/lockdown";
+const UI_REPLACE_PATH: &str = "/api/v1/ui/replace-browser";
 const UI_HANDOFF_PATH: &str = "/api/v1/ui/handoff";
 const UI_REVOKE_OTHERS_PATH: &str = "/api/v1/ui/revoke-others";
 const DIRECTORY_PROBE_PATH: &str = "/api/v1/host/directory-probe";
@@ -2691,9 +2692,24 @@ fn execute_subcommand(
                         None,
                         "the daemon did not confirm browser revocation and vault lock",
                     ),
-                    _ => return Err("expected wbg ui url [--port], access-code, cancel-code, sessions, handoff OLD_ID --keep NEW_ID, revoke-others --keep ID, revoke-session ID, revoke-access, or lockdown".into()),
+                    [command, confirm] if command == "replace-browser" && confirm == "--revoke-all" => (
+                        "POST",
+                        UI_REPLACE_PATH,
+                        None,
+                        "Replacement was not confirmed. Check 'wbg ui sessions' on the same vault. Use 'wbg ui lockdown' if browser access might still be active.",
+                    ),
+                    [command, ..] if command == "replace-browser" => {
+                        return Err("This disconnects every browser, cancels unused codes and locks the original vault. Check your passphrase before locking your last open session. To continue, run 'wbg ui replace-browser --revoke-all' with the same vault options.".into());
+                    }
+                    _ => return Err("expected wbg ui url [--port], access-code, cancel-code, sessions, handoff OLD_ID --keep NEW_ID, revoke-others --keep ID, revoke-session ID, revoke-access, lockdown, or replace-browser --revoke-all".into()),
                 };
                 let (status, mut reply) = send_ipc_request(data_dir, method, path, body.as_ref())?;
+                if path == UI_REPLACE_PATH && status == 409 {
+                    return Err("No changes made. Select the original, existing vault on this host. A browser code cannot restore missing vault files.".into());
+                }
+                if path == UI_REPLACE_PATH && status == 404 {
+                    return Err("This host cannot replace a browser in one step. Check the selected vault and host version. Use 'wbg ui lockdown' on a supported host to disconnect all browsers.".into());
+                }
                 if status == 404 && path == UI_LOCKDOWN_PATH {
                     return Err(
                         "This host does not support lockdown. Run 'wbg ui revoke-access' then 'wbg account lock'. Use the same vault selection for both commands, including any --service-vault, --profile or --data-dir option before the command.".into(),
@@ -2705,7 +2721,7 @@ fn execute_subcommand(
                 if status != 200 {
                     return Err(refusal.into());
                 }
-                if path == UI_LOCKDOWN_PATH {
+                if path == UI_LOCKDOWN_PATH || path == UI_REPLACE_PATH {
                     let (Some(true), Some(true), Some(sessions), Some(codes)) = (
                         reply["locked"].as_bool(),
                         reply["revoked"].as_bool(),
@@ -2714,12 +2730,20 @@ fn execute_subcommand(
                     ) else {
                         return Err(refusal.into());
                     };
-                    println!(
-                        "Vault locked. Browser sessions revoked: {sessions}. Unused codes cancelled: {codes}.\n\
-                         Other copies were not erased. To reconnect, use a fresh browser access code and your vault passphrase.\n\
-                         Suspect account misuse? Warn contacts through a separate trusted channel. Recover access has a warning you can copy."
+                    let summary = format!(
+                        "Vault locked. Browser sessions revoked: {sessions}. Unused codes cancelled: {codes}."
                     );
-                    return Ok(ExitCode::SUCCESS);
+                    if path == UI_LOCKDOWN_PATH {
+                        println!(
+                            "{summary}\n\
+                             Other copies were not erased. To reconnect, use a fresh browser access code and your vault passphrase.\n\
+                             Suspect account misuse? Warn contacts through a separate trusted channel. Recover access has a warning you can copy."
+                        );
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                    eprintln!(
+                        "{summary}\nOther copies were not erased. In a trusted browser, open the address from 'wbg ui url' for this vault. Enter the next code once within five minutes, then unlock with your passphrase. Keep the code private."
+                    );
                 }
                 if path == "/api/v1/ui/url" {
                     let addr = reply["listen_addr"]
@@ -4002,6 +4026,8 @@ fn usage_text() -> &'static str {
         "    Use the session ID from Account and Vault in a connected, unlocked browser you trust. If none is trusted, use ui lockdown.\n",
         "  ui revoke-access         Revoke browser sessions and unused codes without changing the vault lock state\n",
         "  ui lockdown              Revoke all browser sessions and unused codes and lock this vault\n",
+        "  ui replace-browser --revoke-all    Lock and revoke all browser access, then issue one replacement code\n",
+        "    Check your passphrase first. You need the original vault and passphrase to reconnect.\n",
         "  vault list                List local vault files without starting the daemon\n",
         "  vault list --selected     Inspect the vault selected by the launcher\n",
         "  vault list --under <DIR>  Search a chosen folder and nearby subfolders\n",

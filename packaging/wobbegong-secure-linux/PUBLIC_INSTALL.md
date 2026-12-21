@@ -669,6 +669,26 @@ before locking your last open vault. Choose the action that fits your situation.
 To reconnect after lockdown, generate a fresh code on the host with
 `wbg ui access-code`, pair a trusted browser and enter the vault passphrase.
 
+### Replace a lost browser on the original host
+
+Development builds after staged v0.1.4 offer a single step if you have the
+original vault and can pair a trusted replacement now. Check your passphrase
+before you disconnect your last working browser. Run these commands privately
+as the vault owner. Keep the same vault options on both commands.
+
+```sh
+wbg ui url
+wbg ui replace-browser --revoke-all
+```
+
+The second command disconnects every browser, cancels unused codes and locks
+the selected vault. Check the counts and lock confirmation. Open the first
+command’s address through your usual local connection, enter the new code
+once within five minutes and unlock with your passphrase. Even if the owner
+reopens the vault elsewhere, the replacement must prove access for itself.
+Keep the code out of chat, screenshots and logs. If it expires, repeat the
+second command only if you still want to disconnect every browser.
+
 These steps cannot erase copies already taken, rotate account keys or fix
 a compromised host. If someone may have used your account, warn trusted
 contacts through another channel.

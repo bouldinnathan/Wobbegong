@@ -972,6 +972,8 @@ mod tests {
             )
         };
         let mint = owner_request("POST", "/api/v1/ui/access-code", "");
+        let replace = owner_request("POST", "/api/v1/ui/replace-browser", "");
+        assert!(raw_http(ipc, &replace).await.starts_with("HTTP/1.1 409 "));
         let cancel_code = owner_request("POST", "/api/v1/ui/cancel-code", "");
         let revoke = owner_request("POST", "/api/v1/ui/revoke-access", "");
         let list = owner_request("GET", "/api/v1/ui/sessions", "");
@@ -1069,6 +1071,7 @@ mod tests {
             ("POST", "/api/v1/ui/handoff"),
             ("POST", "/api/v1/ui/cancel-code"),
             ("POST", "/api/v1/ui/lockdown"),
+            ("POST", "/api/v1/ui/replace-browser"),
             ("POST", "/api/v1/host/dm-file/export"),
             ("POST", "/api/v1/host/dm-file/import"),
             ("POST", "/api/v1/android/dm-file/export"),
@@ -1554,6 +1557,60 @@ mod tests {
             )
             .await
             .starts_with("HTTP/1.1 200 ")
+        );
+        let pending = access_code(&raw_http(ipc, &mint).await);
+        let result = json_body(&raw_http(ipc, &replace).await);
+        assert_eq!(result["locked"], true);
+        assert_eq!(result["revoked"], true);
+        assert_eq!(result["sessions_revoked"], 1);
+        assert_eq!(result["codes_cancelled"], 1);
+        assert!(
+            raw_http(ui, &pair(&pending, &origin))
+                .await
+                .starts_with("HTTP/1.1 403 ")
+        );
+        assert!(
+            raw_http(ui, &request("/api/v1/status", &new_browser, "GET"))
+                .await
+                .starts_with("HTTP/1.1 401 ")
+        );
+        // An independent owner unlock cannot give the new browser access.
+        let reopened = owner_request(
+            "POST",
+            "/api/v1/account/unlock",
+            r#"{"passphrase":"headless-session-fixture"}"#,
+        );
+        assert!(raw_http(ipc, &reopened).await.starts_with("HTTP/1.1 200 "));
+        let code = result["code"].as_str().unwrap();
+        let fresh = browser_auth(&raw_http(ui, &pair(code, &origin)).await);
+        assert!(
+            raw_http(ui, &pair(code, &origin))
+                .await
+                .starts_with("HTTP/1.1 403 ")
+        );
+        let status = request("/api/v1/status", &fresh, "GET");
+        assert_eq!(json_body(&raw_http(ui, &status).await)["unlocked"], false);
+        assert!(
+            !raw_http(ui, &request("/api/v1/contacts", &fresh, "GET"))
+                .await
+                .starts_with("HTTP/1.1 200 ")
+        );
+        assert!(
+            !raw_http(ui, &browser_unlock(&fresh, "wrong"))
+                .await
+                .starts_with("HTTP/1.1 200 ")
+        );
+        assert_eq!(json_body(&raw_http(ui, &status).await)["unlocked"], false);
+        assert!(
+            raw_http(ui, &browser_unlock(&fresh, "headless-session-fixture"))
+                .await
+                .starts_with("HTTP/1.1 200 ")
+        );
+        assert_eq!(json_body(&raw_http(ui, &status).await)["unlocked"], true);
+        assert!(
+            raw_http(ui, &request("/api/v1/contacts", &fresh, "GET"))
+                .await
+                .starts_with("HTTP/1.1 200 ")
         );
         daemon.shutdown().await;
     }

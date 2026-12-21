@@ -320,6 +320,9 @@ revoke all access.
 - In development builds after staged v0.1.4, the owner-only `wbg ui lockdown`
   revokes all sessions and pending manual and desktop pairing codes, then
   locks this vault. Check the reported counts and lock confirmation.
+- To replace a lost browser immediately on that same trusted host, use
+  [the one-step replacement](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#replace-a-lost-browser-on-the-original-host)
+  in development builds. The new browser needs its own passphrase unlock.
 - On older builds, run `wbg ui revoke-access` followed by `wbg account lock`.
   Check both results. Locking alone leaves browsers paired.
 

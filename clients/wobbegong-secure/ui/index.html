@@ -1089,6 +1089,7 @@
           <div id="recovery-host-lockdown">
             <p><strong>On a trusted Linux host</strong>, run <code>wbg ui lockdown</code> as the user running Wobbegong, with the same vault options you started with. For a headless service with an explicitly selected vault, use <code>wbg --service-vault ui lockdown</code>. This disconnects all browsers, cancels pending pairing codes and locks that vault.</p>
             <p>If safe, check your passphrase first. You’ll need it and a fresh pairing code to reconnect. Lockdown can’t erase copies, change account keys or secure a compromised host.</p>
+            <p>Ready to pair a replacement right away? After checking your passphrase, run <code>wbg ui replace-browser --revoke-all</code> instead, with the same vault options. It locks this vault, disconnects every browser and issues one private code valid for five minutes. The new browser must unlock the original vault.</p>
           </div>
         </details>
         <details id="recovery-lost">

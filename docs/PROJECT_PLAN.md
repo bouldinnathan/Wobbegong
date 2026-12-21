@@ -109,8 +109,8 @@ Four checks remain open in the release view.
   [open-vault passphrase check](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-before-locking-your-last-open-vault)
   helps protect a user's last working session. An unlock with a valid
   passphrase and a mismatched chat identity left the test vault locked.
-  This account still needs
-  its files and passphrase. Enrolling a replacement device remains open
+  [Replacing a lost browser](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#replace-a-lost-browser-on-the-original-host)
+  still requires the original files and passphrase. Enrolling a replacement device remains open
   because native recovery tools use a different profile.
 - **REL-04** — Direct calls stay disabled in the public packages until
   independent review of the new session handling.
@@ -926,7 +926,10 @@ profiles and cancelled one pending code. Both returned to pairing while
 the host stayed unlocked. A repeat reported zero sessions and zero codes.
 Development builds also add `wbg ui lockdown` for this vault. The owner receives
 counts of disconnected browsers and cancelled tickets plus a lock
-confirmation. Linux also supports [offline passphrase changes](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#change-a-vault-passphrase).
+confirmation. With `wbg ui replace-browser --revoke-all`, the owner can also
+issue one five-minute code after lockdown. The replacement browser must
+unlock the vault itself, even if the owner has reopened it on the host.
+Linux also supports [offline passphrase changes](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#change-a-vault-passphrase).
 A failed snapshot write left the original intact. After a successful change,
 the same account and history reopened with the new passphrase.
 [Recover access](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#warn-contacts-about-suspected-account-misuse)
