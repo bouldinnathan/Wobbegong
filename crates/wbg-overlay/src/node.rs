@@ -498,6 +498,8 @@ type LiveDelivery = (SealedEnvelope, Arc<()>);
 
 struct OutboundRelayTunnel {
     slot: OutboundRelaySlot,
+    // Keep signed-list recommendations distinct from ordinary gossip.
+    from_directory: bool,
     activity: Arc<AtomicU64>,
     endpoint: String,
     numeric_addr: Option<SocketAddr>,
@@ -518,6 +520,10 @@ enum OutboundRelayReservation {
 }
 
 impl OutboundRelayTunnel {
+    fn temporary_recommendation(&self) -> bool {
+        self.from_directory && self.slot.discovery.is_some()
+    }
+
     fn live_writer(&self) -> Option<mpsc::Sender<PendingRelayForward>> {
         self.writer
             .borrow()
@@ -847,7 +853,7 @@ impl NodeState {
                 return Ok(OutboundRelayReservation::Existing(*previous));
             }
         }
-        let discovery = if mode == TcpPeerDial::DiscoveredRelay {
+        let discovery = if mode.discovered() {
             Some(
                 Arc::clone(&self.discovered_relay_slots)
                     .try_acquire_owned()
@@ -1003,7 +1009,14 @@ enum TcpPeerDial {
     Relay,
     SavedRelay,
     DiscoveredRelay,
+    DirectoryRelay,
     Selected { require_relay: bool },
+}
+
+impl TcpPeerDial {
+    fn discovered(self) -> bool {
+        matches!(self, Self::DiscoveredRelay | Self::DirectoryRelay)
+    }
 }
 
 impl fmt::Debug for OverlayNode {
@@ -1566,6 +1579,20 @@ impl OverlayNode {
             .await
     }
 
+    /// Connect a temporary signed-list recommendation. Recheck the current
+    /// directory in `check` before the discovered tunnel is installed.
+    ///
+    /// # Errors
+    /// Returns a handshake, timeout, capacity, or local admission error.
+    pub async fn connect_recommended_relay_checked<E: From<OverlayError>>(
+        &self,
+        peer_spec: &str,
+        check: impl FnOnce(&PeerEntry) -> std::result::Result<(), E>,
+    ) -> std::result::Result<PeerEntry, E> {
+        self.connect_tcp_peer(peer_spec, TcpPeerDial::DirectoryRelay, check)
+            .await
+    }
+
     /// Reconnects a relay pinned by the operator using the automatic probe deadline.
     ///
     /// # Errors
@@ -1632,19 +1659,16 @@ impl OverlayNode {
         // A private managed router may offer its own return path to a
         // signed-list peer. Ordinary recommendations remain client-only.
         let offer_return_path = pinned_pk_opt.is_some()
-            && (mode != TcpPeerDial::DiscoveredRelay
-                || self.state.private_router_directory
-                || managed);
+            && (!mode.discovered() || self.state.private_router_directory || managed);
         let endpoint = canonical_relay_endpoint(&addr);
         let selected = matches!(mode, TcpPeerDial::Selected { .. });
         let replacement_endpoint =
             (selected && pinned_pk_opt.is_some()).then_some(endpoint.as_str());
-        let automatic_probe =
-            matches!(mode, TcpPeerDial::SavedRelay | TcpPeerDial::DiscoveredRelay);
+        let automatic_probe = mode == TcpPeerDial::SavedRelay || mode.discovered();
         if automatic_probe {
             let key = pinned_pk_opt.ok_or(OverlayError::InvalidPeerAddress)?;
             let no_slot = self.state.outbound_relay_slots.available_permits() == 0
-                || (mode == TcpPeerDial::DiscoveredRelay
+                || (mode.discovered()
                     && self.state.discovered_relay_slots.available_permits() == 0);
             if no_slot && !self.state.outbound_tunnels.lock().await.contains_key(&key) {
                 return Err(OverlayError::OutboundRelayLimit.into());
@@ -1781,7 +1805,7 @@ impl OverlayNode {
                     Vec::new()
                 };
                 retired.extend(previous);
-                if mode != TcpPeerDial::DiscoveredRelay {
+                if !mode.discovered() {
                     slot.discovery = None;
                 }
                 let (sender, pending) = mpsc::channel(MAX_RELAY_FORWARD_JOBS);
@@ -1800,6 +1824,7 @@ impl OverlayNode {
                 );
                 let tunnel = OutboundRelayTunnel {
                     slot,
+                    from_directory: mode == TcpPeerDial::DirectoryRelay,
                     activity,
                     endpoint,
                     numeric_addr: numeric_relay_socket(&entry.addr),
@@ -1871,6 +1896,34 @@ impl OverlayNode {
         {
             tunnel.slot.discovery = None;
         }
+    }
+
+    /// Persist an exact live relay only if its source still matches the review.
+    /// The synchronous callback runs before promotion under the tunnel lock.
+    /// It must not reacquire that lock. Returns false if the connection changed.
+    ///
+    /// # Errors
+    /// Propagates the caller's policy or storage error without promoting the relay.
+    pub async fn keep_live_relay_checked<E>(
+        &self,
+        hop: &RouteHop,
+        confirm_recommendation: bool,
+        persist: impl FnOnce() -> std::result::Result<(), E>,
+    ) -> std::result::Result<bool, E> {
+        let mut tunnels = self.state.outbound_tunnels.lock().await;
+        let Some(tunnel) = tunnels.get_mut(&hop.hop_pk) else {
+            return Ok(false);
+        };
+        if !self.mesh_router_allowed(&hop.hop_pk)
+            || tunnel.endpoint != canonical_relay_endpoint(&hop.addr)
+            || tunnel.temporary_recommendation() != confirm_recommendation
+            || tunnel.live_writer().is_none()
+        {
+            return Ok(false);
+        }
+        persist()?;
+        tunnel.slot.discovery = None;
+        Ok(true)
     }
 
     /// Closes other relay tunnels at an explicitly selected endpoint.
@@ -2044,16 +2097,18 @@ impl OverlayNode {
     /// A peer can advertise relay support without a live TCP tunnel. Only
     /// a bound writer at the exact endpoint can carry a private return path.
     pub async fn has_live_relay_tunnel(&self, hop: &RouteHop) -> bool {
-        self.mesh_router_allowed(&hop.hop_pk)
-            && self
-                .state
-                .outbound_tunnels
-                .lock()
-                .await
-                .get(&hop.hop_pk)
-                .is_some_and(|t| {
-                    t.endpoint == canonical_relay_endpoint(&hop.addr) && t.live_writer().is_some()
-                })
+        self.live_relay_recommendation(hop).await.is_some()
+    }
+
+    /// Whether the exact live tunnel is a temporary directory recommendation.
+    /// Returns None for an unavailable, excluded or mismatched endpoint.
+    pub async fn live_relay_recommendation(&self, hop: &RouteHop) -> Option<bool> {
+        let tunnels = self.state.outbound_tunnels.lock().await;
+        let tunnel = tunnels.get(&hop.hop_pk)?;
+        (self.mesh_router_allowed(&hop.hop_pk)
+            && tunnel.endpoint == canonical_relay_endpoint(&hop.addr)
+            && tunnel.live_writer().is_some())
+        .then(|| tunnel.temporary_recommendation())
     }
 
     // A discovered tunnel can be promoted for reconnect without having been

@@ -192,6 +192,28 @@ client rechecks recommendations every few seconds and before admission.
 Replacing the list withdraws removed temporary connections. Revoking a
 directory entry does not override a separate manual approval.
 
+### Choose a temporary or saved router
+
+In development builds, open **Mesh** and look for a temporary recommendation.
+Choose **Make primary for now** on a connected standby to try it without
+saving a key. The list can still withdraw it. The CLI equivalent is
+`wbg peers prefer HOST:PORT#KEY` using the exact `prefer_spec` from
+`wbg status`.
+
+Choose **Save permanently** only if you want to manage that trust yourself.
+Copy the full key, verify it with the operator through a separate channel,
+then check the box and save. Saving stops automatic list selection. Other
+temporary routers can disconnect, so messages that require them may queue.
+The key stays trusted after the list expires or the operator is removed.
+
+From the CLI, use the exact `save_spec` of a live `temporary_recommendation`
+from `wbg status` in `wbg peers save HOST:PORT#KEY --confirm-recommendation`.
+If the recommendation changes, check the list and key again. Ordinary
+connected routers use `wbg peers save HOST:PORT#KEY` without the flag.
+`wbg peers forget HOST:PORT#KEY` removes saved trust and can leave the
+connection open. To disconnect and refuse the key across restarts, use
+`wbg peers block HOST:PORT#KEY`.
+
 ## Understand a private connection problem
 
 In development builds, open **Mesh and routers** on a client or run

@@ -5542,6 +5542,7 @@
           state.streamConnected = false;
           state.missedEvents = true;
           clearRouterInvitationCopy();
+          clearRecommendationReview();
           refreshRelayReportNotes();
           clearDmStorageEstimate();
           renderInspectorMembersPane();
@@ -17819,6 +17820,7 @@
     renderNetwork();
     const ul = el("mesh-peers-list");
     clearRouterInvitationCopy();
+    clearRecommendationReview();
     ul.replaceChildren();
     const relayConnections = state.relayConnections;
     const entries = relayConnections?.entries || [];
@@ -17865,11 +17867,13 @@
       const saved = entry.saved && entry.saved_spec;
       if (state.unlocked && !live && !saved && entry.role === "unavailable" && stoppedAddresses.has(entry.address)) continue;
       const stop = stopped.get((live || saved || "").split("#")[1]);
-      const row = makeEl("li", "", entry.address + " · " + labels[entry.role] + (entry.saved ? " · Saved" : ""));
+      const temporary = entry.temporary_recommendation === true && !entry.saved && entry.role !== "unavailable";
+      const row = makeEl("li", "", entry.address + " · " + labels[entry.role] +
+        (temporary ? " · Temporary recommendation" : entry.saved ? " · Saved" : ""));
       const key = entry.save_spec?.split("#")[1];
       if (state.unlocked && !stop && !entry.saved && key) {
         row.classList.add("relay-save-candidate");
-        row.appendChild(relaySaveControls(entry.save_spec, key));
+        row.appendChild(relaySaveControls(entry.save_spec, key, temporary));
       } else if (state.unlocked && entry.saved && entry.saved_spec) {
         row.dataset.savedRouter = "true";
         row.classList.add("relay-save-candidate");
@@ -17892,7 +17896,8 @@
       if (state.unlocked && !stop && entry.role === "standby" && entry.prefer_spec) {
         row.classList.add("relay-save-candidate");
         row.appendChild(relayConnectionControl(entry.address, "prefer", entry.prefer_spec, {
-          label: "Make primary", pending: "Switching…", failure: "Could not switch to the selected relay.",
+          label: temporary ? "Make primary for now" : "Make primary",
+          pending: "Switching…", failure: "Could not switch to the selected relay.",
         }));
       }
       if (state.unlocked && (live || saved)) {
@@ -18113,10 +18118,23 @@
     return button;
   }
 
-  function relaySaveControls(spec, key) {
+  let recommendationReview = null;
+  const relaySavesPending = new Set();
+
+  function clearRecommendationReview() {
+    if (!recommendationReview) return;
+    recommendationReview.consent.checked = false;
+    recommendationReview.save.disabled = true;
+    recommendationReview = null;
+  }
+
+  function relaySaveControls(spec, key, temporary) {
     const details = makeEl("details");
-    details.appendChild(makeEl("summary", "", "Save for reconnect"));
-    details.appendChild(makeEl("p", "muted-note", "Compare the key with the relay operator before saving."));
+    details.appendChild(makeEl("summary", "", temporary ? "Save permanently" : "Save for reconnect"));
+    details.appendChild(makeEl("p", "muted-note", temporary
+      ? "Saving stops automatic list selection. Other temporary routers can disconnect. " +
+        "This key stays saved even if the list expires or the publisher withdraws it."
+      : "Compare the key with the relay operator before saving."));
     const actions = makeEl("div", "inline-row");
     const copy = makeEl("button", "compact-code code-copy", shortId(key));
     copy.type = "button";
@@ -18124,23 +18142,68 @@
     copy.addEventListener("click", () => copyCompactCode(copy, key, "relay key"));
     const save = makeEl("button", "btn btn-xs btn-secondary", "Save pinned relay");
     save.type = "button";
+    if (temporary) {
+      details.classList.add("router-recommendation");
+      const label = makeEl("label", "checkbox-row");
+      const consent = makeEl("input");
+      consent.type = "checkbox";
+      consent.autocomplete = "off";
+      consent.checked = false;
+      save.disabled = true;
+      label.appendChild(consent);
+      label.appendChild(makeEl("span", "", "I verified this key with the operator and want to keep it."));
+      details.appendChild(label);
+      consent.addEventListener("change", () => {
+        clearRecommendationReview();
+        if (consent.checked && details.open && details.isConnected && activeModal === el("modal-mesh")) {
+          recommendationReview = { consent, save };
+          save.disabled = false;
+        }
+      });
+      details.addEventListener("toggle", () => {
+        if (!details.open && recommendationReview?.save === save) clearRecommendationReview();
+      });
+    }
     save.addEventListener("click", async () => {
       const session = state.mediaSession;
+      const review = recommendationReview;
+      const current = () => state.unlocked && state.mediaSession === session && save.isConnected &&
+        activeModal === el("modal-mesh") && !document.hidden;
+      const confirmed = () => details.open && review?.save === save &&
+        review === recommendationReview && review.consent.checked;
+      if (!current() || save.disabled || relaySavesPending.has(spec) || (temporary && !confirmed())) return;
+      relaySavesPending.add(spec);
       save.disabled = true;
       try {
-        const updated = await apiRequest("POST", "/api/v1/peers/save", { peer_spec: spec });
-        if (session === state.mediaSession && state.unlocked) {
+        const body = { peer_spec: spec };
+        if (temporary) {
+          const { unlocked, relay_connections: live } = await apiRequest("GET", "/api/v1/status");
+          if (!current() || !confirmed()) return;
+          if (!unlocked || !live?.restore_targets?.includes(spec) || !live.entries?.some(row =>
+            row.temporary_recommendation === true && !row.saved && row.save_spec === spec &&
+            (row.role === "primary" || row.role === "standby"))) {
+            showToast("The recommendation changed. Reopen Mesh and review the router again.", "error");
+            return;
+          }
+          body.confirm_recommendation = true;
+        }
+        const updated = await apiRequest("POST", "/api/v1/peers/save", body);
+        if (current()) {
           state.relayConnections = updated.relay_connections;
           renderMeshModalList();
           showToast("Relay saved for reconnect.", "success");
+          if (temporary) void refreshNetwork();
         }
       } catch (err) {
-        if (session === state.mediaSession && state.unlocked) {
-          save.disabled = false;
-          const message = err.message === "conflict" ? "The relay disconnected before it could be saved." :
+        if (current()) {
+          const message = err.code === "conflict" ? "The connection changed. Reopen Mesh and review the router again." :
             err.status === 500 ? "Could not update the saved relay list on this device." : err.message;
           showToast(message, "error");
         }
+      } finally {
+        relaySavesPending.delete(spec);
+        if (temporary && review === recommendationReview) clearRecommendationReview();
+        if (!temporary) save.disabled = false;
       }
     });
     actions.appendChild(copy);
@@ -18427,6 +18490,7 @@
 
   function clearMeshInputs() {
     resetHomeRelayForm?.();
+    clearRecommendationReview();
     clearMeshPeerInput();
   }
 
@@ -20615,6 +20679,7 @@
       if (document.hidden) {
         cancelSignupPreview?.();
         clearRouterInvitationCopy();
+        clearRecommendationReview();
         window.clearTimeout(state.networkTimer);
         if (offlineSaveView) {
           window.clearTimeout(offlineSaveView.timer);

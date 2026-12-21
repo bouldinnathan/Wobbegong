@@ -2886,6 +2886,14 @@ body.pairing {
   margin-top: 4px;
   font-family: var(--font-sans);
 }
+.relay-save-candidate .router-recommendation .checkbox-row {
+  align-items: flex-start;
+  margin: 8px 0 4px;
+  font-family: var(--font-sans);
+}
+.router-recommendation .inline-row {
+  flex-wrap: wrap;
+}
 
 /* Toast Notifications */
 .toast-container {

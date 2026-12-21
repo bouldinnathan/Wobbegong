@@ -1125,8 +1125,15 @@ impl DaemonCore {
             } else {
                 Standby
             };
-            let live_spec =
-                (!self.config.relay_enabled).then(|| peer.to_route_hop().to_peer_spec());
+            let live_spec = if self.config.relay_enabled {
+                None
+            } else {
+                let hop = peer.to_route_hop();
+                self.overlay
+                    .live_relay_recommendation(&hop)
+                    .await
+                    .map(|temporary| (hop.to_peer_spec(), temporary))
+            };
             let row = roles
                 .entry(endpoint)
                 .or_insert_with(|| (peer.addr.clone(), Unavailable, None));
@@ -1138,12 +1145,15 @@ impl DaemonCore {
             .into_iter()
             .map(|(endpoint, (address, role, live_spec))| {
                 let saved_spec = saved.get(&endpoint).map(|(_, spec)| spec.clone());
+                let temporary_recommendation = live_spec.as_ref().is_some_and(|(_, temp)| *temp);
+                let live_spec = live_spec.map(|(spec, _)| spec);
                 let save_spec = live_spec
                     .as_ref()
                     .filter(|_| !saved_pins_unavailable && saved_spec.is_none())
                     .cloned();
                 RelayConnectionStatus {
                     saved: saved_spec.is_some(),
+                    temporary_recommendation,
                     saved_spec,
                     address,
                     role,
@@ -3110,12 +3120,30 @@ impl DaemonCore {
             if peer.hop_x25519_pk != key {
                 return Err(DaemonError::RelayKeyMismatch);
             }
-            {
-                let _vault = self.unlocked.lock().await;
-                require_vault_session(&session)?;
-                append_saved_relay(&self.config.data_dir, &peer.to_route_hop().to_peer_spec())?;
+            let hop = peer.to_route_hop();
+            let live_spec = hop.to_peer_spec();
+            let _vault = self.unlocked.lock().await;
+            let saved = self
+                .overlay
+                .keep_live_relay_checked(&hop, req.confirm_recommendation, || {
+                    require_vault_session(&session)?;
+                    // Recheck the signed list at promotion, even if the network
+                    // worker has not yet retired a withdrawn or expired tunnel.
+                    if req.confirm_recommendation
+                        && (spec != live_spec || !self.recommendations().pins.contains(&live_spec))
+                    {
+                        return Err(DaemonError::Conflict(
+                            "router recommendation changed".into(),
+                        ));
+                    }
+                    append_saved_relay(&self.config.data_dir, &live_spec)
+                })
+                .await?;
+            if !saved {
+                return Err(DaemonError::Conflict(
+                    "review the live router before saving".into(),
+                ));
             }
-            self.overlay.keep_relay_for_reconnect(&peer.addr, key).await;
         }
         self.emit_peer_status().await;
         Ok(self.status().await)

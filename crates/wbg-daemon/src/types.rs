@@ -155,6 +155,9 @@ pub struct RelayConnectionStatus {
     pub role: RelayConnectionRole,
     /// The operator saved a pin for this address.
     pub saved: bool,
+    /// This live connection still depends on a signed directory recommendation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub temporary_recommendation: bool,
     /// Exact endpoint and public key currently saved for reconnect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_spec: Option<String>,
@@ -409,6 +412,9 @@ pub struct ConnectPeerResponse {
 #[derive(Deserialize)]
 pub(crate) struct RelayPinRequest {
     pub(crate) peer_spec: String,
+    /// Only /peers/save can promote a temporary recommendation this way.
+    #[serde(default)]
+    pub(crate) confirm_recommendation: bool,
 }
 
 /// Request body for `POST /api/v1/server/select`.

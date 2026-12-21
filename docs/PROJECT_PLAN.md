@@ -463,6 +463,10 @@ Independent public operators and availability checks are still needed.
   restore. The transit record rejected a retired publisher without
   affecting the primary list. The client snapshot included both records.
   A complete rollback still needs an independent freshness check.
+  Mesh and the CLI now distinguish [temporary selection from saved trust](PRIVATE_ROUTER_DIRECTORY.md#choose-a-temporary-or-saved-router).
+  A permanent save requires a matching live connection, a current
+  recommendation and explicit confirmation. Saving can disconnect other
+  recommendations and keeps the key after withdrawal.
   Public operators, reachability checks and distribution remain open.
 
 - [x] NET-08 [released] Schedule retries per peer with jitter. Suspend discovery offline, cancel it on shutdown and resume when connectivity returns.

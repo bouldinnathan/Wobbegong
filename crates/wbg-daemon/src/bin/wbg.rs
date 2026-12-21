@@ -2567,6 +2567,40 @@ fn revoke_other_browsers(data_dir: &Path, args: &[String]) -> Result<ExitCode, S
     }
 }
 
+fn peer_action_body(
+    action: &str,
+    args: &[String],
+    status: impl FnOnce() -> Result<(u16, Value), String>,
+) -> Result<Value, String> {
+    match args {
+        [spec] if !spec.is_empty() && !spec.starts_with('-') => Ok(json!({"peer_spec": spec})),
+        [spec, flag] if action == "save" && flag == "--confirm-recommendation" => {
+            // Older daemons may ignore unknown request fields. Require a live,
+            // explicitly temporary pin before sending the confirmation.
+            let (code, current) = status()?;
+            if code != 200
+                || !current["relay_connections"]["entries"]
+                    .as_array()
+                    .is_some_and(|entries| {
+                        entries.iter().any(|row| {
+                            row["temporary_recommendation"] == true
+                                && row["saved"] == false
+                                && matches!(row["role"].as_str(), Some("primary" | "standby"))
+                                && row["save_spec"].as_str() == Some(spec)
+                        })
+                    })
+            {
+                return Err("No matching live recommendation. Check wbg status and the daemon version before saving.".into());
+            }
+            Ok(json!({"peer_spec": spec, "confirm_recommendation": true}))
+        }
+        _ if action == "save" => {
+            Err("Usage: wbg peers save HOST:PORT#KEY [--confirm-recommendation]".into())
+        }
+        _ => Err(format!("Usage: wbg peers {action} HOST:PORT#KEY")),
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn execute_subcommand(
     data_dir: &Path,
@@ -2824,14 +2858,13 @@ fn execute_subcommand(
                     }
                     action @ ("save" | "forget" | "reconnect" | "prefer" | "disconnect"
                     | "resume" | "block" | "unblock" | "deny-media" | "allow-media") => {
-                        let spec = pop_positional(&mut rest, "peer_spec")?;
-                        if !rest.is_empty() {
-                            return Err(format!("Usage: wbg peers {action} HOST:PORT#KEY"));
-                        }
+                        let request = peer_action_body(action, &rest, || {
+                            send_ipc_request(data_dir, "GET", "/api/v1/status", None)
+                        })?;
                         (
                             "POST",
                             format!("/api/v1/peers/{action}"),
-                            Some(json!({"peer_spec": spec})),
+                            Some(request),
                             None,
                         )
                     }
@@ -3888,6 +3921,11 @@ fn execute_subcommand(
             _ => {}
         }
     }
+    if status == 409 && path == "/api/v1/peers/save" && ipc_error_code(&resp_json) == "conflict" {
+        eprintln!(
+            "Check wbg status. For a temporary recommendation, verify the full key before adding --confirm-recommendation. Saving stops list selection and keeps trusting the key after withdrawal."
+        );
+    }
     if status == 409
         && matches!(
             path.as_str(),
@@ -4022,7 +4060,9 @@ fn usage_text() -> &'static str {
         "    Requires active drain and no pending uploads. Keeps mail and router identity.\n",
         "  router approve [FINGERPRINT]  Allow a verified router to receive return traffic\n",
         "  router revoke [FINGERPRINT]   Withdraw return forwarding, including while offline\n",
-        "  peers save <HOST:PORT#KEY>  Save a connected relay for reconnect\n",
+        "  peers save <HOST:PORT#KEY> [--confirm-recommendation]  Save a connected relay for reconnect\n",
+        "    Verify the full key before confirming a temporary router. Saving stops list selection\n",
+        "    and keeps trusting the key even after the list withdraws it.\n",
         "  peers disconnect <HOST:PORT#KEY>  Pause this key until resume or restart\n",
         "  peers resume <HOST:PORT#KEY>  Lift a pause without saving trust\n",
         "  peers forget <HOST:PORT#KEY>  Remove saved trust and keep the live connection\n",
@@ -4878,6 +4918,33 @@ fn stopped_vault_comparison_rejects_stale_copies_busy_or_aliased_inputs() {
         }
         assert!(snapshot() == prior);
     }
+}
+
+#[test]
+fn recommendation_confirmation_needs_exact_live_status() {
+    let args = [
+        "host:19410#key".to_string(),
+        "--confirm-recommendation".to_string(),
+    ];
+    assert_eq!(
+        peer_action_body("save", &args[..1], || unreachable!()).unwrap(),
+        json!({"peer_spec":args[0]})
+    );
+    assert!(peer_action_body("prefer", &args, || unreachable!()).is_err());
+    let mut row = json!({"save_spec":args[0], "role":"standby", "saved":false});
+    let check = |entry: &Value| {
+        peer_action_body("save", &args, || {
+            Ok((200, json!({"relay_connections":{"entries":[entry]}})))
+        })
+    };
+    assert!(check(&row).is_err());
+    row["temporary_recommendation"] = json!(true);
+    assert_eq!(check(&row).unwrap()["confirm_recommendation"], true);
+    row["role"] = json!("unavailable");
+    assert!(check(&row).is_err());
+    row["role"] = json!("primary");
+    row["save_spec"] = json!("host:19410#other");
+    assert!(check(&row).is_err());
 }
 
 #[test]

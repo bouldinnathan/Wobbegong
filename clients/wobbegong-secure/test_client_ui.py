@@ -2962,6 +2962,8 @@ const unavailableRelaySpec = "unavailable.test:8080#" + "u".repeat(43);
 const restoreRelaySpec = "relay.thedead.dog:8080#" + "r".repeat(43);
 const handoffDestinationSpec = "standby.thedead.dog:8080#" + "s".repeat(43);
 let invitationStatus = null;
+let holdRecommendationCheck = false;
+let releaseRecommendationCheck = null;
 let mediaRouterFixture = null;
 const mediaRouterActions = [];
 let damagedRelayPins = false;
@@ -3094,6 +3096,11 @@ globalThis.window = {
     }
     if (path === "/api/v1/status") {
       await initialStatusGate;
+      if (holdRecommendationCheck) {
+        holdRecommendationCheck = false;
+        const snapshot = Response.json(invitationStatus);
+        return new Promise(resolve => { releaseRecommendationCheck = () => resolve(snapshot); });
+      }
       if (invitationStatus) return Response.json(invitationStatus);
       if (damagedRelayPins) {
         return Response.json({ relay_connections: {
@@ -3145,6 +3152,12 @@ globalThis.window = {
     if (path === "/api/v1/peers/prefer") {
       relayPreferCalls.push(JSON.parse(init.body || "{}"));
       if (relayPreferStale) return Response.json({ error: "conflict" }, { status: 409 });
+      if (invitationStatus?.relay_connections.entries[0].temporary_recommendation) {
+        const row = invitationStatus.relay_connections.entries[0];
+        row.role = "primary";
+        delete row.prefer_spec;
+        return Response.json(invitationStatus);
+      }
       return Response.json({ unlocked: true, home_domain: "relay.thedead.dog", relay_addr: "127.0.0.1:45457",
         relay_connections: { reconnect_saved_after_unlock: true, discovery_enabled: false, entries: [
           { address: "127.0.0.1:45457", role: "primary", saved: true, saved_spec: relaySaveCalls[0].peer_spec },
@@ -4766,7 +4779,8 @@ if (clipboardWrites.at(-1) !== standbyKey || relaySaveCalls.length) {
   throw new Error("Reviewing a relay key must not save it");
 }
 await saveRelay.click();
-if (relaySaveCalls.length !== 1 || relaySaveCalls[0].peer_spec !== "127.0.0.1:45457#" + standbyKey ||
+if (relaySaveCalls.length !== 1 || Object.keys(relaySaveCalls[0]).length !== 1 ||
+    relaySaveCalls[0].peer_spec !== "127.0.0.1:45457#" + standbyKey ||
     byId.get("mesh-peers-list").children[1].textContent !== "127.0.0.1:45457 · Standby relay · Saved") {
   throw new Error("Save for reconnect must use the reviewed spec and keep the standby role");
 }
@@ -4906,6 +4920,60 @@ if (byId.get("mesh-peers-list").children[0].textContent !== "relay.thedead.dog:8
   throw new Error("The Mesh warning must preserve the working relay without claiming its pin is saved");
 }
 damagedRelayPins = false;
+
+// An expiring recommendation and permanent approval have different lifetimes.
+{
+  const spec = "127.0.0.1:45457#" + standbyKey;
+  const entry = { address: "127.0.0.1:45457", role: "standby", saved: false,
+    temporary_recommendation: true, save_spec: spec, prefer_spec: spec };
+  invitationStatus = { unlocked: true, home_domain: "relay.thedead.dog", relay_addr: entry.address,
+    relay_connections: { entries: [entry], restore_targets: [spec] } };
+  const mesh = byId.get("mesh-status-pill");
+  await mesh.click();
+  const row = () => byId.get("mesh-peers-list").children[0];
+  const find = predicate => findNodes(row(), predicate)[0];
+  const before = relaySaveCalls.length;
+  await find(node => node.textContent === "Make primary for now").click();
+  if (relayPreferCalls.at(-1).peer_spec !== spec || relaySaveCalls.length !== before ||
+      !collectText(row()).includes("Primary relay · Temporary recommendation")) {
+    throw new Error("A temporary primary must stay subject to withdrawal");
+  }
+  const review = async () => {
+    const details = find(node => node.tagName === "DETAILS" && collectText(node).includes("Save permanently"));
+    details.open = true;
+    const save = find(node => node.textContent === "Save pinned relay");
+    const consent = find(node => node.type === "checkbox");
+    if (!save.disabled || consent.checked || !collectText(details).includes("Other temporary routers can disconnect") ||
+        !collectText(details).includes("withdraws") || collectText(details).includes(standbyKey)) {
+      throw new Error("Permanent trust must start off and explain expiry, withdrawal and other routes");
+    }
+    await save.click();
+    consent.checked = true;
+    await consent.dispatch("change");
+    if (save.disabled || relaySaveCalls.length !== before) throw new Error("Review alone cannot save the router");
+    return save;
+  };
+  const stale = await review();
+  entry.save_spec = "127.0.0.1:45457#" + "x".repeat(43);
+  await stale.click();
+  if (!stale.disabled || relaySaveCalls.length !== before) throw new Error("A changed recommendation needs fresh review");
+  entry.save_spec = spec;
+  const leaving = await review();
+  holdRecommendationCheck = true;
+  const delayed = leaving.click();
+  await waitForUi(() => releaseRecommendationCheck, "Expected a live status check before saving");
+  await document.dispatch("keydown", { key: "Escape" });
+  releaseRecommendationCheck();
+  await delayed;
+  if (relaySaveCalls.length !== before) throw new Error("Closing Mesh must cancel an outstanding recommendation check");
+  await mesh.click();
+  const save = await review();
+  await Promise.all([save.click(), save.click()]);
+  const saved = relaySaveCalls.at(-1);
+  if (relaySaveCalls.length !== before + 1 || saved.peer_spec !== spec || saved.confirm_recommendation !== true ||
+      Object.keys(saved).length !== 2) throw new Error("Only save the reviewed recommendation once, with explicit consent");
+  invitationStatus = null;
+}
 
 // 1c. Connect contact by user@domain.tld handle via #resolve-handle-form (POST /api/v1/contacts/resolve)
 await byId.get("btn-add-handle-open").click();

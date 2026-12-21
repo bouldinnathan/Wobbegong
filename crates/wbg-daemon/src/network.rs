@@ -782,7 +782,7 @@ impl DaemonCore {
                 let result = match check() {
                     Ok(()) => self
                         .overlay
-                        .connect_discovered_relay_checked(pin, |_| check())
+                        .connect_recommended_relay_checked(pin, |_| check())
                         .await
                         .map(|_| ()),
                     Err(err) => Err(err),
@@ -1021,6 +1021,69 @@ mod tests {
                 .contains(wrong.split_once('#').unwrap().1)
         );
         assert!(read_saved_relays(&alice_dir).unwrap().is_empty());
+        // Preference is temporary. Only an exact, confirmed promotion
+        // should survive when the publisher withdraws both entries.
+        let withdrawal = router_directory::install_withdrawable_test_directory(
+            &bob_dir,
+            &[relay.peer_spec(), second.peer_spec()],
+        );
+        bob.core.network.wake.notify_one();
+        let standby = RouteHop::from_peer_spec(&second.peer_spec()).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !bob.overlay().has_live_relay_tunnel(&standby).await {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("second recommendation should connect");
+        let request = |peer_spec: String, confirm_recommendation| crate::types::RelayPinRequest {
+            peer_spec,
+            confirm_recommendation,
+        };
+        let preferred = bob
+            .core
+            .prefer_connected_relay(request(second.peer_spec(), false))
+            .await
+            .unwrap();
+        let entries = preferred.relay_connections.unwrap().entries;
+        assert_eq!(
+            entries[0].save_spec.as_deref(),
+            Some(second.peer_spec().as_str())
+        );
+        assert!(entries[0].temporary_recommendation && !entries[0].saved);
+        let unconfirmed = serde_json::from_value(json!({"peer_spec": second.peer_spec()})).unwrap();
+        assert!(matches!(
+            bob.core.save_live_relay(unconfirmed).await,
+            Err(DaemonError::Conflict(_))
+        ));
+        assert!(read_saved_relays(&bob_dir).unwrap().is_empty());
+        let saved = bob
+            .core
+            .save_live_relay(request(relay.peer_spec(), true))
+            .await
+            .unwrap();
+        assert!(saved.relay_connections.unwrap().entries.iter().any(
+            |row| row.saved_spec.as_deref() == Some(relay.peer_spec().as_str())
+                && !row.temporary_recommendation
+        ));
+        crate::config::write_atomic_0600(&bob_dir.join("router-directory.json"), &withdrawal)
+            .unwrap();
+        assert!(matches!(
+            bob.core
+                .save_live_relay(request(second.peer_spec(), true))
+                .await,
+            Err(DaemonError::Conflict(_))
+        ));
+        bob.core.network.wake.notify_one();
+        wait_for_relay(&bob, &relay.peer_spec()).await;
+        assert!(matches!(
+            bob.core
+                .save_live_relay(request(second.peer_spec(), false))
+                .await,
+            Err(DaemonError::Conflict(_))
+        ));
+        assert_eq!(read_saved_relays(&bob_dir).unwrap(), [relay.peer_spec()]);
+
         // Move the bad pin behind a router excluded by policy. It is still
         // entry 2, even though the client is permitted to try just one.
         install_test_directory(&alice_dir, &[relay.peer_spec(), wrong]);
