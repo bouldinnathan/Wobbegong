@@ -235,6 +235,29 @@ public class Check {
     }
 
     private static void wifiReplies() throws Exception {
+        // A private IP can belong to another router after switching networks.
+        for (String end : new String[] {"changed", "cancelled", "replaced", "empty"}) {
+            StringBuilder events = new StringBuilder();
+            WifiRouterScan.ScanResults results = new WifiRouterScan.ScanResults(
+                (status, hints) -> events.append(status).append(hints.size()).append(' '),
+                millis -> events.append("watch ").append(millis).append(' '),
+                () -> events.append("release "));
+            results.replaceSuggestions();
+            assert events.length() == 0; // Never replace a pending search.
+            if (end.equals("empty")) {
+                results.publish(java.util.Collections.emptyList());
+                assert events.toString().equals("release ok0 ");
+                continue;
+            }
+            results.publish(java.util.Collections.singletonList("192.168.1.7:21122"));
+            assert events.toString().equals("watch 30000 ok1 ");
+            if (end.equals("replaced")) results.replaceSuggestions();
+            else results.finish(end);
+            results.finish("changed");
+            results.publish(java.util.Collections.singletonList("192.168.1.7:21122"));
+            String reason = end.equals("changed") ? "changed" : "cancelled";
+            assert events.toString().equals("watch 30000 ok1 release " + reason + "0 ");
+        }
         assert WifiRouterScan.eligible(true, false, false, true);
         assert !WifiRouterScan.eligible(false, false, false, true);
         assert !WifiRouterScan.eligible(true, true, false, true);

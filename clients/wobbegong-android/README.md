@@ -72,7 +72,12 @@ contains a random challenge and no account details. Replies expire from
 the list after 30 seconds. The search never approves a router.
 
 The search requires a single private IPv4 address on the default Wi-Fi
-network. It stops if you leave the app or change networks during the scan.
+network. The search socket closes as soon as the scan finishes. While
+suggestions are visible, Android watches the selected network for up to
+30 seconds without repeating the broadcast. If Android reports a change
+to that network, interface or address, the app clears the suggestions and
+closes any open fingerprint review for that search. Start a fresh search
+after switching networks. Leaving the app ends the check.
 For a VPN, cellular connection, isolated Wi-Fi, or a network that blocks UDP,
 use the operator's address instead. The interface choice applies to the search.
 Subsequent TCP connections use Android's usual routing. No Bluetooth,

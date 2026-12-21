@@ -16876,6 +16876,7 @@
     wifiScan = null;
     if (scan) {
       window.clearTimeout(scan.timer);
+      scan.controller.abort();
       if (scan.dialog?.open) scan.dialog.close();
     }
     el("android-wifi-routers").replaceChildren();
@@ -16915,7 +16916,8 @@
   function startWifiScan() {
     if (!wifiSearchAllowed() || wifiScan?.pending) return;
     clearWifiScan();
-    const scan = { request: randomHexId(), session: state.mediaSession, pending: true, checked: false };
+    const scan = { request: randomHexId(), session: state.mediaSession, pending: true, checked: false,
+      controller: new AbortController() };
     wifiScan = scan;
     expireWifiScan(scan);
     el("android-wifi-scan").disabled = true;
@@ -16940,13 +16942,17 @@
 
   function finishWifiScan(event) {
     const scan = wifiScan;
-    if (!currentWifiScan(scan) || !scan.pending || event.detail?.request !== scan.request) return;
+    if (!scan || event.detail?.request !== scan.request) return;
     const { status, addresses } = event.detail;
+    // The Android network callback stays active while the returned
+    // addresses can be reviewed. Invalidate even an open trust dialog.
+    if (status === "changed") return clearWifiScan("The network changed. Check your Wi-Fi and try again.");
+    if (!scan.pending && status === "cancelled") return clearWifiScan();
+    if (!currentWifiScan(scan) || !scan.pending) return;
     if (typeof status !== "string") return;
     const errors = {
       unavailable: "Wi-Fi search is unavailable. Connect to trusted Wi-Fi or enter a router address.",
       cancelled: "Search cancelled.", failed: "Wi-Fi search failed. Try again or enter a router address.",
-      changed: "The network changed. Check your Wi-Fi and try again.",
     };
     if (Object.hasOwn(errors, status)) return clearWifiScan(errors[status]);
     if (status !== "ok" || !scan.checked || !Array.isArray(addresses) || addresses.length > 8 ||
@@ -16983,12 +16989,17 @@
       // for typed hosts and pass only the pin returned by that handshake.
       const spec = await approvedRelay(address, undefined, scan);
       if ((!scan || currentWifiScan(scan)) && state.unlocked && session === state.mediaSession && spec?.includes("#")) {
-        if (scan) clearWifiScan();
+        if (scan) {
+          clearWifiScan();
+          scan = null; // Report connection errors for the approved pin normally.
+        }
         await selectServerDomain(spec);
         void refreshNetwork();
       }
     } catch (error) {
-      if (session === state.mediaSession) showToast("Could not connect. " + error.message, "error");
+      if (session === state.mediaSession && !scan?.controller.signal.aborted) {
+        showToast("Could not connect. " + error.message, "error");
+      }
     } finally {
       if (scan) scan.reviewing = false;
       button.disabled = false;
@@ -17739,7 +17750,7 @@
     const session = state.mediaSession;
     let preview;
     try {
-      preview = await apiRequest("POST", "/api/v1/server/preview", { domain: host });
+      preview = await apiRequest("POST", "/api/v1/server/preview", { domain: host }, scan?.controller.signal);
     } catch (error) {
       if (error.code === "bad_request" || error.code === "invalid_input") {
         throw new Error("Enter a hostname or IP address, optionally followed by a TCP port, such as router.example:19410.");

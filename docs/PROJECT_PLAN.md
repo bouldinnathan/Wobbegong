@@ -531,6 +531,10 @@ still need a physical device check.
 The Android trial offers a [single Wi-Fi search](../clients/wobbegong-android/README.md#find-your-first-router-on-wi-fi)
 for the first router. The phone asks before broadcasting on its default
 Wi-Fi interface. Replies only suggest an address for fingerprint review.
+After the socket closes, the app watches for network changes for up to
+30 seconds. Simulated changes cleared the suggestions, closed an open
+fingerprint review and prevented selection. A delayed alert for the old
+search did not interrupt a fresh review.
 The development [offline code exchange](TRANSPORTS.md#offline-message-codes)
 connected a Linux CLI to a private Android session. Two Linux-hosted mobile
 engines also exchanged one offline DM and a delivery receipt using separate

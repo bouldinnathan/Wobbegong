@@ -4222,14 +4222,40 @@ if (process.argv.includes("--android-wifi")) {
   expire();
   await stale.click();
   if (hints.children.length || posts.length) throw new Error("Expired suggestions must not contact routers");
+  const invalidate = (request, status = "changed") =>
+    document.dispatch("wbg-wifi-scan-result", { detail: { request, status, addresses: [] } });
+  const trust = () => findNodes(fakeBody, node => node.textContent === "Trust and connect")[0];
+  const switched = await tap();
+  if (!await check(switched)) throw new Error("Expected a new scan after expiry");
+  await reply(switched);
+  const priorButton = hints.children[0];
+  await invalidate(switched);
+  await priorButton.click();
+  await reply(switched);
+  if (hints.children.length || posts.length || !byId.get("android-wifi-status").textContent.includes("network changed")) {
+    throw new Error("A stale suggestion cannot preview a router on a different network");
+  }
+  const reviewing = await tap();
+  if (!await check(reviewing)) throw new Error("Expected a new scan after network change");
+  await reply(reviewing);
+  const abandoned = hints.children[0].click();
+  await waitForUi(trust, "Expected fingerprint review before switching Wi-Fi");
+  await invalidate(reviewing);
+  await waitForUi(() => !trust(), "Changing networks must dismiss the fingerprint review");
+  await abandoned;
+  if (hints.children.length || posts.length !== 1 || posts[0][0] !== "/api/v1/server/preview") {
+    throw new Error("A cancelled fingerprint review must not select the previous router");
+  }
+  posts.length = 0;
   const fresh = await tap();
   if (!await check(fresh)) throw new Error("New confirmation was refused");
   await reply(fresh);
+  await invalidate(reviewing);
+  await invalidate(switched, "cancelled");
   if (posts.length || hints.children.length !== 1 || !collectText(hints).includes(address)) {
     throw new Error("Wi-Fi replies may only suggest a router to review");
   }
   const review = hints.children[0].click();
-  const trust = () => findNodes(fakeBody, node => node.textContent === "Trust and connect")[0];
   await waitForUi(trust, "A suggestion must require fingerprint review");
   if (posts.length !== 1 || posts[0][0] !== "/api/v1/server/preview" || posts[0][1].domain !== address) {
     throw new Error("Review may perform only the proof handshake");

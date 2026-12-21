@@ -32,6 +32,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 
 /** One foreground LAN query. A reply is an address suggestion, never a router approval. */
 final class WifiRouterScan {
@@ -105,6 +106,7 @@ final class WifiRouterScan {
     }
 
     void start(Consumer<Runnable> confirmCurrent, BiConsumer<String, List<String>> result) {
+        if (active != null) active.results.replaceSuggestions();
         if (active != null || worker.isShutdown()) {
             result.accept("cancelled", Collections.emptyList());
             return;
@@ -122,7 +124,7 @@ final class WifiRouterScan {
             }
         } catch (RuntimeException unavailable) {
             if (active != null) {
-                active.finish("unavailable", Collections.emptyList());
+                active.results.finish("unavailable");
                 return;
             }
         }
@@ -130,7 +132,7 @@ final class WifiRouterScan {
     }
 
     void cancel() {
-        if (active != null) active.finish("cancelled", Collections.emptyList());
+        if (active != null) active.results.finish("cancelled");
     }
 
     void onDestroy() {
@@ -138,18 +140,56 @@ final class WifiRouterScan {
         worker.shutdownNow();
     }
 
+    // Main-thread transitions. Only the worker's cancellation check crosses threads.
+    static final class ScanResults {
+        private final BiConsumer<String, List<String>> result;
+        private final LongConsumer watch;
+        private final Runnable release;
+        private boolean reviewing;
+        private volatile boolean stopped;
+
+        ScanResults(BiConsumer<String, List<String>> result, LongConsumer watch, Runnable release) {
+            this.result = result;
+            this.watch = watch;
+            this.release = release;
+        }
+
+        void publish(List<String> hints) {
+            if (stopped || reviewing) return;
+            if (hints.isEmpty()) {
+                finish("ok");
+                return;
+            }
+            // The UDP socket is already closed. Keep observing the original
+            // interface for the lifetime of the WebView's address suggestions.
+            reviewing = true;
+            watch.accept(30000);
+            result.accept("ok", hints);
+        }
+
+        void replaceSuggestions() {
+            if (reviewing) finish("cancelled");
+        }
+
+        void finish(String status) {
+            if (stopped) return;
+            stopped = true;
+            release.run();
+            result.accept(status, Collections.emptyList());
+        }
+    }
+
     private final class Scan extends ConnectivityManager.NetworkCallback {
         final ConnectivityManager cm;
         final Network network;
         final String name;
         final LinkAddress address;
-        final BiConsumer<String, List<String>> result;
+        final ScanResults results;
         final long expires = SystemClock.elapsedRealtime() + 15000;
-        final Runnable timeout = () -> finish("cancelled", Collections.emptyList());
+        final Runnable timeout;
         AlertDialog dialog;
         boolean registered;
         boolean started;
-        volatile boolean stopped;
         volatile DatagramSocket socket;
 
         Scan(ConnectivityManager cm, Network network, String name, LinkAddress address,
@@ -158,13 +198,19 @@ final class WifiRouterScan {
             this.network = network;
             this.name = name;
             this.address = address;
-            this.result = result;
+            results = new ScanResults(result, this::watch, this::release);
+            timeout = () -> results.finish("cancelled");
+        }
+
+        void watch(long millis) {
+            main.removeCallbacks(timeout);
+            main.postDelayed(timeout, millis);
         }
 
         void offer(Consumer<Runnable> confirmCurrent) {
             cm.registerDefaultNetworkCallback(this, main);
             registered = true;
-            main.postDelayed(timeout, 15000);
+            watch(15000);
             dialog = new AlertDialog.Builder(activity)
                 .setTitle("Look for Wobbegong routers on Wi-Fi?")
                 .setMessage("Use " + name + " (" + address.getAddress().getHostAddress() + "). "
@@ -172,7 +218,7 @@ final class WifiRouterScan {
                     + "One broadcast contains a random code and no account details. "
                     + "You decide whether to connect.")
                 .setPositiveButton("Search once", (d, which) -> {
-                    if (!stopped) confirmCurrent.accept(this::begin);
+                    if (!results.stopped) confirmCurrent.accept(this::begin);
                 })
                 .setNegativeButton("Cancel", (d, which) -> timeout.run())
                 .setOnCancelListener(d -> timeout.run())
@@ -182,7 +228,7 @@ final class WifiRouterScan {
         }
 
         void begin() {
-            if (stopped || started) return;
+            if (results.stopped || started) return;
             if (SystemClock.elapsedRealtime() >= expires) {
                 timeout.run();
                 return;
@@ -191,10 +237,9 @@ final class WifiRouterScan {
             worker.execute(this::scan);
         }
 
-        void finish(String status, List<String> hints) {
+        void release() {
             if (active != this) return;
             active = null;
-            stopped = true;
             DatagramSocket current = socket;
             if (current != null) current.close();
             main.removeCallbacks(timeout);
@@ -206,11 +251,10 @@ final class WifiRouterScan {
                     // The network service can disappear while the activity closes.
                 }
             }
-            result.accept(status, hints);
         }
 
         void changed() {
-            finish("changed", Collections.emptyList());
+            results.finish("changed");
         }
 
         @Override public void onAvailable(Network other) {
@@ -235,9 +279,9 @@ final class WifiRouterScan {
 
         private boolean current() {
             try {
-                return !stopped && network.equals(cm.getActiveNetwork())
+                return !results.stopped && network.equals(cm.getActiveNetwork())
                     && eligible(cm.getNetworkCapabilities(network)) && matches(cm.getLinkProperties(network))
-                    && network.equals(cm.getActiveNetwork()) && !stopped;
+                    && network.equals(cm.getActiveNetwork()) && !results.stopped;
             } catch (RuntimeException unavailable) {
                 return false;
             }
@@ -269,7 +313,7 @@ final class WifiRouterScan {
                 long deadline = SystemClock.elapsedRealtime() + 450;
                 udp.send(new DatagramPacket(request, SIZE, broadcast, PORT));
                 byte[] reply = new byte[SIZE + 1];
-                for (int packets = 0; packets < 64 && hints.size() < 8 && !stopped; packets++) {
+                for (int packets = 0; packets < 64 && hints.size() < 8 && !results.stopped; packets++) {
                     long remaining = deadline - SystemClock.elapsedRealtime();
                     if (remaining <= 0) break;
                     udp.setSoTimeout((int) remaining);
@@ -291,11 +335,13 @@ final class WifiRouterScan {
                     }
                 }
             } catch (IOException | ErrnoException | RuntimeException failure) {
-                main.post(() -> finish(current() ? "failed" : "changed", Collections.emptyList()));
+                main.post(() -> results.finish(current() ? "failed" : "changed"));
                 return;
+            } finally {
+                socket = null;
             }
             main.post(() -> {
-                if (current()) finish("ok", hints);
+                if (current()) results.publish(hints);
                 else changed();
             });
         }
