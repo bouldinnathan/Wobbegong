@@ -829,8 +829,11 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
   [Browser settings transfer](../clients/wobbegong-secure/README.md#transfer-browser-settings)
   copies the selected theme, accent, layout and quiet hours. The
   receiving browser previews each change and can skip any of them.
-  Leave layout unchecked when copying to older builds. Encrypted backups,
-  recovery and linked device history remain separate work.
+  Leave layout unchecked when copying to older builds. Linux development
+  builds can [check a stopped vault copy](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-a-stopped-vault-backup)
+  without selecting or migrating it. A readable account record and intact
+  database cannot establish freshness, attachment recovery or authority
+  to enroll another device. Safe transfer and recovery remain open.
 
 - [x] EXT-04 Expose a versioned carrier API and manual encrypted import and export. Support fragments, one-way delivery, delayed acknowledgments and duplicate rejection.
 

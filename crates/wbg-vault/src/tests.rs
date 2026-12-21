@@ -299,6 +299,72 @@ fn sqlcipher_raw_disk_file_contains_zero_plaintext_canaries() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn offline_verification_checks_all_pages_without_changing_the_vault() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path();
+    let db = path.join(VAULT_DB_FILENAME);
+    let salt_path = path.join(VAULT_SALT_FILENAME);
+    let passphrase = b"offline-verification-fixture";
+    let snapshot = || {
+        fs::read_dir(path)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let mode = entry.metadata().unwrap().permissions().mode();
+                (entry.file_name(), (mode, fs::read(entry.path()).unwrap()))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let verify = || {
+        let before = snapshot();
+        let result = VaultDb::verify_offline(path, passphrase);
+        assert!(snapshot() == before, "verification changed the profile");
+        result
+    };
+
+    drop(VaultDb::create_new(path, passphrase).unwrap());
+    assert!(matches!(verify(), Err(VaultError::NoLocalAccount)));
+    let vault = VaultDb::open_existing(path, passphrase).unwrap();
+    populate_canary_vault(&vault);
+    drop(vault);
+    let salt: [u8; VAULT_SALT_LEN] = fs::read(&salt_path).unwrap().try_into().unwrap();
+    // Simulate an older schema. A normal unlock would create the missing
+    // table, delete the leftover setup marker and reset permissions.
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let key = derive_vault_key(passphrase, &salt).unwrap();
+        let raw_key = crate::kdf::format_sqlcipher_raw_key(&key);
+        conn.pragma_update(None, "key", raw_key.as_str()).unwrap();
+        conn.execute_batch("DROP TABLE linked_routers;").unwrap();
+    }
+    fs::write(path.join(".vault-setup-salt"), salt).unwrap();
+    fs::set_permissions(&db, fs::Permissions::from_mode(0o400)).unwrap();
+    verify().unwrap();
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let journal = path.join(format!("{VAULT_DB_FILENAME}{suffix}"));
+        fs::write(&journal, b"pending").unwrap();
+        assert!(matches!(verify(), Err(VaultError::InvalidInput(_))));
+        fs::remove_file(journal).unwrap();
+    }
+    let mut swapped = salt;
+    swapped[0] ^= 1;
+    fs::write(&salt_path, swapped).unwrap();
+    assert!(matches!(verify(), Err(VaultError::InvalidPassphrase)));
+    fs::write(&salt_path, salt).unwrap();
+    let mut damaged = fs::read(&db).unwrap();
+    assert!(damaged.len() > 4096);
+    let last_page = damaged.len() - 4096;
+    damaged[last_page] ^= 1;
+    fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&db, damaged).unwrap();
+    assert_eq!(VaultDb::inspect_files(path), VaultFiles::Found);
+    assert!(verify().is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn offline_passphrase_change_preserves_history_and_rejects_stale_credentials() {
     let dir = TempDir::new().unwrap();
     let path = dir.path();

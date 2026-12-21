@@ -797,17 +797,9 @@ impl VaultDb {
     /// [`VaultError::CorruptVault`] if the files or account schema are invalid, or
     /// [`VaultError::InvalidPassphrase`] if SQLCipher cannot authenticate the key.
     pub fn open_existing(dir: &Path, passphrase: &[u8]) -> Result<Self> {
+        Self::require_existing_files(dir)?;
         let db_path = dir.join(VAULT_DB_FILENAME);
         let salt_path = dir.join(VAULT_SALT_FILENAME);
-        match Self::inspect_files(dir) {
-            VaultFiles::Missing => return Err(VaultError::NotInitialized),
-            VaultFiles::Invalid => {
-                return Err(VaultError::CorruptVault(
-                    "vault.db and vault.salt are incomplete or invalid".to_string(),
-                ));
-            }
-            VaultFiles::Found => {}
-        }
         let salt = read_exact_salt(&salt_path)?;
         let flags = OpenFlags::default() & !OpenFlags::SQLITE_OPEN_CREATE;
         let (conn, passphrase_check) = open_and_unlock_file(&db_path, passphrase, salt, flags)?;
@@ -817,6 +809,44 @@ impl VaultDb {
             vault_dir: Some(dir.to_path_buf()),
             passphrase_check,
         })
+    }
+
+    fn require_existing_files(dir: &Path) -> Result<()> {
+        match Self::inspect_files(dir) {
+            VaultFiles::Missing => Err(VaultError::NotInitialized),
+            VaultFiles::Invalid => Err(VaultError::CorruptVault(
+                "vault.db and vault.salt are incomplete or invalid".into(),
+            )),
+            VaultFiles::Found => Ok(()),
+        }
+    }
+
+    /// Checks a stopped vault's account record and database integrity without
+    /// migrating, repairing or activating it. The caller must hold the exclusive
+    /// daemon directory lease with all live connections closed throughout.
+    /// This cannot establish freshness or verify separately stored media.
+    ///
+    /// # Errors
+    /// Fails on incomplete files, a pending journal, authentication failure,
+    /// a missing account or a failed database integrity check.
+    #[cfg(target_os = "linux")]
+    pub fn verify_offline(dir: &Path, passphrase: &[u8]) -> Result<()> {
+        Self::require_existing_files(dir)?;
+        let dir = fs::canonicalize(dir)?;
+        require_no_sidecars(&dir)?;
+        let salt = read_exact_salt(&dir.join(VAULT_SALT_FILENAME))?;
+        let key = format_sqlcipher_raw_key(&*derive_vault_key(passphrase, &salt)?);
+        let conn = open_offline_connection(
+            &dir.join(VAULT_DB_FILENAME),
+            &key,
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        if offline_account_id(&conn)?.trim().is_empty() {
+            return Err(VaultError::NoLocalAccount);
+        }
+        verify_offline_pages(&conn)?;
+        conn.close().map_err(|(_, err)| err)?;
+        Ok(())
     }
 
     /// Re-encrypts an existing vault without changing its identity or salt.
@@ -843,8 +873,8 @@ impl VaultDb {
         require_no_sidecars(&dir)?;
         // Avoid schema migrations and cleanup on the original. A failed
         // change must leave the previous database and salt untouched.
-        let original = open_for_rotation(&db, &old_key, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let account = rotation_account(&original)?;
+        let original = open_offline_connection(&db, &old_key, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let account = offline_account_id(&original)?;
         original.close().map_err(|(_, err)| err)?;
 
         let work = tempfile::Builder::new()
@@ -864,27 +894,19 @@ impl VaultDb {
         drop(output);
 
         let new_key = format_sqlcipher_raw_key(&*derive_vault_key(new, &salt)?);
-        let copy = open_for_rotation(&staged, &old_key, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let copy = open_offline_connection(&staged, &old_key, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         copy.pragma_update(None, "synchronous", "FULL")?;
         copy.pragma_update(None, "rekey", new_key.as_str())?;
         copy.close().map_err(|(_, err)| err)?;
         // A successful rekey call is not proof that all pages were committed.
         // Open the staged bytes independently before replacing anything.
         require_no_sidecars(work.path())?;
-        let checked = open_for_rotation(&staged, &new_key, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        let checked = open_offline_connection(&staged, &new_key, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|_| VaultError::CorruptVault("cannot reopen re-encrypted vault".into()))?;
-        if rotation_account(&checked)? != account
-            || checked.query_row("PRAGMA integrity_check(1)", [], |row| {
-                row.get::<_, String>(0)
-            })? != "ok"
-            || checked
-                .prepare("PRAGMA cipher_integrity_check")?
-                .query([])?
-                .next()?
-                .is_some()
-        {
+        if offline_account_id(&checked)? != account {
             return Err(VaultError::CorruptVault("vault verification failed".into()));
         }
+        verify_offline_pages(&checked)?;
         checked.close().map_err(|(_, err)| err)?;
         fs::File::open(&staged)?.sync_all()?;
         require_no_sidecars(&dir)?;
@@ -5527,7 +5549,7 @@ fn require_no_sidecars(dir: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn open_for_rotation(path: &Path, key: &str, mode: OpenFlags) -> Result<Connection> {
+fn open_offline_connection(path: &Path, key: &str, mode: OpenFlags) -> Result<Connection> {
     let conn = Connection::open_with_flags(path, mode | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
     unlock_connection(&conn, key)?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;
@@ -5542,7 +5564,7 @@ fn open_for_rotation(path: &Path, key: &str, mode: OpenFlags) -> Result<Connecti
 }
 
 #[cfg(target_os = "linux")]
-fn rotation_account(conn: &Connection) -> Result<String> {
+fn offline_account_id(conn: &Connection) -> Result<String> {
     conn.query_row(
         "SELECT account_id FROM local_account WHERE singleton_id = 1",
         [],
@@ -5550,6 +5572,22 @@ fn rotation_account(conn: &Connection) -> Result<String> {
     )
     .optional()?
     .ok_or(VaultError::NoLocalAccount)
+}
+
+#[cfg(target_os = "linux")]
+fn verify_offline_pages(conn: &Connection) -> Result<()> {
+    if conn.query_row("PRAGMA integrity_check(1)", [], |row| {
+        row.get::<_, String>(0)
+    })? != "ok"
+        || conn
+            .prepare("PRAGMA cipher_integrity_check")?
+            .query([])?
+            .next()?
+            .is_some()
+    {
+        return Err(VaultError::CorruptVault("vault verification failed".into()));
+    }
+    Ok(())
 }
 
 fn open_and_unlock_file(

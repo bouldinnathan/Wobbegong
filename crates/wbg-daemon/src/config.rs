@@ -1806,6 +1806,23 @@ pub(crate) fn open_profile_blockstore(
     Ok(store)
 }
 
+/// Checks a stopped Linux vault copy without creating a profile or selecting it.
+/// Only the encrypted database and account record are checked, not media or freshness.
+///
+/// # Errors
+/// Fails for missing or busy profiles, pending journals, invalid credentials,
+/// unreadable account data or failed database integrity checks.
+#[cfg(target_os = "linux")]
+pub fn verify_vault_copy(dir: &Path, passphrase: &[u8]) -> Result<()> {
+    let dir = fs::canonicalize(dir)?;
+    // A complete cold copy has a daemon lock. Never create it or request
+    // write access to a backup, including on read-only media.
+    let file = open_local_file_for_read(&dir.join(DAEMON_LOCK_FILENAME))
+        .map_err(|_| DaemonError::InvalidVaultLock)?;
+    let _lease = lock_profile_file(file)?;
+    Ok(VaultDb::verify_offline(&dir, passphrase)?)
+}
+
 /// Changes the local vault passphrase while the daemon is stopped.
 ///
 /// # Errors
@@ -1872,6 +1889,10 @@ fn lock_data_dir(dir: &Path, create: bool) -> Result<File> {
             DaemonError::InvalidVaultLock
         }
     })?;
+    lock_profile_file(lease)
+}
+
+fn lock_profile_file(lease: File) -> Result<File> {
     let metadata = lease
         .metadata()
         .map_err(|_| DaemonError::InvalidVaultLock)?;

@@ -37,8 +37,6 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use wbg_overlay::OverlayNode;
 
-#[cfg(target_os = "linux")]
-pub use config::change_vault_passphrase;
 pub use config::{
     DAEMON_IPC_FILENAME, DEFAULT_HOME_DOMAIN, DEFAULT_PUBLIC_RELAYS, DEFAULT_RELAY_PORT,
     DEFAULT_SYNC_INTERVAL, DaemonConfig, DaemonIpcFile, DaemonIpcInfo, HOP_KEY_FILENAME,
@@ -50,6 +48,8 @@ pub use config::{
     remember_default_vault, save_connected_relay, save_home_domain, validate_loopback_ipc_addr,
     write_daemon_ipc_file, write_saved_media_limit, write_saved_media_relay_limit,
 };
+#[cfg(target_os = "linux")]
+pub use config::{change_vault_passphrase, verify_vault_copy};
 pub use discord_archive::{
     DISCORD_ARCHIVE_MAX_MESSAGES, DISCORD_ARCHIVE_MAX_SOURCE_BYTES,
     DISCORD_ARCHIVE_MAX_SOURCE_PARTS, DISCORD_ARCHIVE_SNAPSHOT_FORMAT, DiscordExportInfo,

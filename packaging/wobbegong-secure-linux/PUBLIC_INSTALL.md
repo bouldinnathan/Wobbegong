@@ -268,6 +268,33 @@ the correct passphrase. Avoid restarting, updating or locking the app.
 The check only verifies the open vault. You still need its original files
 to reopen the same account, and a paired browser cannot replace them.
 
+### Check a stopped vault backup
+
+In Linux development builds after v0.1.4, first [check your passphrase](#check-before-locking-your-last-open-vault)
+while your last working session is open. Use `wbg vault list` to find the
+profile. **Found** only means the basic files look present.
+
+Close Wobbegong and stop the headless service for that vault before
+copying it. Keep the whole profile together on encrypted storage. Include
+`vault.db`, `vault.salt` and the original private `daemon.lock`. Preserve
+ownership and permissions. Exclude temporary IPC credentials such as
+`daemon-ipc.json`. Keep the original safe.
+
+Run this as the account owner. At the first prompt enter the path to the
+**backup folder** itself, such as `/media/secure/backup/wobbegong`. Enter
+the passphrase used when that copy was made at the hidden prompt.
+
+```sh
+printf 'Backup folder: ' && IFS= read -r backup && [ -n "$backup" ] && wbg vault verify "$backup"
+```
+
+The check reads the encrypted database and looks for the account record.
+It leaves the backup untouched and keeps your usual vault selected. It
+cannot confirm that the backup is current, recover a lost device or check
+the separate attachment store. Never start a second live copy of a profile.
+If a journal is present, keep it with the backup and make a new copy after
+a clean shutdown of the original. Never delete the journal to force a pass.
+
 ### Change a vault passphrase
 
 In Linux development builds after v0.1.4, [check the current passphrase](#check-before-locking-your-last-open-vault)
@@ -924,7 +951,7 @@ router identity.** Skip these steps if you plan to reinstall.
    Record the exact vault folder for each profile you intend to erase,
    including any custom locations. Check the account and device first.
 2. Stop all instances and complete removal. If you want to retain access,
-   verify a separate backup of the full vault and your passphrase before
+   [verify a separate backup](#check-a-stopped-vault-backup) of the full vault and your passphrase before
    proceeding. Keep the router state if you want to preserve its identity.
 3. In your file manager, select only the intended vault folder containing
    the matching `vault.db` and `vault.salt`. Check for other profiles,
