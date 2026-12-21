@@ -315,6 +315,15 @@ upstream about its return permissions. That command contacts connected
 routers and displays addresses and fingerprints. Keep its output private.
 A recipient receipt is still the way to confirm delivery.
 
+Two homes can both use, for example, `192.168.1.10:19410` for different
+Wobbegong routers. Older clients can show a working link yet leave an
+invitation or DM pending in this case. On development builds after
+v0.1.4, update both **clients** and verify the routers have distinct
+keys and an approved link. Each client asks its own router for the
+other key's existing session. It never tries the other home's private
+address on your LAN. Keep the second router pointed at the first
+router's reachable upstream address. No change to either LAN is needed.
+
 The development build adds a summary to `wbg router links`. It includes
 connections already open the first time you check. It counts each connected
 client or router once, even if connected in both directions. An active peer

@@ -492,9 +492,12 @@ impl DaemonCore {
         if !self.relay_forwarding_allowed() {
             return false;
         }
+        let session_route = is_relay_tunnel_route(route, self.config.allows_remote_overlay());
         for local in relays.iter().take(ROUTE_RELAY_LIMIT) {
-            if local.hop_pk != entry.hop_pk
-                && self.forwarding_hop(local, entry, true).await.is_some()
+            if self
+                .forwarding_hop(local, entry, session_route)
+                .await
+                .is_some()
             {
                 return true;
             }

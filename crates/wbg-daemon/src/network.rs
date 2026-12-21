@@ -151,6 +151,28 @@ impl NetworkState {
     }
 }
 
+/// Two households can use the same private IP and port. In that case the
+/// address says nothing about the other household. Only ask for its key's
+/// approved, already live session. Never hand off to the colliding address.
+pub(super) fn forwarding_target(
+    local: &RouteHop,
+    entry: &RouteHop,
+    session_route: bool,
+) -> Option<RouteHop> {
+    if local.hop_pk == entry.hop_pk {
+        return None;
+    }
+    let address = relay_pin_address(&entry.addr);
+    if relay_pin_address(&local.addr) != address {
+        return Some(entry.clone());
+    }
+    (session_route
+        && address
+            .parse::<std::net::SocketAddrV4>()
+            .is_ok_and(|a| a.port() != 0 && a.ip().is_private()))
+    .then(|| entry.router_session())
+}
+
 impl DaemonCore {
     /// Try the original endpoint first for old routers. A translated address
     /// may instead use a pinned, already bound session at the safety router.
@@ -165,13 +187,13 @@ impl DaemonCore {
         {
             return None;
         }
-        let mut next = entry.clone();
-        let mut status = if entry.addr.parse::<std::net::SocketAddr>().is_ok() {
-            self.overlay.relay_forward_status(local, entry, false).await
+        let mut next = forwarding_target(local, entry, session_route)?;
+        let mut status = if next != *entry || entry.addr.parse::<std::net::SocketAddr>().is_ok() {
+            self.overlay.relay_forward_status(local, &next, false).await
         } else {
             ForwardingStatus::NoRoute
         };
-        if status == ForwardingStatus::NoRoute && session_route {
+        if status == ForwardingStatus::NoRoute && session_route && next == *entry {
             next = entry.router_session();
             status = self.overlay.relay_forward_status(local, &next, false).await;
         }
@@ -831,6 +853,35 @@ mod tests {
     use crate::router_directory::install_test_directory;
     use crate::{AcceptInviteRequest, CreateAccountRequest, DaemonHandle, SelectServerRequest};
     use wbg_overlay::{AppMessage, PrivateRoute};
+
+    #[test]
+    fn overlapping_lans_require_distinct_keys_and_a_session() {
+        let local = RouteHop::new("192.168.1.10:19410", [1; 32]);
+        let remote = RouteHop::new(&local.addr, [2; 32]);
+        assert_eq!(
+            forwarding_target(&local, &remote, true),
+            Some(remote.router_session())
+        );
+        assert_eq!(forwarding_target(&local, &remote, false), None);
+        assert_eq!(forwarding_target(&local, &local, true), None);
+        let mapped = RouteHop::new("[::ffff:192.168.1.10]:19410", [2; 32]);
+        assert_eq!(
+            forwarding_target(&local, &mapped, true),
+            Some(remote.router_session())
+        );
+        for addr in [
+            "203.0.113.1:19410",
+            "router.example:19410",
+            "127.0.0.1:19410",
+        ] {
+            let other = RouteHop::new(addr, [2; 32]);
+            assert_eq!(
+                forwarding_target(&RouteHop::new(addr, [1; 32]), &other, true),
+                None
+            );
+            assert_eq!(forwarding_target(&local, &other, true), Some(other));
+        }
+    }
 
     fn client(dir: &Path) -> DaemonConfig {
         let mut cfg = DaemonConfig::new(dir);

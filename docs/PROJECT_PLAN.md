@@ -284,6 +284,12 @@ targets. Publishing a signed update still requires owner approval.
   available. Locally queued DMs and pending receipts can resume early.
   A message already forwarded or stored keeps its normal retry schedule.
 
+  Development clients also support [overlapping home networks](ROUTER_LINKS.md#if-messages-only-travel-one-way).
+  Two isolated LANs used the same private address and port with different
+  router keys. The invitation previously stalled. The approved session
+  carried DMs, delivery and read receipts both ways. Revocation left the
+  next message queued until reapproval delivered it once.
+
   In development builds, [adding a backup](ROUTER_LINKS.md#add-a-backup-without-switching-routers)
   preserves the primary return address and the saved router order.
   Selecting a different Home or choosing **Make primary** still switches

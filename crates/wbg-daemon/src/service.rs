@@ -2889,8 +2889,7 @@ impl DaemonCore {
                 r.hop_pk != self_pk
                     && r.hop_pk != target_pk
                     && entry.is_some_and(|entry| {
-                        r.hop_pk != entry.hop_pk
-                            && relay_pin_address(&r.addr) != relay_pin_address(&entry.addr)
+                        network::forwarding_target(r, entry, session_route).is_some()
                     })
             })
             .cloned()
