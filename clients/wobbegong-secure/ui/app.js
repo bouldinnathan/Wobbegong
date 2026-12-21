@@ -1136,7 +1136,7 @@
       }
     }
     if (removed.has(state.sharedVideoActivity?.messageId)) clearSharedVideoActivity();
-    if ([lightboxMessageId, youtubeReview?.watch?.messageId, dmReport?.id, offlineDm?.id,
+    if ([lightboxMessageId, youtubeReview?.watch?.messageId, dmReport?.id, dmDeletion?.review.message_id, offlineDm?.id,
          relayRepairView?.target?.messageId, attachmentShare?.messageId, state.watchSession?.messageId]
         .some(id => removed.has(id))) closeModals();
     if (removed.has(state.messageEdit?.messageId)) state.messageEdit = null;
@@ -1181,7 +1181,8 @@
       if (updateReplyDrafts(id, change)) renderComposeStaging();
       invalidateMessageSearch(new Set([id]));
       if (state.sharedVideoActivity?.messageId === id) hideSharedVideo();
-      if (youtubeReview?.watch?.messageId === id || dmReport?.id === id || offlineDm?.id === id) closeModals();
+      if (youtubeReview?.watch?.messageId === id || dmReport?.id === id ||
+          dmDeletion?.review.message_id === id || offlineDm?.id === id) closeModals();
     }
     if (target) {
       renderTimeline();
@@ -1940,6 +1941,7 @@
     "modal-invites",
     "modal-verify",
     "modal-dm-report",
+    "modal-delete-for-me",
     "modal-offline-dm",
     "modal-spaces",
     "modal-space-rules",
@@ -2096,6 +2098,7 @@
       clearContactVerification();
     }
     if (modalId !== "modal-dm-report") clearDmReport();
+    if (modalId !== "modal-delete-for-me") clearDmDeletion();
     if (modalId !== "modal-offline-dm") clearOfflineDm();
     if (modalId !== "modal-watch") {
       clearWatchSession();
@@ -2952,8 +2955,9 @@
     }[composerMediaKind];
     const voiceNoteWasOpen = !el("modal-voice-note").classList.contains("hidden");
     const pendingDmsOpener = pendingDmsView?.opener;
-    const reportOpener = dmReport?.opener;
+    const dmOpener = dmReport?.opener || dmDeletion?.opener;
     clearDmReport();
+    clearDmDeletion();
     clearOfflineDm();
     clearTimelineSearch();
     clearPendingDms();
@@ -2987,8 +2991,8 @@
     if (imageOpener && state.unlocked) {
       (imageOpener.isConnected ? imageOpener : el("compose-input")).focus();
     }
-    if (reportOpener && state.unlocked) {
-      (reportOpener.isConnected ? reportOpener : el("compose-input")).focus();
+    if (dmOpener && state.unlocked) {
+      (dmOpener.isConnected ? dmOpener : el("compose-input")).focus();
     }
   }
 
@@ -3124,6 +3128,7 @@
     setInviteAcceptanceBusy(false);
     clearContactVerification();
     clearDmReport();
+    clearDmDeletion();
     clearWatchSession(false);
     clearSpaceInviteForm();
     clearComposerMediaPicker();
@@ -11235,7 +11240,7 @@
 
   let dmReport = null;
 
-  function canReportDm(msg) {
+  function isReceivedDm(msg) {
     return state.unlocked && state.account?.account_id && msg?.scope_kind === "dm" &&
       !msg.deleted && msg.sender_id === msg.scope_id && msg.sender_id !== state.account.account_id;
   }
@@ -11244,7 +11249,7 @@
     const scope = currentScope();
     if (!view || view.session !== state.mediaSession || scope?.kind !== "dm" || scope.id !== view.contactId) return null;
     const msg = state.messagesByScope.get(scopeKey("dm", scope.id))?.find(m => m.message_id === view.id);
-    return canReportDm(msg) && msg.body === view.body && msg.edited_at_ms === view.editedAt ? msg : null;
+    return isReceivedDm(msg) && msg.body === view.body && msg.edited_at_ms === view.editedAt ? msg : null;
   }
 
   function clearDmReport() {
@@ -11299,6 +11304,64 @@
       el("dm-report-status").textContent = "Clipboard unavailable. Select and copy the preview manually.";
       preview.focus();
       preview.select();
+    }
+  }
+
+  let dmDeletion = null;
+
+  function currentDmDeletion({ session, review }, requireVisible = true) {
+    const scope = currentScope();
+    if (session !== state.mediaSession || state.account?.account_id !== review.account_id ||
+        (requireVisible && (scope?.kind !== "dm" || scope.id !== review.contact_id))) return false;
+    const msg = findMessageById(review.message_id);
+    return isReceivedDm(msg) && msg.scope_id === review.contact_id &&
+      msg.created_at_ms === review.created_at_ms && msg.edited_at_ms === review.edited_at_ms;
+  }
+
+  function clearDmDeletion() {
+    dmDeletion = null;
+    el("delete-for-me-context").textContent = "";
+    el("delete-for-me-confirm").disabled = true;
+  }
+
+  function openDmDeletion(msg, accountId, opener) {
+    if (!opener.isConnected || findMessageById(msg.message_id) !== msg) return;
+    const review = { account_id: accountId, contact_id: msg.scope_id, message_id: msg.message_id,
+      created_at_ms: msg.created_at_ms, edited_at_ms: msg.edited_at_ms };
+    const view = { session: state.mediaSession, review, opener };
+    if (!currentDmDeletion(view)) return;
+    dmDeletion = view;
+    el("delete-for-me-context").textContent =
+      resolveAuthorLabel(msg.sender_id, msg.sender_alias) + " · " + formatTimestamp(msg.created_at_ms);
+    el("delete-for-me-confirm").disabled = false;
+    openModal("modal-delete-for-me");
+    el("delete-for-me-cancel").focus();
+  }
+
+  async function confirmDmDeletion() {
+    const view = dmDeletion;
+    const confirm = el("delete-for-me-confirm");
+    if (!view || confirm.disabled) return;
+    if (!currentDmDeletion(view)) return closeModals();
+    confirm.disabled = true;
+    const { review } = view;
+    try {
+      const result = await apiRequest("POST",
+        "/api/v1/messages/" + encodeURIComponent(review.message_id) + "/delete-for-me",
+        { confirm: true, review });
+      if (result?.message_id !== review.message_id || result.deleted !== true || result.local_only !== true) {
+        throw new Error("Deletion not confirmed");
+      }
+      // After a confirmed write, clear the matching cached DM even if the user changed chats.
+      if (!currentDmDeletion(view, false)) return;
+      applyMessageChange({ message_id: review.message_id, scope_kind: "dm", scope_id: review.contact_id }, true);
+    } catch (err) {
+      if (view !== dmDeletion || !currentDmDeletion(view)) return;
+      closeModals();
+      showToast(err.status === 409 ? "The message changed. Review it again before deleting." :
+        err.status === 404 ? "This message is no longer available." :
+        err.status === 403 ? "Open the original vault and choose a message you received." :
+        "Could not confirm deletion. Check the conversation before trying again.", "error");
     }
   }
 
@@ -11405,12 +11468,17 @@
       actions.appendChild(replyBtn);
       appendOfflineDmAction(actions, msg);
 
-      if (canReportDm(msg)) {
+      if (isReceivedDm(msg)) {
         const report = makeEl("button", "msg-action-btn", "Report");
         report.type = "button";
         report.title = "Review a private report of this message";
         report.addEventListener("click", () => openDmReport(msg, report));
         actions.appendChild(report);
+        const remove = makeEl("button", "msg-action-btn msg-action-danger", "Delete for me");
+        remove.type = "button";
+        remove.title = "Remove this message from this vault only";
+        remove.addEventListener("click", () => openDmDeletion(msg, myId, remove));
+        actions.appendChild(remove);
       }
 
       if (msg.scope_kind === "channel" && !inThreadDrawer) {
@@ -11664,6 +11732,7 @@
   function renderTimeline(prepending = false) {
     if (state.videoExport && !state.videoExport.current()) cancelVideoExport();
     if (dmReport && !currentReportMessage(dmReport)) closeModals();
+    if (dmDeletion && !currentDmDeletion(dmDeletion)) closeModals();
     if (offlineDm && !currentOfflineDm(offlineDm)) closeModals();
     const timeline = el("message-timeline");
     const height = timeline.scrollHeight;
@@ -18784,6 +18853,7 @@
     });
     el("dm-report-include-text").addEventListener("change", renderDmReport);
     el("dm-report-copy").addEventListener("click", copyDmReport);
+    el("delete-for-me-confirm").addEventListener("click", confirmDmDeletion);
     el("btn-import-offline-dm").addEventListener("click", () => openOfflineDm());
     el("offline-dm-export").addEventListener("click", () => exchangeOfflineDm(false));
     el("offline-dm-import").addEventListener("click", () => exchangeOfflineDm(true));

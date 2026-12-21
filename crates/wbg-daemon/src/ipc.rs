@@ -2956,6 +2956,22 @@ async fn dispatch_json_route(
         ("POST", ["api", "v1", "messages", msg_id, "delete"]) => {
             to_val(core.delete_message(msg_id).await?)
         }
+        ("GET", ["api", "v1", "messages", msg_id, "delete-for-me"]) => {
+            core.review_received_dm_removal(msg_id).await
+        }
+        ("POST", ["api", "v1", "messages", msg_id, "delete-for-me"]) => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct RemoveReceivedDm {
+                confirm: bool,
+                review: serde_json::Value,
+            }
+            let req: RemoveReceivedDm = parse_json_body(body)?;
+            if !req.confirm {
+                return Err(DaemonError::ConsentRequired);
+            }
+            core.remove_received_dm(msg_id, &req.review).await
+        }
         (
             "GET",
             [

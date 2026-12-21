@@ -11595,9 +11595,95 @@ async fn search_saved_dms_reopens_history_and_excludes_deleted_text() {
             .0,
         200
     );
-    sender.shutdown().await;
-
     let kept_id = kept["message"]["message_id"].as_str().unwrap();
+    let local = format!("/api/v1/messages/{}/delete-for-me", pct_seg(kept_id));
+    assert_eq!(sender_api.get(&local).await.0, 403);
+    wait_until(Duration::from_secs(4), || async {
+        receiver_api.get(&local).await.0 == 200
+    })
+    .await;
+    let (_, review) = receiver_api.get(&local).await;
+    assert_eq!(review["account_id"], contact_id);
+    assert_eq!(review["contact_id"], kept["message"]["sender_id"]);
+    assert_eq!(review["message_id"], kept_id);
+    assert_eq!(review.as_object().unwrap().len(), 5);
+    assert!(review.get("body").is_none());
+    let mut request = json!({"confirm": false, "review": review});
+    assert_eq!(receiver_api.post(&local, request.clone()).await.0, 403);
+    request["confirm"] = json!(true);
+    for field in [
+        "account_id",
+        "contact_id",
+        "message_id",
+        "created_at_ms",
+        "edited_at_ms",
+    ] {
+        let mut stale = request.clone();
+        stale["review"][field] = json!(1);
+        assert_eq!(receiver_api.post(&local, stale).await.0, 409);
+    }
+    assert_eq!(
+        receiver_api
+            .post(
+                &format!("/api/v1/messages/{}/delete", pct_seg(kept_id)),
+                json!({})
+            )
+            .await
+            .0,
+        403
+    );
+    assert_eq!(
+        receiver_api.post(&local, request.clone()).await,
+        (
+            200,
+            json!({"deleted":true, "message_id":kept_id, "local_only":true})
+        )
+    );
+    assert_eq!(receiver_api.post(&local, request).await.0, 404);
+    assert_eq!(
+        receiver_api
+            .post("/api/v1/dms/search", json!({"query":"tomorrow"}))
+            .await
+            .1["matches"],
+        json!([])
+    );
+    sender.shutdown().await;
+    receiver.shutdown().await;
+
+    let receiver = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("receiver"), false))
+        .await
+        .unwrap();
+    let receiver_api = IpcTestClient::from_handle(&receiver);
+    assert_eq!(receiver_api.get(&local).await.0, 403);
+    assert_eq!(
+        receiver_api
+            .post("/api/v1/account/unlock", json!({"passphrase":passphrase}))
+            .await
+            .0,
+        200
+    );
+    let history = format!(
+        "/api/v1/dms/{}/messages",
+        pct_seg(review["contact_id"].as_str().unwrap())
+    );
+    let (_, saved) = receiver_api.get(&history).await;
+    let stub = saved["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["message_id"] == kept_id)
+        .unwrap();
+    assert_eq!(stub["deleted"], true);
+    assert_eq!(stub["body"], "");
+    assert_eq!(stub["attachments"], json!([]));
+    assert_eq!(
+        receiver_api
+            .post("/api/v1/dms/search", json!({"query":"tomorrow"}))
+            .await
+            .1["matches"],
+        json!([])
+    );
+
     let second_contact = wbg_crypto::encode_wbg0_string(&[9; 32]);
     {
         let vault = VaultDb::open(&sender_config.data_dir, passphrase.as_bytes()).unwrap();

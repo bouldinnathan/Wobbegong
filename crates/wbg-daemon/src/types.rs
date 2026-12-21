@@ -714,7 +714,7 @@ pub struct MessageView {
     pub retry_held: bool,
     /// Map of `emoji -> [sender_id, ...]`.
     pub reactions: BTreeMap<String, Vec<String>>,
-    /// `true` if redacted by a verified delete tombstone.
+    /// `true` after a verified deletion or a confirmed local removal.
     pub deleted: bool,
     /// Creation timestamp in Unix epoch milliseconds.
     pub created_at_ms: u64,

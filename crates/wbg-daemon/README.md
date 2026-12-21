@@ -32,6 +32,21 @@ Send a `POST` to the same path with both `hourly` and `daily`, or just
 `block_account` or `unblock_account`. Both methods return `hourly`, `daily`
 and `blocked_senders` for the unlocked account.
 
+## Delete a received DM from this vault
+
+In development builds after v0.1.4, use `wbg dm list CONTACT_ID` in
+a private terminal to find the message ID. Review the account, sender
+and timestamps before typing `DELETE`. Press Enter to cancel.
+
+```sh
+wbg delete-for-me MESSAGE_ID
+```
+
+The command [removes a received DM locally](../../docs/PRIVACY.md#delete-for-me).
+The sender keeps their copy. The separate `wbg delete MESSAGE_ID`
+command requests deletion of a message you sent or a post in a Space
+you own.
+
 ## Review a Space before joining
 
 In development builds after v0.1.4, unlock the client and run

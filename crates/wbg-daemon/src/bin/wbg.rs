@@ -204,6 +204,9 @@ fn send_ipc_to(
     if (path == UI_LOCKDOWN_PATH && status_code == 404)
         || (matches!(path, UI_HANDOFF_PATH | UI_REVOKE_OTHERS_PATH) && status_code != 200)
         || (status_code != 200
+            && path.starts_with("/api/v1/messages/")
+            && path.ends_with("/delete-for-me"))
+        || (status_code != 200
             && path.starts_with("/api/v1/spaces/")
             && (path.ends_with("/invite-review")
                 || path.ends_with("/invite-reviewed")
@@ -1581,7 +1584,7 @@ fn request_limits_body(args: &[String]) -> Result<Option<Value>, String> {
     }
 }
 
-fn confirm_space_action(action: &str, cancelled: &str) -> Result<(), String> {
+fn confirm_terminal_action(action: &str, cancelled: &str) -> Result<(), String> {
     use std::io::BufRead as _;
     eprint!("Type '{action}' to confirm or press Enter to cancel. ");
     io::stderr().flush().map_err(|_| cancelled)?;
@@ -1599,6 +1602,77 @@ fn confirm_space_action(action: &str, cancelled: &str) -> Result<(), String> {
         return Err(cancelled.into());
     }
     Ok(())
+}
+
+fn delete_received_dm(data_dir: &Path, args: &[String]) -> Result<ExitCode, String> {
+    const USAGE: &str = "Use wbg delete-for-me MESSAGE_ID for a DM you received.";
+    const INVALID: &str = "Could not verify the received DM. No deletion requested.";
+    const UNKNOWN: &str = "Deletion unconfirmed. Check your DM history before retrying.";
+    let [id] = args else {
+        return Err(USAGE.into());
+    };
+    if id.trim().is_empty() || id.starts_with('-') {
+        return Err(USAGE.into());
+    }
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        return Err("Deleting a received DM requires a terminal for both input and stderr.".into());
+    }
+    let path = format!(
+        "/api/v1/messages/{}/delete-for-me",
+        percent_encode_segment(id)
+    );
+    let request = |method: &str, body: Option<&Value>, failure: &str| -> Result<Value, String> {
+        let (status, reply) =
+            send_ipc_request(data_dir, method, &path, body).map_err(|_| failure.to_owned())?;
+        match status {
+            200 => Ok(reply),
+            403 => Err("Unlock the correct vault and choose a DM you received. Sent and Space messages are ineligible.".into()),
+            404 => Err("DM unavailable. Check the message ID and host version.".into()),
+            409 => Err("The DM or account changed. Check your history and review again.".into()),
+            _ => Err(failure.into()),
+        }
+    };
+    let review = request("GET", None, INVALID)?;
+    let account_id = |key: &str| {
+        review[key]
+            .as_str()
+            .filter(|value| {
+                value
+                    .parse::<wbg_crypto::AccountId>()
+                    .is_ok_and(|parsed| parsed.to_wbg0_string() == *value)
+            })
+            .ok_or(INVALID)
+    };
+    let account = account_id("account_id")?;
+    let contact = account_id("contact_id")?;
+    let created = review["created_at_ms"].as_u64().ok_or(INVALID)?;
+    let edited = match review.get("edited_at_ms") {
+        Some(Value::Null) => "No recorded edit.".to_owned(),
+        Some(value) if value.is_u64() => format!("Edited at {value} (Unix milliseconds)."),
+        _ => return Err(INVALID.into()),
+    };
+    if review.as_object().is_none_or(|fields| fields.len() != 5)
+        || review["message_id"] != id.as_str()
+        || account == contact
+    {
+        return Err(INVALID.into());
+    }
+    eprintln!(
+        "Delete this received DM from your vault?\nMessage ID {id:?}\nYour account {account}\nSender {contact}\nCreated at {created} (Unix milliseconds). {edited}\n\
+         This removes the message from this vault only. The sender’s copy, backups and other copies remain."
+    );
+    confirm_terminal_action("DELETE", "Cancelled. No deletion requested.")?;
+    let body = json!({"confirm": true, "review": review});
+    let reply = request("POST", Some(&body), UNKNOWN)?;
+    if reply.as_object().is_none_or(|fields| fields.len() != 3)
+        || reply["message_id"] != id.as_str()
+        || reply["deleted"] != true
+        || reply["local_only"] != true
+    {
+        return Err(UNKNOWN.into());
+    }
+    println!("{}", terminal_json(&reply));
+    Ok(ExitCode::SUCCESS)
 }
 
 const LEGACY_SPACE_WARNING: &str = "This older Space may share a network record with other Spaces from the same owner. Members could miss updates, including removals. The owner should create a replacement Space with an updated version of Wobbegong.";
@@ -1673,7 +1747,7 @@ fn review_space_invite(data_dir: &Path, sid: &str, cid: &str) -> Result<ExitCode
         );
         "add"
     };
-    confirm_space_action(action, CANCELLED)?;
+    confirm_terminal_action(action, CANCELLED)?;
     let reply = post(
         "invite-reviewed",
         json!({"contact_id": cid, "review": review}),
@@ -1697,9 +1771,9 @@ fn review_space_invite(data_dir: &Path, sid: &str, cid: &str) -> Result<ExitCode
     Ok(ExitCode::SUCCESS)
 }
 
-// Keep Space responses valid JSON for scripts. JSON already escapes ASCII
+// Keep responses valid JSON for scripts. JSON already escapes ASCII
 // controls, but names can also contain C1 controls or direction overrides.
-fn space_json(value: &Value) -> String {
+fn terminal_json(value: &Value) -> String {
     let mut output = String::new();
     for ch in format!("{value:#}").chars() {
         match ch {
@@ -1924,7 +1998,7 @@ fn remove_local_space(data_dir: &Path, args: &[String]) -> Result<ExitCode, Stri
          You will lose the channel history and keys in this vault. Earlier posts and other copies remain.\n\
          The owner will not be notified. You will stay on the member list. Contact the owner separately to be removed."
     );
-    confirm_space_action("REMOVE", "Cancelled. No local data removed.")?;
+    confirm_terminal_action("REMOVE", "Cancelled. No local data removed.")?;
     let body = json!({"confirm": true, "review": review});
     let (status, reply) = send_ipc_request(
         data_dir,
@@ -1955,7 +2029,7 @@ fn remove_local_space(data_dir: &Path, args: &[String]) -> Result<ExitCode, Stri
     }
     println!(
         "{}",
-        space_json(&json!({"removed": true, "space_id": sid, "channel_ids": channels}))
+        terminal_json(&json!({"removed": true, "space_id": sid, "channel_ids": channels}))
     );
     Ok(ExitCode::SUCCESS)
 }
@@ -2032,7 +2106,7 @@ fn space_offer_command(
         eprintln!("Joining means you agree to all the rules above.");
         "join"
     };
-    confirm_space_action(action, "Cancelled. No changes made.")?;
+    confirm_terminal_action(action, "Cancelled. No changes made.")?;
     request[if dismiss { "review" } else { "accept" }] = review.clone();
     let reply = post(action, &request, UNKNOWN)?;
     if dismiss {
@@ -2048,7 +2122,7 @@ fn space_offer_command(
         {
             return Err(UNKNOWN.into());
         }
-        println!("{}", space_json(&json!(joined)));
+        println!("{}", terminal_json(&json!(joined)));
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -2901,11 +2975,15 @@ fn execute_subcommand(
                 )
             }
 
+            "delete-for-me" => return delete_received_dm(data_dir, &rest),
             "delete" => {
                 let mid = match take_opt(&mut rest, "--message-id")? {
                     Some(v) => v,
                     None => pop_positional(&mut rest, "message_id")?,
                 };
+                if !rest.is_empty() || mid.trim().is_empty() || mid.starts_with('-') {
+                    return Err("Use wbg delete MESSAGE_ID. To remove a received DM only from this vault, use wbg delete-for-me MESSAGE_ID.".into());
+                }
                 let seg = percent_encode_segment(&mid);
                 ("POST", format!("/api/v1/messages/{seg}/delete"), None, None)
             }
@@ -3394,7 +3472,7 @@ fn execute_subcommand(
         eprintln!("Partial estimate. Only the newest 4096 attachment references are included.");
     }
     let formatted = if path == "/api/v1/spaces" {
-        space_json(&resp_json)
+        terminal_json(&resp_json)
     } else {
         serde_json::to_string_pretty(&resp_json).unwrap_or_else(|_| "{}".to_string())
     };
@@ -3566,6 +3644,8 @@ fn usage_text() -> &'static str {
         "  channel <send|list>\n",
         "  react <MESSAGE_ID> <EMOJI> [--remove]\n",
         "  delete <MESSAGE_ID>\n",
+        "  delete-for-me <MESSAGE_ID>  Remove a received DM from this vault only. Other copies remain.\n",
+        "    Review the sender and timestamps in a terminal. Type DELETE to confirm or press Enter to cancel.\n",
         "  media <upload|download>\n",
         "  media estimate-dm <CONTACT_ID> --copies 1..32 [--reserve-percent 0..100]\n",
         "    Estimate encrypted attachment storage with a 10% reserve by default.\n",
@@ -4063,7 +4143,7 @@ fn space_offer_requires_complete_rules_and_matching_pending_id() {
     let shown = space_offer_text(&offer, Some("abc")).unwrap();
     assert!(shown.contains("First rule") && shown.contains("Second rule"));
     assert!(shown.contains("version 2") && !shown.contains("opaque"));
-    let output = space_json(&offer);
+    let output = terminal_json(&offer);
     for text in [&shown, &output] {
         assert!(!text.contains(['\u{1b}', '\u{9b}', '\u{202e}']));
     }

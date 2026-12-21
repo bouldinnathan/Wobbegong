@@ -1057,6 +1057,22 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, {"sent": True})
             return
 
+        if path.startswith("/api/v1/messages/") and path.endswith("/delete-for-me"):
+            msg_id = unquote(path[len("/api/v1/messages/") : -len("/delete-for-me")])
+            msg = st.messages_index[msg_id]
+            review = {
+                "account_id": st.account["account_id"], "contact_id": msg["scope_id"],
+                "message_id": msg_id, "created_at_ms": msg["created_at_ms"],
+                "edited_at_ms": msg.get("edited_at_ms"),
+            }
+            if body != {"confirm": True, "review": review} or msg["sender_id"] != msg["scope_id"]:
+                self._send_json(409, {"error": "message_changed"})
+                return
+            msg.update(deleted=True, body="")
+            # The initiating browser must also clean up without a live event.
+            self._send_json(200, {"deleted": True, "local_only": True, "message_id": msg_id})
+            return
+
         if path.startswith("/api/v1/messages/") and path.endswith("/delete"):
             msg_id = unquote(path[len("/api/v1/messages/") : -len("/delete")])
             if msg_id in st.messages_index:
@@ -2810,6 +2826,7 @@ const savedAttachmentSearches = [];
 let finishAttachmentSearch = null;
 let peerChannelMessage = null;
 let messageWriteAttempts = 0;
+let localDeleteAttempts = 0;
 const searchableFile = { filename: "ferry-route.pdf", mime: "application/pdf", total_bytes: 1024 };
 const documentShareAttempts = [];
 let releaseInitialStatus;
@@ -2898,6 +2915,9 @@ globalThis.window = {
     winListeners.get(type).push(fn);
   },
   async fetch(path, init = {}) {
+    if (path.endsWith("/delete-for-me") && ++localDeleteAttempts === 1) {
+      return Response.json({ error: "message_changed" }, { status: 409 });
+    }
     if (init.method === "POST" && /\/(?:send(?:-once)?|edit)$/.test(path)) messageWriteAttempts += 1;
     if (mediaRouterFixture && ["/api/v1/status", "/api/v1/peers/deny-media", "/api/v1/peers/allow-media"].includes(path)) {
       if (init.method === "POST") {
@@ -4961,7 +4981,7 @@ await waitForUi(() => composerConnection.classList.contains("hidden") && !compos
   "A restored peer connection must clear the offline notice");
 const chimesBeforeDm = alertChimes;
 const displayedNotifications = desktopAlerts.length;
-await alertsFixturePost("/api/v1/fixture/incoming-dm", { contact_id: bobAlertsContact });
+const mutedDm = await (await alertsFixturePost("/api/v1/fixture/incoming-dm", { contact_id: bobAlertsContact })).json();
 await waitForUi(() => byId.get("btn-phone-chats").textContent === "Chats (1)",
   "A muted DM must still have an unread badge");
 if (desktopAlerts.length !== displayedNotifications || alertChimes !== chimesBeforeDm) {
@@ -5182,12 +5202,25 @@ const messageAction = (card, label) => findNodes(card, node => node.tagName === 
   const query = byId.get("search-query-input");
   const results = byId.get("search-results-list");
   const invalidated = () => byId.get("timeline-search-status").textContent.includes("Search again");
-  if (messageAction(message(), "Delete") || !messageAction(pendingCard(), "Delete")) {
+  if (messageAction(message(), "Delete") || !messageAction(pendingCard(), "Delete") ||
+      messageAction(pendingCard(), "Delete for me")) {
     throw new Error("Only the author may delete a DM");
   }
+  const modal = byId.get("modal-delete-for-me");
+  const cancel = byId.get("delete-for-me-cancel");
+  const confirm = byId.get("delete-for-me-confirm");
+  await messageAction(message(), "Delete for me").click();
+  if (modal.classList.contains("hidden") || document.activeElement !== cancel) {
+    throw new Error("Local deletion must open a review focused on Cancel");
+  }
+  await cancel.click();
+  if (!modal.classList.contains("hidden") || localDeleteAttempts) throw new Error("Cancel must preserve the DM");
+  await messageAction(message(), "Delete for me").click();
   // The mock emits the sender's update while the recipient is drafting a reply.
   await alertsFixturePost(path + "/edit", { body: original });
   await waitForUi(() => collectText(message()).includes(original), "Missing original reply source");
+  await confirm.click();
+  if (!modal.classList.contains("hidden") || localDeleteAttempts) throw new Error("An edit must invalidate deletion consent");
   await messageAction(message(), "Reply").click();
   draft.value = "Keep this unsent draft";
   await draft.dispatch("input");
@@ -5220,6 +5253,21 @@ const messageAction = (card, label) => findNodes(card, node => node.tagName === 
   }
   draft.value = "";
   await draft.dispatch("input");
+
+  const received = () => messageCardById(mutedDm.message_id);
+  await messageAction(received(), "Delete for me").click();
+  await confirm.click();
+  if (localDeleteAttempts !== 1 || !collectText(received()).includes("Private message body") ||
+      !collectText(byId.get("toast-container")).includes("message changed")) {
+    throw new Error("A stale server review must keep the message and require a fresh confirmation");
+  }
+  await messageAction(received(), "Reply").click();
+  await messageAction(received(), "Delete for me").click();
+  await confirm.click();
+  if (localDeleteAttempts !== 2 || !collectText(received()).includes("Message deleted") ||
+      messageAction(received(), "Delete for me") || quote.textContent || !modal.classList.contains("hidden")) {
+    throw new Error("Confirmed local deletion must clear the message, review and reply excerpt");
+  }
 }
 
 const reportCard = byId.get("message-timeline").children.find((card) => card.dataset.messageId === missedDm.message_id);
@@ -9396,7 +9444,8 @@ await new Promise((r) => setTimeout(r, 60));
 if (byId.get("conv-title").textContent !== "general") {
   throw new Error("Expected channel title 'general', got: " + byId.get("conv-title").textContent);
 }
-if (!messageAction(messageCardById("owner-moderation-sample"), "Delete")) {
+if (!messageAction(messageCardById("owner-moderation-sample"), "Delete") ||
+    messageAction(messageCardById("owner-moderation-sample"), "Delete for me")) {
   throw new Error("A Space owner can delete another member's channel post");
 }
 const threadInput = byId.get("thread-compose-input");

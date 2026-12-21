@@ -265,6 +265,20 @@ closes access, even if encrypted parts are cached on disk. This does not
 erase those parts, affect copies already exported, or reconstruct identifiers
 that older versions discarded before recording the deletion.
 
+### Delete for me
+
+In development builds after v0.1.4, choose **Delete for me** on a DM
+you received. Confirm to clear its text, reactions and attachments from
+the current vault. You can also [use a private terminal](../crates/wbg-daemon/README.md#delete-a-received-dm-from-this-vault).
+If the message has changed, review it again before deleting.
+
+Every browser connected to this vault shares that history. The sender
+keeps their copy and receives no deletion notice. A deleted entry remains
+with its message ID, sender and delivery information so retries and late
+edits cannot restore the text. A different message can still grant access
+to the same file. Earlier backups, reports, screenshots and files saved
+outside the vault can survive. You cannot undo this action in the app.
+
 ## Before joining a Space
 
 In development builds after v0.1.4, open **Space invitations** in Chats.

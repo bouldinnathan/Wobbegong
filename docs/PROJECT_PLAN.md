@@ -650,7 +650,9 @@ no credit. Keep payouts, markets and outside compute disabled.
   retries from adding them back. The vault also checks for leftover
   edits on open. On receipt, a bounded encrypted queue holds authenticated
   edits that arrive before the original DM. Deletion and contact blocking
-  clear pending edits. Retention windows and full restore checks remain open.
+  clear pending edits. [Delete for me](PRIVACY.md#delete-for-me) clears a
+  received DM from the local vault without changing the sender's copy.
+  Retention windows and full restore checks remain open.
 
 **Exit** — Authorized reuse and recovery work under bounded storage, including
 when a peer leaves. Follow the [shared storage decisions](DISCORD_COMMUNITY_BETA_PLAN.md).

@@ -2279,6 +2279,66 @@ impl DaemonCore {
         Ok(())
     }
 
+    /// Compare metadata without disclosing message text in a terminal review.
+    fn received_dm_review(rt: &UnlockedRuntime, id: &str) -> Result<serde_json::Value> {
+        let msg = rt
+            .vault
+            .get_message(id)?
+            .filter(|msg| !msg.deleted)
+            .ok_or_else(|| DaemonError::NotFound("received message".into()))?;
+        if msg.scope_kind != MessageScopeKind::Dm
+            || msg.sender_id != msg.scope_id
+            || msg.sender_id == rt.account_id_str
+        {
+            return Err(DaemonError::Forbidden("Choose a received DM.".into()));
+        }
+        if rt.vault.dm_removed(&msg.scope_id)? {
+            return Err(DaemonError::NotFound("received message".into()));
+        }
+        Ok(json!({
+            "account_id": rt.account_id_str, "contact_id": msg.scope_id,
+            "message_id": id, "created_at_ms": msg.created_at_ms,
+            "edited_at_ms": msg.edited_at_ms,
+        }))
+    }
+
+    pub(crate) async fn review_received_dm_removal(&self, id: &str) -> Result<serde_json::Value> {
+        let guard = self.unlocked.lock().await;
+        Self::received_dm_review(guard.as_ref().ok_or(DaemonError::VaultLocked)?, id)
+    }
+
+    /// Keep a redacted row for duplicate delivery and late edits. This local
+    /// action never signs a deletion, resolves routes or queues a peer frame.
+    pub(crate) async fn remove_received_dm(
+        &self,
+        id: &str,
+        review: &serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let mut guard = self.unlocked.lock().await;
+        let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+        let current = Self::received_dm_review(rt, id)?;
+        if &current != review {
+            return Err(DaemonError::Conflict(
+                "The message or account changed. Review it again.".into(),
+            ));
+        }
+        rt.vault.apply_tombstone(
+            id,
+            &rt.account_id_str,
+            unix_ms(),
+            crate::service::saved_media_handle,
+        )?;
+        rt.media_chunks.cancel_video_for_message(id);
+        self.offline_message_removed();
+        self.emit_event(
+            "message_deleted",
+            json!({
+                "message_id": id, "scope_kind": "dm", "scope_id": current["contact_id"],
+            }),
+        );
+        Ok(json!({ "message_id": id, "deleted": true, "local_only": true }))
+    }
+
     /// Issues an `Ed25519`-signed deletion tombstone (permitted for message author or Space owner).
     pub(crate) async fn delete_message(&self, message_id: &str) -> Result<DeleteMessageResponse> {
         let (frame, targets, access, vault_arc) = {

@@ -2734,11 +2734,13 @@ body.pairing {
   white-space: nowrap;
 }
 
-#modal-verify .inline-row {
+#modal-verify .inline-row,
+#modal-delete-for-me .inline-row {
   flex-wrap: wrap;
 }
 
 #modal-verify .muted-note,
+#modal-delete-for-me .muted-note,
 #modal-offline-dm .muted-note,
 #modal-dm-report .muted-note {
   color: var(--text-secondary);
@@ -2776,6 +2778,7 @@ body.pairing {
 }
 
 #modal-offline-dm .modal-body,
+#modal-delete-for-me .modal-body,
 #modal-dm-report .modal-body {
   gap: 10px;
 }
