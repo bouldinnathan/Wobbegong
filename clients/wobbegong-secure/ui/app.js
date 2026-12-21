@@ -15947,6 +15947,74 @@
     if (!report.links.length) list.appendChild(makeEl("li", "muted-note", "No router links reported."));
   }
 
+  function routerListFailureAdvice(report) {
+    const reasons = new Set(Array.isArray(report.failure_reasons) ? report.failure_reasons : []);
+    // The reasons cover the list as a whole. Never attribute a failure to one address.
+    const labels = [
+      ["relay_verification_failed", "identity verification failed"],
+      ["relay_not_router", "device is not a router"],
+      ["relay_connection_refused", "connection refused"],
+      ["relay_timeout", "connection timed out"],
+      ["relay_unreachable", "host unreachable"],
+      ["relay_connection_interrupted", "connection interrupted"],
+    ].filter(([code]) => reasons.has(code)).slice(0, 2).map(([, label]) => label);
+    const detail = labels.length ? " (" + labels.join(", ") + ")" : "";
+    const advice = reasons.has("relay_verification_failed")
+      ? "Confirm the host, TCP port and fingerprint with the operator through a separate trusted channel."
+      : reasons.has("relay_not_router") || reasons.has("relay_connection_refused")
+        ? "Ask the operator to check that Wobbegong is running as a router on the listed host and TCP port."
+        : "Check your network or VPN and confirm the router is online at the listed host and TCP port.";
+    return `Last attempt failed for ${report.failed} ${report.failed === 1 ? "router" : "routers"}${detail}. ` +
+      "Wobbegong retries automatically as needed. " + advice;
+  }
+
+  function routerListStatus(data, hasNearby) {
+    const notes = [];
+    const status = data.directory_status;
+    const report = data.directory_connections;
+    const eligible = report?.eligible ?? data.recommendations;
+    if (status === "withdrawn") {
+      notes.push("The publisher withdrew all recommendations from this private router list. Saved routers and LAN discovery settings are unchanged.");
+    } else if (status === "expired") {
+      notes.push("The private router list expired. Check your clock and ask the operator for a current signed list.");
+    } else if (status === "not_yet_valid") {
+      notes.push("The private router list is not valid yet. Check your clock and confirm the start time with the operator.");
+    } else if (status === "invalid") {
+      notes.push("Couldn’t verify the private router list. Check the list and trusted publisher key with the operator.");
+    } else if (status === "excluded") {
+      const total = Number.isSafeInteger(report?.excluded) && report.excluded > 0 ? ` (${report.excluded})` : "";
+      notes.push(`Mesh rules exclude every router on this list${total}. Ask your administrator for an allowed router.`);
+    } else if (status === "disabled") {
+      if (!state.relayAddr) notes.push("Router recommendations are off for this setup. Check saved or configured routers.");
+    } else if (status === "ready" || eligible > 0) {
+      if (Number.isSafeInteger(report?.connected) && Number.isSafeInteger(eligible)) {
+        notes.push(eligible > 0 ? `Private router list · ${report.connected} of ${eligible} connected.` :
+          "No other router is eligible on this private list.");
+        if (eligible > 0 && !report.connected && !report.failed) notes.push("Wobbegong tries these routers automatically.");
+      } else if (!state.relayAddr) notes.push("Trying recommended routers automatically.");
+      if (Number.isSafeInteger(report?.excluded) && report.excluded > 0) {
+        notes.push(`Local rules exclude ${report.excluded} ${report.excluded === 1 ? "entry" : "entries"}.`);
+      }
+      if (report?.self_listed) notes.push("This device’s own entry is skipped.");
+      if (Number.isSafeInteger(report?.failed) && report.failed > 0) notes.push(routerListFailureAdvice(report));
+    } else if (!state.relayAddr) {
+      notes.push("No recommended routers are available. You can enter a host below.");
+    }
+    const seconds = report?.remaining_seconds;
+    if (["ready", "withdrawn", "excluded"].includes(status) && Number.isSafeInteger(seconds) && seconds >= 0) {
+      const hours = Math.floor(seconds / 3600);
+      const minutes = Math.floor(seconds / 60) % 60;
+      const time = seconds < 60 ? "under a minute" : (hours ? hours + " h " : "") + minutes + " min";
+      notes.push((status === "withdrawn" ? "Withdrawal notice" : "List") + " expires in " + time + ".");
+    }
+    if (data.lan_enabled && !hasNearby && !state.relayAddr && status !== "disabled") {
+      if (status === "ready" || data.recommendations > 0 || eligible > 0) {
+        if (state.relayPreviewEnabled) notes.push("Choose Find nearby routers to search your local network.");
+      } else notes.push("Looking for nearby routers.");
+    }
+    return notes.join(" ");
+  }
+
   function renderNetwork() {
     const data = state.network;
     renderWifiSearch();
@@ -15982,21 +16050,14 @@
       return;
     }
     el("network-restart").classList.toggle("hidden", !data.restart_required);
-    el("scan-routers").classList.toggle("hidden", routerOnly || !data.lan_enabled || !state.relayPreviewEnabled);
+    el("scan-routers").classList.toggle("hidden", data.active_mode !== "automatic" || !data.lan_enabled || !state.relayPreviewEnabled);
     const notes = [];
     if (data.settings_unavailable) notes.push("Network settings could not be read. Save your choices again before restarting.");
     if (offline) notes.push("Offline mode is active. Choose another mode and restart to connect.");
     else if (routerOnly) notes.push("Router only is active. Direct peer connections and automatic LAN discovery are off.");
     else if (data.active_mode === "saved_only") notes.push("Only routers you choose are allowed. Discovery is off.");
     else if (!data.discovery_enabled) notes.push("Discovery is off for this launch.");
-    else if (!state.relayAddr || data.directory_status === "withdrawn") {
-      if (data.directory_status === "withdrawn") {
-        notes.push("The publisher withdrew all recommendations from this private router list. Saved routers and LAN discovery settings are unchanged.");
-      } else if (data.directory_status === "invalid") notes.push("The router list is invalid or expired.");
-      else if (data.recommendations) notes.push("Trying trusted routers automatically.");
-      else notes.push("No recommended routers are available. You can enter a host below.");
-      if (data.lan_enabled && !nearby.length) notes.push("Looking for nearby routers.");
-    }
+    else notes.push(routerListStatus(data, nearby.length > 0));
     if (nearby.length) notes.push("Only approve a nearby router after checking its fingerprint with the operator.");
     if (data.single_relay && !data.active_strict) notes.push("A single-router path can expose more traffic metadata to one operator.");
     el("network-status").textContent = notes.join(" ");

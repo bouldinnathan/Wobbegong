@@ -21,10 +21,14 @@ const LIST_FILE: &str = "router-directory.json";
 const DOMAIN: &[u8] = b"wbg.v1.router-directory\0";
 const MAX_LIFETIME_SECS: u64 = 24 * 60 * 60;
 const MAX_ROUTERS: usize = 8;
+const NOT_YET_VALID: &str = "The list is not valid yet. Check both clocks and the issue time.";
+const EXPIRED: &str = "The list expired. Check the clock and request a current signed list.";
 
 pub(crate) struct Directory {
     pub(crate) status: &'static str,
     pub(crate) pins: Vec<String>,
+    pub(crate) remaining_seconds: Option<u64>,
+    pub(crate) excluded: usize,
 }
 
 #[derive(Deserialize)]
@@ -97,23 +101,29 @@ fn current_time() -> Result<u64, &'static str> {
 }
 
 pub(crate) fn load(dir: &Path) -> Directory {
-    match read_verified(dir) {
-        Ok(Some(list)) => Directory {
-            status: if list.pins.is_empty() {
-                "withdrawn"
-            } else {
-                "ready"
-            },
-            pins: list.pins,
-        },
-        Ok(None) => Directory {
-            status: "absent",
-            pins: Vec::new(),
-        },
-        Err(_) => Directory {
-            status: "invalid",
-            pins: Vec::new(),
-        },
+    let status = match read_verified(dir) {
+        Ok(Some(list)) => {
+            return Directory {
+                status: if list.pins.is_empty() {
+                    "withdrawn"
+                } else {
+                    "ready"
+                },
+                pins: list.pins,
+                remaining_seconds: Some(list.remaining_seconds),
+                excluded: 0,
+            };
+        }
+        Ok(None) => "absent",
+        Err(EXPIRED) => "expired",
+        Err(NOT_YET_VALID) => "not_yet_valid",
+        Err(_) => "invalid",
+    };
+    Directory {
+        status,
+        pins: Vec::new(),
+        remaining_seconds: None,
+        excluded: 0,
     }
 }
 
@@ -178,10 +188,10 @@ fn validate(directory: DirectoryBody, now: u64) -> Result<VerifiedDirectory, &'s
         return Err("The signed time window must be positive and at most 24 hours.");
     }
     if now < directory.issued_at {
-        return Err("The list is not valid yet. Check both clocks and the issue time.");
+        return Err(NOT_YET_VALID);
     }
     if now >= directory.expires_at {
-        return Err("The list expired. Check the clock and request a current signed list.");
+        return Err(EXPIRED);
     }
     if directory.withdraw_all {
         if !directory.routers.is_empty() {
@@ -451,10 +461,21 @@ mod tests {
     #[test]
     fn only_the_trusted_signer_can_authorize_current_recommendations() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(load(dir.path()).status, "absent");
+        let inactive = |expected| {
+            let list = load(dir.path());
+            assert_eq!(list.status, expected);
+            assert!(list.pins.is_empty());
+            assert_eq!(list.remaining_seconds, None);
+            assert_eq!(list.excluded, 0);
+        };
+        inactive("absent");
         let specs = [RouteHop::new("192.168.1.7:19410", [7; 32]).to_peer_spec()];
         super::install_test_directory(dir.path(), &specs);
-        assert_eq!(load(dir.path()).pins, specs);
+        let ready = load(dir.path());
+        assert_eq!(ready.status, "ready");
+        assert_eq!(ready.pins, specs);
+        assert_eq!(ready.excluded, 0);
+        assert!(matches!(ready.remaining_seconds, Some(1..=3600)));
         let (count, remaining) = check_router_directory(dir.path()).unwrap();
         assert_eq!(count, 1);
         assert!((1..=3600).contains(&remaining));
@@ -474,11 +495,22 @@ mod tests {
         );
         let modified = String::from_utf8(list).unwrap().replace("site-0", "site-1");
         assert!(verify(key.as_bytes(), modified.as_bytes(), body.issued_at).is_err());
+        let now = body.issued_at;
+        body.issued_at = now + 600;
+        write_test_pair(dir.path(), sign(&body));
+        inactive("not_yet_valid");
+        body.issued_at = now - 600;
+        body.expires_at = now;
+        let (trusted, expired) = sign(&body);
+        write_test_pair(dir.path(), (trusted, expired.clone()));
+        inactive("expired");
+        write_test_pair(dir.path(), (sign(&body).0, expired));
+        inactive("invalid");
         body.expires_at = body.issued_at + MAX_LIFETIME_SECS + 1;
         let (key, list) = sign(&body);
         assert!(verify(key.as_bytes(), &list, body.issued_at).is_err());
         std::fs::write(dir.path().join(LIST_FILE), [0; 4097]).unwrap();
-        assert_eq!(load(dir.path()).status, "invalid");
+        inactive("invalid");
     }
 
     #[cfg(target_os = "linux")]
@@ -534,7 +566,10 @@ mod tests {
         assert_eq!(check_router_directory(profile).unwrap().0, 0);
         stage(&current);
         assert!(install_router_directory(profile, issue).is_err_and(|e| e.contains("older")));
-        assert_eq!(load(profile).status, "withdrawn");
+        let withdrawn = load(profile);
+        assert_eq!(withdrawn.status, "withdrawn");
+        assert!(withdrawn.pins.is_empty());
+        assert!(matches!(withdrawn.remaining_seconds, Some(1..=3600)));
         next.issued_at = withdrawal.issued_at + 1;
         stage(&sign_with(&signer, &next).1);
         assert_eq!(install_router_directory(profile, issue), Ok(true));

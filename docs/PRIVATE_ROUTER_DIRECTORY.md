@@ -171,6 +171,28 @@ client rechecks recommendations every few seconds and before admission.
 Replacing the list withdraws removed temporary connections. Revoking a
 directory entry does not override a separate manual approval.
 
+## Understand a private connection problem
+
+In development builds, open **Mesh and routers** on a client or run
+`wbg router links` on the router. The private list summary shows the time
+left on a verified list and counts live outgoing tunnels to eligible peers.
+It skips this device’s own entry. Check the failure reason before changing
+settings.
+
+| What you see | What to do |
+| --- | --- |
+| Expired or not valid yet | Check the clock on both devices. Ask the publisher for a current signed list. |
+| Cannot verify the list | Check the file permissions and verify the publisher key independently. |
+| Excluded by local rules | Ask the administrator which routers this device can use. Keep the restrictions in place. |
+| Timed out or unreachable | Check the network or VPN, the router’s availability and the firewall for its listed TCP port. |
+| Connection refused | Confirm Wobbegong is running as a router on that host and port. |
+| Identity verification failed | Confirm the port and router fingerprint with the operator through a separate trusted channel. |
+
+The summary uses existing connection attempts. It can show one working
+router and a failed attempt to another. The reasons describe the group
+and omit individual addresses. A connected tunnel alone cannot confirm
+that another router allows return traffic or that a DM arrived.
+
 ## Run a router with a private list
 
 This option requires a development build newer than Linux v0.1.3.

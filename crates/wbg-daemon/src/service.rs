@@ -1411,11 +1411,16 @@ impl DaemonCore {
         while let Some(link) = probes.next().await {
             links.push(link);
         }
+        let directory_connections = match &directory {
+            Some(list) => self.directory_connections(list).await,
+            None => serde_json::Value::Null,
+        };
         Ok(json!({
             "links": links,
             "activity": self.overlay.router_activity().await,
             "upstream_retry": upstream_retry,
             "directory_status": directory.map(|d| d.status),
+            "directory_connections": directory_connections,
             "outgoing_connected": outgoing_connected,
             "incoming_observed": !live.is_empty(),
         }))

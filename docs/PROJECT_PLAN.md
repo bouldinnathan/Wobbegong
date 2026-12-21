@@ -384,6 +384,12 @@ the router identity and the client reconnected on TCP 19410.
 - [x] NET-06 [released] Separate discovery, key verification and admission. Bound peer selection and let optional LAN discovery fail without blocking other routes.
 - [ ] NET-07 Publish a signed, expiring list of ready-to-use routers from independent operators. Include verified identities and addresses. Check availability, rotate keys and remove revoked or expired entries. Keep the first-router path usable without the list. Development builds provide [offline signing and local validation](PRIVATE_ROUTER_DIRECTORY.md#prepare-a-private-list-offline) for private lists only.
 
+Development clients and routers show [private list diagnostics](PRIVATE_ROUTER_DIRECTORY.md#understand-a-private-connection-problem).
+The summary separates time validity, policy exclusions, live tunnels and
+recent connection failures. Local trials covered a wrong router key alongside
+a working DM route, replacing the list and excluding all destinations.
+Independent public operators and availability checks are still needed.
+
   The Linux development CLI can [rotate a private list signer](PRIVATE_ROUTER_DIRECTORY.md#rotate-a-private-directory-signer)
   with the profile stopped. A signed replacement must be newer than the
   current issue. An interrupted key change leaves mismatched files unusable.

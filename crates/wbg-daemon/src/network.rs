@@ -1,6 +1,6 @@
 //! Local routing preferences and best-effort router selection. LAN replies
 //! are UI suggestions only. Only independently authorized pins can be dialed.
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{self, Read};
 use std::path::Path;
 use std::sync::Arc;
@@ -39,6 +39,8 @@ struct PathWatch {
 #[derive(Default)]
 struct Diagnostics {
     paths: HashMap<String, ForwardingStatus>,
+    // Last failed automatic dial for each current pin. Never return the pins.
+    directory_failures: HashMap<String, &'static str>,
     stalled: HashSet<([u8; 32], [u8; 32])>,
     last_success: Option<u64>,
     failure: Option<(u64, ForwardingStatus)>,
@@ -442,10 +444,15 @@ impl DaemonCore {
 
     fn permitted_directory(&self, dir: &Path) -> Directory {
         let mut directory = router_directory::load(dir);
+        let listed = directory.pins.len();
         directory.pins.retain(|pin| {
             RouteHop::from_peer_spec(pin)
                 .is_ok_and(|hop| self.overlay.mesh_router_allowed(&hop.hop_pk))
         });
+        directory.excluded = listed - directory.pins.len();
+        if listed > 0 && directory.pins.is_empty() {
+            directory.status = "excluded";
+        }
         directory
     }
 
@@ -464,7 +471,49 @@ impl DaemonCore {
         Directory {
             status: "disabled",
             pins: Vec::new(),
+            remaining_seconds: None,
+            excluded: 0,
         }
+    }
+
+    /// Read existing authenticated tunnels and automatic dial outcomes only.
+    /// No probe, address lookup or permission changes on a status request.
+    pub(super) async fn directory_connections(&self, directory: &Directory) -> Value {
+        if directory.status == "disabled" {
+            return Value::Null;
+        }
+        let mut disconnected = Vec::new();
+        let mut connected = 0_usize;
+        let mut excluded = directory.excluded;
+        let mut self_listed = false;
+        for spec in &directory.pins {
+            let Ok(hop) = RouteHop::from_peer_spec(spec) else {
+                continue;
+            };
+            if hop.hop_pk == self.overlay.hop_public_key() {
+                self_listed = true;
+            } else if !self.config.peer_spec_allowed(spec) {
+                excluded += 1;
+            } else if self.overlay.has_live_relay_tunnel(&hop).await {
+                connected += 1;
+            } else {
+                disconnected.push(spec);
+            }
+        }
+        let history = self.network.diagnostics.lock().await;
+        let mut reasons = BTreeSet::new();
+        let mut failed = 0_usize;
+        for spec in &disconnected {
+            if let Some(reason) = history.directory_failures.get(*spec) {
+                reasons.insert(*reason);
+                failed += 1;
+            }
+        }
+        json!({
+            "eligible": connected + disconnected.len(), "connected": connected,
+            "failed": failed, "failure_reasons": reasons, "excluded": excluded,
+            "self_listed": self_listed, "remaining_seconds": directory.remaining_seconds,
+        })
     }
 
     pub(crate) async fn network_status(&self) -> Result<Value> {
@@ -473,6 +522,7 @@ impl DaemonCore {
         let prefs = saved.as_ref().unwrap_or(&self.network.active);
         let relays = self.client_routers().await;
         let directory = self.recommendations();
+        let directory_connections = self.directory_connections(&directory).await;
         let lan_enabled = !self.overlay.mesh_restricted()
             && self.discovery_allowed()
             && relays.is_empty()
@@ -531,6 +581,7 @@ impl DaemonCore {
             "nearby": nearby,
             "recommendations": directory.pins.len(),
             "directory_status": directory.status,
+            "directory_connections": directory_connections,
             "single_relay": (relays.len() == 1 &&
                 history.paths.get(&relays[0].addr) != Some(&ForwardingStatus::Available)) ||
                 self.network.degraded.load(Ordering::Relaxed),
@@ -592,6 +643,8 @@ impl DaemonCore {
                             }
                         }
                         previous = directory.pins;
+                        core.network.diagnostics.lock().await.directory_failures
+                            .retain(|spec, _| previous.contains(spec));
                         if core.config.private_router_directory {
                             // Router profiles have no vault. The directory is
                             // their only source of outbound connection pins.
@@ -695,19 +748,38 @@ impl DaemonCore {
                     }
                     Ok(())
                 };
-                let result = if check().is_ok() {
-                    self.overlay
+                let result = match check() {
+                    Ok(()) => self
+                        .overlay
                         .connect_discovered_relay_checked(pin, |_| check())
                         .await
-                        .is_ok()
-                } else {
-                    false
+                        .map(|_| ()),
+                    Err(err) => Err(err),
                 };
                 (pin, result)
             });
         }
-        while let Some((pin, connected)) = attempts.next().await {
+        while let Some((pin, result)) = attempts.next().await {
+            let connected = result.is_ok();
             retries.record(pin.clone(), connected);
+            {
+                let mut history = self.network.diagnostics.lock().await;
+                // A canceled session or a policy change is not a failed handshake.
+                if let Err(err @ DaemonError::Overlay(_)) = result {
+                    let reason = match err.during_relay_setup().http_status().2 {
+                        code @ ("relay_timeout"
+                        | "relay_connection_refused"
+                        | "relay_unreachable"
+                        | "relay_verification_failed"
+                        | "relay_not_router"
+                        | "relay_connection_interrupted") => code,
+                        _ => "unknown",
+                    };
+                    history.directory_failures.insert(pin.clone(), reason);
+                } else {
+                    history.directory_failures.remove(pin);
+                }
+            }
             if connected && !self.config.private_router_directory {
                 let _ = self.reconcile_primary_relay(None, false).await;
                 self.outbox_notify.notify_one();
@@ -811,6 +883,9 @@ mod tests {
         );
         let status = a.core.router_links(None).await.unwrap();
         assert_eq!(status["directory_status"], "ready");
+        assert_eq!(status["directory_connections"]["connected"], 1);
+        assert_eq!(status["directory_connections"]["eligible"], 1);
+        assert_eq!(status["directory_connections"]["self_listed"], false);
         assert_eq!(status["outgoing_connected"], true);
         assert_eq!(status["incoming_observed"], false);
         assert_eq!(
@@ -851,6 +926,11 @@ mod tests {
         std::fs::remove_file(a_dir.join("router-directory.json")).unwrap();
         assert_eq!(a.core.recommendations().status, "invalid");
         assert!(a.overlay().peers().await.is_empty());
+        install_test_directory(&a_dir, &[a.peer_spec()]);
+        let own = a.core.router_links(None).await.unwrap();
+        assert_eq!(own["directory_connections"]["self_listed"], true);
+        assert_eq!(own["directory_connections"]["eligible"], 0);
+        assert_eq!(own["directory_connections"]["failed"], 0);
         wait_for_relay(&b, &west.peer_spec()).await;
         for node in [a, b, east, west] {
             node.shutdown().await;
@@ -880,10 +960,49 @@ mod tests {
         assert_eq!(status["single_relay"], true);
         assert_eq!(status["directory_status"], "ready");
         exchange_text(&alice, &alice_id, &bob, &bob_id).await;
+        let status = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let status = alice.core.network_status().await.unwrap();
+                if status["directory_connections"]["failed"] == 1 {
+                    break status;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("the second endpoint rejected the wrong pin");
+        let report = &status["directory_connections"];
+        assert_eq!(report["eligible"], 2);
+        assert_eq!(report["connected"], 1);
+        assert_eq!(
+            report["failure_reasons"],
+            json!(["relay_verification_failed"])
+        );
+        assert!(report["remaining_seconds"].as_u64().unwrap() > 0);
+        assert!(!report.to_string().contains(&second.listen_addr_string()));
         assert!(read_saved_relays(&alice_dir).unwrap().is_empty());
         install_test_directory(&alice_dir, &[second.peer_spec()]);
         alice.core.network.wake.notify_one();
         wait_for_relay(&alice, &second.peer_spec()).await;
+        let status = alice.core.network_status().await.unwrap();
+        assert_eq!(status["directory_connections"]["failed"], 0);
+        assert_eq!(
+            status["directory_connections"]["failure_reasons"],
+            json!([])
+        );
+        alice
+            .overlay()
+            .set_mesh_access(wbg_overlay::MeshAccess::restricted(
+                vec![relay.overlay().hop_public_key()],
+                vec![],
+            ))
+            .await;
+        let status = alice.core.network_status().await.unwrap();
+        assert_eq!(status["directory_status"], "excluded");
+        assert_eq!(status["directory_connections"]["excluded"], 1);
+        assert_eq!(status["directory_connections"]["eligible"], 0);
+        assert_eq!(status["directory_connections"]["connected"], 0);
+        assert_eq!(status["lan_enabled"], false);
         alice.shutdown().await;
         bob.shutdown().await;
         second.shutdown().await;

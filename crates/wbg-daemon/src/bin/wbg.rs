@@ -1124,6 +1124,10 @@ fn print_router_activity(result: &serde_json::Value) {
         activity["reconnecting_tunnels"],
         activity["reconnect_attempts_since_start"]
     );
+    // Directory mode has its own guidance, including withdrawals and expiry.
+    if result["directory_status"].is_string() && result["directory_status"] != "disabled" {
+        return;
+    }
     match result["upstream_retry"].as_str() {
         Some("awaiting_upstream") => {
             println!("Waiting for the pinned upstream. The router retries automatically.");
@@ -1260,6 +1264,68 @@ fn router_withdraw_command(data_dir: &Path, args: &[String]) -> Result<ExitCode,
     Ok(ExitCode::SUCCESS)
 }
 
+fn private_router_list_note(result: &Value) -> Option<String> {
+    let status = result["directory_status"].as_str()?;
+    let details = &result["directory_connections"];
+    let mut note = match status {
+        "ready" => "Private router list verified.",
+        "absent" => "Running independently. To connect to other routers, verify the publisher key through a trusted channel and install this group's signed list.",
+        "withdrawn" => "The publisher withdrew all recommendations. Saved approvals remain. Return forwarding requires a new signed list.",
+        "expired" => "The private router list expired. Check the clock and ask the publisher for a fresh signed list.",
+        "not_yet_valid" => "The private router list is not yet valid. Check the clock. The router checks the list again automatically.",
+        "excluded" => "Local mesh policy excludes all entries on the private router list. Review allowed router keys with the administrator.",
+        "disabled" => return None,
+        _ => "Private router list unavailable. Check its signature, expiry, file permissions and the system clock.",
+    }.to_owned();
+    if let Some(remaining) = details["remaining_seconds"].as_u64() {
+        let _ = write!(note, " Expires in {remaining}s.");
+    }
+    if let Some(excluded @ 1..) = details["excluded"].as_u64() {
+        let noun = if excluded == 1 { "entry" } else { "entries" };
+        let _ = write!(note, " Local rules exclude {excluded} {noun}.");
+    }
+    if status == "ready" {
+        match (details["eligible"].as_u64(), details["connected"].as_u64(), details["failed"].as_u64()) {
+            (Some(0), _, _) if details["self_listed"] == true => note.push_str(
+                " Only this router is eligible. To connect to a peer, ask the publisher to include another permitted router."
+            ),
+            (Some(0), _, _) => note.push_str(
+                " No permitted destination. Check this profile's network settings with the administrator."
+            ),
+            (Some(eligible), Some(connected), Some(failed)) => {
+                let _ = write!(note, " Connected to {connected} of {eligible} eligible peers.");
+                if failed > 0 {
+                    let noun = if failed == 1 { "router" } else { "routers" };
+                    let _ = write!(note, " The last connection attempt failed for {failed} {noun}.");
+                    let reasons = details["failure_reasons"].as_array();
+                    let mut explained = false;
+                    for code in [
+                        "relay_timeout", "relay_connection_refused", "relay_unreachable",
+                        "relay_verification_failed", "relay_not_router", "relay_connection_interrupted",
+                    ] {
+                        if reasons.is_some_and(|list| list.iter().any(|value| value == code)) {
+                            let _ = write!(note, "\n{}", relay_setup_guidance(code));
+                            explained = true;
+                        }
+                    }
+                    if !explained {
+                        note.push_str(" Check the network and confirm the addresses and keys with the publisher.");
+                    }
+                }
+                if connected < eligible {
+                    note.push_str(" The router retries automatically when a slot is available.");
+                }
+            }
+            _ => match result["upstream_retry"].as_str() {
+                Some("directory") => note.push_str(" The router automatically checks and retries signed directory entries."),
+                Some("awaiting_directory") => note.push_str(" Waiting for a permitted upstream in the signed directory."),
+                _ => {}
+            },
+        }
+    }
+    Some(note)
+}
+
 fn router_links_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, String> {
     const LINKS: &str = "/api/v1/host/router-links";
     let (wanted, supplied) = match args {
@@ -1285,18 +1351,8 @@ fn router_links_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, St
         .ok_or("Could not list router links. Check the router service and its saved approvals.")?;
     if wanted.is_none() {
         print_router_activity(&result);
-        match result["directory_status"].as_str() {
-            Some("ready") => println!("Private router list verified."),
-            Some("withdrawn") => println!(
-                "The publisher withdrew all recommendations from this private router list. Saved approvals remain, but return forwarding requires a new signed list."
-            ),
-            Some("absent") => println!(
-                "Running independently. Add a signed router list and its trusted publisher key to connect."
-            ),
-            Some(_) => println!(
-                "Private router list unavailable. Check its signature, expiry, permissions and the system clock."
-            ),
-            None => {}
+        if let Some(note) = private_router_list_note(&result) {
+            println!("{note}");
         }
         if let (Some(outgoing), Some(incoming)) = (
             result["outgoing_connected"].as_bool(),
@@ -1413,8 +1469,12 @@ fn router_links_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, St
         if supplied.is_some() {
             return Err("No matching router needs this change. Check 'wbg router links'.".into());
         }
-        if result["directory_status"] == "withdrawn" {
-            println!("No matching incoming router links. Ask the publisher for a new signed list.");
+        if result["directory_status"].is_string() && result["directory_status"] != "disabled" {
+            if wanted.is_some() {
+                println!(
+                    "No matching incoming router links. Check the private list with 'wbg router links'."
+                );
+            }
         } else {
             println!(
                 "No matching incoming router links. For a new link, update both routers and configure this router as the other router's upstream."
@@ -3374,4 +3434,33 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+#[test]
+fn private_router_list_distinguishes_self_failure_and_expiry() {
+    let mut report = json!({
+        "directory_status": "ready", "upstream_retry": "awaiting_directory",
+        "directory_connections": {"eligible": 0, "connected": 0, "failed": 0,
+            "excluded": 1, "self_listed": true, "remaining_seconds": 47}
+    });
+    let note = private_router_list_note(&report).unwrap();
+    assert!(note.contains("Only this router") && note.contains("47s"));
+    assert!(note.contains("exclude 1 entry") && !note.contains("retries"));
+    report["directory_connections"]["eligible"] = json!(2);
+    report["directory_connections"]["connected"] = json!(1);
+    report["directory_connections"]["failed"] = json!(1);
+    let note = private_router_list_note(&report).unwrap();
+    assert!(note.contains("1 of 2") && note.contains("failed for 1 router"));
+    assert!(!note.contains("timed out"));
+    report["directory_connections"]["failure_reasons"] = json!(["relay_timeout", "untrusted-text"]);
+    let note = private_router_list_note(&report).unwrap();
+    assert!(note.contains("timed out") && !note.contains("untrusted-text"));
+    report["directory_connections"]["failure_reasons"] = json!(["relay_verification_failed"]);
+    let note = private_router_list_note(&report).unwrap();
+    assert!(note.contains("fingerprint") && !note.contains("timed out"));
+    report["directory_status"] = json!("expired");
+    report["directory_connections"] = Value::Null;
+    let note = private_router_list_note(&report).unwrap();
+    assert!(note.contains("expired") && !note.contains("Waiting"));
+    assert!(private_router_list_note(&json!({})).is_none());
 }
