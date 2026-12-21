@@ -245,9 +245,11 @@
     const known = maxReceiptState(state.pendingReceipts.get(messageId), target?.receipt_state);
     const receipt = maxReceiptState(known, incoming);
     state.pendingReceipts.set(messageId, receipt);
-    const changed = target && target.receipt_state !== receipt;
-    if (changed) target.receipt_state = receipt;
-    return { receipt, changed };
+    if (target && target.receipt_state !== receipt) {
+      target.receipt_state = receipt;
+      refreshDmReceipt(target);
+    }
+    return receipt;
   }
 
   function receiptDetails(receipt, retryUnavailable, held = false) {
@@ -1102,7 +1104,7 @@
       renderSidebar();
       renderThreadDrawer();
     }
-    renderTimeline();
+    if (scope.kind === "channel" || history.deferredMessages) renderTimeline();
     if (scope.kind === "dm") {
       await acknowledgeUnreadDmMessages(scope.id, state.messagesByScope.get(key) || []);
     }
@@ -4734,8 +4736,9 @@
           if (state.mediaSession === session) {
             updated = true;
             const saved = findMessageById(msg.message_id);
-            if (saved) {
+            if (saved && saved.receipt_state !== "ReadByRecipient") {
               saved.receipt_state = "ReadByRecipient";
+              refreshDmReceipt(saved);
             }
           }
         } catch (_err) {
@@ -4747,9 +4750,6 @@
     }
     if (updated && state.mediaSession === session) {
       void refreshDmUnreadCounts();
-      if (state.dmHistory === history && state.navMode === "dm" && state.activeContactId === contactId) {
-        renderTimeline();
-      }
     }
   }
 
@@ -5083,6 +5083,8 @@
           renderCommonsLinkPreview();
           renderTimeline();
           acknowledgeUnreadDmMessages(msg.scope_id, [msg]);
+        } else if (state.dmHistory?.contactId === msg.scope_id && state.dmHistory.messageIds.has(msg.message_id)) {
+          state.dmHistory.deferredMessages = true;
         }
         if (isBrandNew) {
           if (msg.sender_id !== state.account?.account_id && !msg.deleted) {
@@ -5100,11 +5102,10 @@
       const rawReceipt = data.state || data.receipt_state;
       if (data.message_id && rawReceipt) {
         const msgIdStr = String(data.message_id);
-        const { receipt, changed } = recordDmReceipt(msgIdStr, rawReceipt);
+        const receipt = recordDmReceipt(msgIdStr, rawReceipt);
         if (data.local_read !== true && receipt !== "QueuedLocal") {
           refreshPendingDms(msgIdStr, receipt);
         }
-        if (changed) renderTimeline();
       }
     } else if (eventName === "channel_message") {
       const chId = data.channel_id || data.scope_id;
@@ -11202,16 +11203,13 @@
         throw new Error("Invalid pending delivery page");
       }
       const rows = [];
-      let timelineChanged = false;
       view.receipts.clear();
       for (const message of page.messages) {
-        const { receipt, changed } = recordDmReceipt(message.message_id, message.receipt_state);
-        if (changed) timelineChanged = true;
+        const receipt = recordDmReceipt(message.message_id, message.receipt_state);
         if (RECEIPT_RANK[receipt] >= RECEIPT_RANK.DeliveredToRecipient) continue;
         view.receipts.set(message.message_id, receipt);
         rows.push(buildPendingDmRow(message, receipt, view, before));
       }
-      if (timelineChanged) renderTimeline();
       list.replaceChildren(...rows);
       view.next = page.next_before || null;
       older.classList.toggle("hidden", !view.next);
@@ -11631,6 +11629,55 @@
     return button;
   }
 
+  function setDmReceiptBadge(badge, msg) {
+    const unconfirmed = msg.sender_id === state.account?.account_id &&
+      RECEIPT_RANK[msg.receipt_state] < RECEIPT_RANK.DeliveredToRecipient;
+    const stage = receiptDetails(msg.receipt_state, unconfirmed && msg.retry_pending === false, unconfirmed && msg.retry_held);
+    badge.className = "receipt-badge receipt-" + msg.receipt_state;
+    badge.textContent = stage.label;
+    badge.title = stage.hint;
+    badge.setAttribute("aria-label", stage.label + ". " + stage.hint);
+    return unconfirmed;
+  }
+
+  // A receipt changes only the badge and delivery actions. Leave playing
+  // media and editors attached, and coalesce changes while the tab is hidden.
+  function refreshDmReceipt(msg, cards = null) {
+    if (offlineDm?.id === msg.message_id && !currentOfflineDm(offlineDm)) closeModals();
+    const history = state.dmHistory;
+    if (msg.deleted || msg.scope_kind !== "dm" || state.navMode !== "dm" ||
+        state.activeContactId !== msg.scope_id || history?.contactId !== msg.scope_id ||
+        !history.messageIds.has(msg.message_id)) return;
+    if (document.hidden) {
+      (history.deferredReceipts ??= new Set()).add(msg.message_id);
+      return;
+    }
+    const card = cards ? cards.get(msg.message_id) :
+      Array.from(el("message-timeline").children).find(node => node.dataset.messageId === msg.message_id);
+    const badge = card?.querySelector(".receipt-badge");
+    if (!badge) return;
+    if (!setDmReceiptBadge(badge, msg)) card.querySelector("[data-dm-retry]")?.remove();
+    if (offlineDmContactId === msg.scope_id) {
+      const actions = card.querySelector(".msg-actions");
+      const previous = actions?.querySelector("[data-offline-dm]");
+      if (actions && previous?.dataset.offlineDm !== offlineDmKind(msg)) {
+        previous?.remove();
+        appendOfflineDmAction(actions, msg);
+      }
+    }
+  }
+
+  function resumeDmReceipts() {
+    const history = state.dmHistory;
+    if (!history?.deferredReceipts || state.navMode !== "dm" || history.contactId !== state.activeContactId) return;
+    const pending = history.deferredReceipts;
+    history.deferredReceipts = null;
+    const cards = new Map(Array.from(el("message-timeline").children, card => [card.dataset.messageId, card]));
+    for (const msg of state.messagesByScope.get(scopeKey("dm", history.contactId)) || []) {
+      if (pending.has(msg.message_id)) refreshDmReceipt(msg, cards);
+    }
+  }
+
   function buildMessageCard(msg, allMessages, options) {
     const inThreadDrawer = Boolean(options && options.inThreadDrawer);
     const listId = !inThreadDrawer ? "message-timeline" :
@@ -11685,12 +11732,8 @@
     }
 
     if (msg.scope_kind === "dm" && !msg.deleted) {
-      const unconfirmed = isMine && RECEIPT_RANK[msg.receipt_state] < RECEIPT_RANK.DeliveredToRecipient;
-      const retryUnavailable = unconfirmed && msg.retry_pending === false;
-      const stage = receiptDetails(msg.receipt_state, retryUnavailable, unconfirmed && msg.retry_held);
-      const badge = makeEl("span", "receipt-badge receipt-" + msg.receipt_state, stage.label);
-      badge.title = stage.hint;
-      badge.setAttribute("aria-label", stage.label + ". " + stage.hint);
+      const badge = makeEl("span");
+      const unconfirmed = setDmReceiptBadge(badge, msg);
       authorRow.appendChild(badge);
       if (unconfirmed && msg.retry_pending === true && !msg.retry_held) {
         const retry = makeEl("button", "btn btn-xs btn-secondary", "Retry delivery");
@@ -11998,6 +12041,10 @@
     const nearBottom = height - top - (timeline.clientHeight || 0) < 32;
     const scope = currentScope();
     const history = scope?.kind === "dm" ? state.dmHistory : null;
+    if (history) {
+      history.deferredMessages = false;
+      history.deferredReceipts = null;
+    }
     const view = scope ? JSON.stringify([scope.kind, scope.id, history?.anchor ?? null]) : "";
     const sameView = scope?.kind === "dm" && timeline.dataset.view === view;
     if (!sameView) clearDmSeedHints();
@@ -19809,6 +19856,7 @@
         if (offlineSaveView) void updateOfflineSaves(offlineSaveView);
         renderCallCamera();
         if (!state.network || !state.relayAddr || needsNetworkPoll()) void refreshNetwork("poll");
+        resumeDmReceipts();
         void markVisibleConversationRead();
         void refreshDmUnreadCounts();
       }

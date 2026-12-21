@@ -2493,6 +2493,13 @@ class FakeElement {
   }
   contains(node) { return this === node || this.children.some((child) => child.contains?.(node)); }
   scrollIntoView(options) { this.scrolledIntoView = options; }
+  querySelector(sel) {
+    if (sel === ".receipt-badge" || sel === ".msg-actions") {
+      return findNodes(this, node => node.classList?.contains(sel.slice(1)))[0] || null;
+    }
+    const key = sel === "[data-dm-retry]" ? "dmRetry" : sel === "[data-offline-dm]" ? "offlineDm" : null;
+    return key ? findNodes(this, node => node.dataset?.[key] !== undefined)[0] || null : null;
+  }
   querySelectorAll(sel) {
     if (sel === "button") {
       return findNodes(this, (node) => node.tagName === "BUTTON");
@@ -5053,17 +5060,32 @@ if (openPendingDms.disabled || pendingDmsModal.classList.contains("hidden") ||
     !collectText(pendingDmsList).includes("Storage and delivery are unconfirmed")) {
   throw new Error("A local forwarding attempt cannot promise storage or delivery");
 }
-const sendPendingReceipt = async (state) => {
+const sendPendingReceipt = async (state, message_id = "seed-pending-dm") => {
   const result = await window.fetch("/api/v1/fixture/dm-receipt", {
     method: "POST", headers: { "X-Wbg-Ui-Request": "1", "Content-Type": "application/json" },
-    body: JSON.stringify({ message_id: "seed-pending-dm", state }),
+    body: JSON.stringify({ message_id, state }),
   });
   if (!result.ok) throw new Error("Could not send the pending receipt fixture");
 };
 // The pending endpoint still returns an old forwarding attempt after the live receipt.
+const beforeHiddenReceipt = pendingCard();
+const mediaCard = () => dmTimeline.children.find(card => card.dataset.messageId === "seed-read-msg-1");
+const beforeHiddenMedia = mediaCard();
+document.hidden = true;
+await document.dispatch("visibilitychange");
 await sendPendingReceipt("StoredRemotely");
+await waitForUi(() => hasBadge(pendingDmsList, "Stored remotely"), "A hidden tab must still process receipts");
+if (pendingCard() !== beforeHiddenReceipt || !hasBadge(pendingCard(), "Forwarding attempted") ||
+    !beforeHiddenMedia || mediaCard() !== beforeHiddenMedia) {
+  throw new Error("A receipt must not redraw the hidden conversation");
+}
+document.hidden = false;
+await document.dispatch("visibilitychange");
 await waitForUi(() => hasBadge(pendingCard(), "Stored remotely") && hasBadge(pendingDmsList, "Stored remotely"),
   "A storage acknowledgement must survive a stale pending page");
+if (pendingCard() !== beforeHiddenReceipt || mediaCard() !== beforeHiddenMedia || readCalls.length) {
+  throw new Error("Returning without unread messages must update receipts without replacing cards or sending reads");
+}
 if (!collectText(pendingDmsList).includes("expire") || !collectText(pendingDmsList).includes("Delivery is still unconfirmed") ||
     !collectText(pendingCard()).includes("Retry delivery") || pendingDmActions("Retry delivery").length !== 1) {
   throw new Error("Stored copies can expire and still need delivery retries");
@@ -5122,6 +5144,8 @@ if (pendingDmRequests.at(-1)?.before !== pendingDmCursor || pendingDmsList.child
 }
 await byId.get("btn-close-pending-dms").click();
 
+const beforeOtherReceipt = mediaCard();
+await sendPendingReceipt("accepted_by_carrier", "pending-navigator-dm");
 holdPendingDms = true;
 releasePendingDms = null;
 const originalPendingLoad = openPendingDms.click();
@@ -5130,6 +5154,9 @@ const releaseOldPendingPage = releasePendingDms;
 confirmedPendingDms.add("seed-pending-dm");
 await sendPendingReceipt("DeliveredToRecipient");
 await waitForUi(() => hasBadge(pendingCard(), "Delivered"), "The recipient receipt must reach the browser");
+if (!beforeOtherReceipt || mediaCard() !== beforeOtherReceipt || collectText(pendingCard()).includes("Retry delivery")) {
+  throw new Error("Other chats and visible receipts must leave media attached and retire the delivered message’s retry");
+}
 holdPendingDms = true;
 releasePendingDms = null;
 releaseOldPendingPage();
