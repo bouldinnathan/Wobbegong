@@ -2204,6 +2204,7 @@
   }
 
   function openModal(modalId) {
+    cancelSignupPreview?.();
     clearSpaceDialogs();
     if (activeModal === el("modal-mesh")) clearMeshInputs();
     if (state.spaceInviteScope) clearSpaceInviteReview();
@@ -2527,7 +2528,6 @@
     el("removed-contacts").open = false;
     el("removed-contacts-list").replaceChildren();
     el("removed-contacts-status").textContent = "";
-    el("modal-create-passphrase").value = "";
     clearPublicHandle();
     clearRequestLimits();
     clearProfileDiskUse();
@@ -3285,6 +3285,7 @@
 
   function purgeUnlockedClientState() {
     coveredScope = null;
+    resetSignupForm?.();
     clearMeshInputs();
     clearSpaceDialogs();
     setSpaceInvitations([]);
@@ -3443,7 +3444,7 @@
         hint.classList.toggle("hidden", !state.relayPreviewEnabled);
       }
       if (androidWebView) {
-        for (const id of ["gate-create-domain-label", "gate-create-domain", "modal-create-domain"]) {
+        for (const id of ["gate-create-domain-label", "gate-create-domain"]) {
           el(id).classList.toggle("hidden", !state.relayPreviewEnabled);
         }
         el("android-account-network").classList.toggle("hidden", state.relayPreviewEnabled);
@@ -3461,6 +3462,7 @@
       state.vaultUnlockError = null;
     }
     state.vaultStatus = vaultStatus;
+    if (vaultStatus !== "missing" || state.unlocked) cancelSignupPreview?.();
     if (status.listen_addr) {
       state.listenAddr = String(status.listen_addr);
     }
@@ -17952,6 +17954,8 @@
   }
 
   let resetHomeRelayForm;
+  let resetSignupForm;
+  let cancelSignupPreview;
 
   // Keep enrollment and relay selection on the same proof and recovery path.
   function bindRelayForm(formId, inputId, submit, signup = false) {
@@ -18005,6 +18009,7 @@
       if (pin) input.value = "";
       pin = null;
       setInvitationMode(!invitation);
+      if (signup) updateGateHandlePreview();
       retry.classList.add("hidden");
       note.textContent = invitation ?
         "Paste the operator’s router invitation. The default is TCP 19410. Contact invites are separate." : "";
@@ -18025,35 +18030,44 @@
       }
     });
     actions.appendChild(note);
-    if (!signup) {
-      resetHomeRelayForm = () => {
-        generation++;
-        pin = null;
-        input.value = "";
-        setInvitationMode(false);
-        setBusy(false);
-        retry.classList.add("hidden");
-        note.textContent = "";
+    function resetRelayInput() {
+      generation++;
+      pin = null;
+      input.value = "";
+      setInvitationMode(false);
+      setBusy(false);
+      retry.classList.add("hidden");
+      note.textContent = "";
+    }
+    if (signup) {
+      resetSignupForm = () => {
+        cancelSignupPreview?.();
+        resetRelayInput();
+        el("gate-create-passphrase").value = "";
+        updateGateHandlePreview();
       };
+      for (const field of [el("gate-create-alias"), el("gate-create-passphrase")]) {
+        field.addEventListener("input", () => cancelSignupPreview?.());
+      }
+    } else {
+      resetHomeRelayForm = resetRelayInput;
     }
     input.addEventListener("input", () => {
+      if (signup) cancelSignupPreview?.();
       if (!busy) {
         retry.classList.add("hidden");
-        if (!signup) {
-          const raw = input.value.trim();
-          if (completeRouterInvitation(raw)) {
-            const [address, key] = raw.split("#");
-            pin = { host: relayHostAndPort(address).host, key };
-            input.value = address;
-            setInvitationMode(true);
-          } else if (pin && (raw.includes("#") || relayHostAndPort(raw).host !== pin.host)) {
-            // Keep invitation mode. A new host must never silently lose
-            // the expected key and fall back to first-use approval.
-            pin = null;
-            note.textContent = "Address changed. Paste the new invitation or choose Use a host.";
-          }
-          if (pin) note.textContent = "Invitation key included. Changing the host clears it.";
+        const raw = input.value.trim();
+        if (completeRouterInvitation(raw)) {
+          const [address, key] = raw.split("#");
+          pin = { host: relayHostAndPort(address).host, key };
+          input.value = address;
+          setInvitationMode(true);
+        } else if (pin && (raw.includes("#") || relayHostAndPort(raw).host !== pin.host)) {
+          // A different host must never silently drop the expected key.
+          pin = null;
+          note.textContent = "Address changed. Paste the new invitation or choose Use a host.";
         }
+        if (pin) note.textContent = "Invitation key included. Changing the host clears it.";
         if (!invitation) note.textContent = "";
       }
     });
@@ -18072,16 +18086,30 @@
       const session = state.mediaSession;
       const attempt = ++generation;
       const current = () => attempt === generation && session === state.mediaSession &&
-        (signup || (state.unlocked && activeModal === el("modal-mesh") && input.value.trim() === address));
+        input.value.trim() === address && (signup
+          ? !state.unlocked && state.vaultStatus === "missing" && !activeModal && !form.classList.contains("hidden")
+          : state.unlocked && activeModal === el("modal-mesh"));
       const { host, port } = relayHostAndPort(raw.split("#")[0]);
       const attempted = host.length > 255 || /^WBG0:/i.test(host) ? "Relay" : host + ":" + port;
       if (!current()) return;
       setBusy(true);
       retry.classList.add("hidden");
+      // A preview can finish after the owner has changed their mind.
+      // Once the create request starts it cannot be cancelled here.
+      if (signup) {
+        cancelSignupPreview = () => {
+          cancelSignupPreview = null;
+          generation++;
+          setBusy(false);
+          note.textContent = "Router check cancelled. Submit again to continue.";
+          document.getElementById("relay-trust-dialog")?.close();
+        };
+      }
       try {
         note.textContent = raw ? "Checking " + attempted + "…" : "";
         const relay = await approvedRelay(raw, () => { note.textContent = "Waiting for relay approval."; }, null, current);
         if (!current()) return;
+        if (signup) cancelSignupPreview = null;
         if (relay === null) {
           note.textContent = "Connection cancelled. No changes made.";
           return;
@@ -18098,7 +18126,10 @@
           showToast((signup ? "Account creation failed: " : "Server domain selection failed: ") + error.message, "error");
         }
       } finally {
-        if (attempt === generation) setBusy(false);
+        if (attempt === generation) {
+          if (signup) cancelSignupPreview = null;
+          setBusy(false);
+        }
       }
     });
   }
@@ -18367,6 +18398,7 @@
   }
 
   function setGateTab(target) {
+    if (target !== "create") cancelSignupPreview?.();
     document.querySelectorAll("[data-gate-tab]").forEach((b) => {
       const selected = b.dataset.gateTab === target;
       b.classList.toggle("active", selected);
@@ -19525,11 +19557,8 @@
     });
 
     const suggestedName = suggestAccountName();
-    for (const id of ["gate-create-alias", "modal-create-alias"]) {
-      const field = el(id);
-      field.placeholder = suggestedName;
-      field.value = suggestedName;
-    }
+    el("gate-create-alias").placeholder = suggestedName;
+    el("gate-create-alias").value = suggestedName;
     updateGateHandlePreview();
     el("gate-create-alias").addEventListener("input", updateGateHandlePreview);
     el("gate-create-domain").addEventListener("input", updateGateHandlePreview);
@@ -19550,7 +19579,7 @@
 
     bindRelayForm("gate-create-form", "gate-create-domain", async relay => {
       await createAccount(accountName(el("gate-create-alias")), el("gate-create-passphrase").value, relay);
-      el("gate-create-passphrase").value = "";
+      resetSignupForm();
     }, true);
 
     // Vault Modal Forms
@@ -19663,11 +19692,6 @@
         return loadLocalMediaPage(localMediaInventory.next);
       }
     });
-
-    bindRelayForm("modal-create-account-form", "modal-create-domain", async relay => {
-      await createAccount(accountName(el("modal-create-alias")), el("modal-create-passphrase").value, relay);
-      el("modal-create-passphrase").value = "";
-    }, true);
 
     // Server Domain & Mesh Modal
     el("network-form").addEventListener("change", () => {
@@ -20269,6 +20293,7 @@
       if (!document.hidden) refreshQuietHours();
       if (savedVideoPreview) renderSavedVideoStorage(savedVideoPreview);
       if (document.hidden) {
+        cancelSignupPreview?.();
         clearRouterInvitationCopy();
         window.clearTimeout(state.networkTimer);
         if (offlineSaveView) {

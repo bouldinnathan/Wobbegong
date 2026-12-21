@@ -4185,6 +4185,35 @@ if (process.argv.includes("--android-wifi")) {
   const gate = byId.get("gate-vault-discovery");
   const guide = byId.get("recovery-status");
   await waitForUi(() => gate.textContent.includes("No vault found"), "Android missing vault");
+  const signupHost = byId.get("gate-create-domain");
+  const signupPass = byId.get("gate-create-passphrase");
+  signupHost.value = pin;
+  await signupHost.dispatch("input");
+  if (signupHost.value !== address) throw new Error("Signup should show only the invitation address");
+  signupPass.value = "fixture-passphrase";
+  retryPin = pin;
+  holdHomePreview = true;
+  for (const leave of ["switch-tab", "gate-create-alias", "gate-create-passphrase"]) {
+    const pending = byId.get("gate-create-form").dispatch("submit");
+    await waitForUi(() => releaseHomePreview, "Expected a signup preview");
+    if (leave === "switch-tab") {
+      for (const tab of ["unlock", "create"]) await gateTabs.find(b => b.dataset.gateTab === tab).click();
+    } else {
+      byId.get(leave).value += "2";
+      await byId.get(leave).dispatch("input");
+    }
+    releaseHomePreview();
+    await pending;
+    releaseHomePreview = null;
+    if (posts.length !== 1 || posts[0][0] !== "/api/v1/server/preview" || posts[0][1].domain !== pin ||
+        accountActions.length || signupHost.readOnly) {
+      throw new Error("A delayed trusted router must not create an account after leaving or editing signup");
+    }
+    posts.length = 0;
+  }
+  holdHomePreview = false;
+  retryPin = undefined;
+  signupPass.value = "";
   await byId.get("gate-recover-access").click();
   if (!guide.textContent.includes("Android user profile") || hidden("recovery-android") ||
       !byId.get("gate-recovery-note").textContent.includes("clearing app storage") ||

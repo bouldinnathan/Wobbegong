@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T09:56:34Z",
+  "updated_at": "2026-12-21T10:00:36Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Linux 0.1.4-2 (ddaabf5) passed signed upgrades. Public feeds remain on v0.1.3 pending approval. Contact invites now show whether a router route was included. Checked direct and routed codes and setup on the Linux-hosted Android client."
+      "note": "Linux 0.1.4-2 (ddaabf5) passed signed upgrades. Public feeds remain on v0.1.3 pending approval. Development signup ignored delayed router approvals after editing or leaving the form. A paired desktop opened a fresh vault with the suggested name and no host."
     },
     {
       "id": "B-02",

@@ -247,6 +247,19 @@ If the folder looks right and the vault is **found**, open it with
 `wobbegong --profile work`. A **missing** result means you may be about
 to create a new account. Check the name and folder first.
 
+Each vault holds one account. To start a separate one, choose an unused
+profile name, check that its folder is empty, then open that profile.
+On **New account**, keep the suggested name or change it, enter a
+passphrase and choose **Create account**. Save the passphrase privately.
+The router field is optional.
+
+Development builds show only the address when you paste a complete
+router invitation. **Change port** keeps the key. Editing the host
+requires its own invitation or an explicit switch to **Use a host**.
+If you switch to **Existing vault** or edit your name or passphrase
+during a router check, submit the form again when ready. Leaving the
+form cannot cancel account creation once the host has received it.
+
 In development builds after v0.1.4, choose only one vault option.
 Use `--profile work` for a named profile, `--data-dir "/path/to/vault"`
 for a specific folder or `wbg --service-vault status` for an explicitly

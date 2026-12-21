@@ -170,6 +170,10 @@ records the recovery and publication history.
 ## DAY | 1. Everyday messages on Linux
 
 - [ ] DAY-01 [implemented] Launch from the menu on two real Linux devices. Reopen an existing vault on one and create a separate test account on the other without overwriting data.
+  In development builds signup requires a missing vault. Switching
+  away and back, changing the name or editing the passphrase during
+  a router check prevented a delayed approval from creating an account.
+  A second account needs a [separate vault](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-which-vault-will-open).
 - [x] DAY-02 [released] Start or select one trusted router without an upstream. Enter its host, confirm the fingerprint and reconnect after unlock. Show the route, default TCP port 19410 and any connection error.
 - [x] DAY-03 [released] Exchange a one-use invitation and compare contact safety codes. Save both contacts. Confirm that a reused or revoked invite cannot add someone.
 - [x] DAY-04 [released] Exchange encrypted text both ways. Check the right sender, message order, visible errors and a single copy of each reply.
