@@ -321,6 +321,30 @@ A crash can lose the last interval. Day boundaries follow the host clock.
 The history stays on this router. It contains no account, message or peer
 identifiers and grants no credit.
 
+### Share one hour of router activity
+
+Sharing is off by default. Both computers need development builds after
+v0.1.4 and an [approved link](#link-your-own-router).
+
+1. **On the router**, run `wbg router traffic share` in a private terminal
+   and type `yes`. Counters start at zero for the currently approved account.
+   Check the time left with `wbg router traffic` or read
+   `sharing_seconds_left` from `wbg router traffic --json`.
+2. **On the account computer**, unlock the account and connect to the router
+   with its verified key pinned. Run `wbg nodes traffic ID` with the full
+   router ID from `wbg nodes list`. Each request returns one snapshot.
+   If unavailable, check that sharing is active and the link is connected.
+3. **On the router**, run `wbg router traffic stop-sharing` to end early.
+   Restarting the router or unlinking also clears the window. A second
+   `share` request is refused while sharing is active.
+
+The response gives `id`, `state` (`linked`), `elapsed_seconds` and
+`verified_for_credit` (`false`). Under `traffic`, it reports `forwarded`,
+`forwarded_bytes`, `mailbox_collected`, `replicas_stored`,
+`replica_bytes_stored`, `replica_chunks_read` and `replica_bytes_read`.
+These are router-wide totals since sharing began. Repeated checks can reveal
+when activity occurred, and the account can keep the results.
+
 ## If a message is still pending
 
 Open **Mesh → Network diagnostics** on the sending client. A queued DM

@@ -1003,8 +1003,12 @@ fn confirm_replacement(data_dir: &Path, old: &str) -> Result<Value, String> {
 }
 
 fn router_traffic_command(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
-    if !args.is_empty() && args != ["--json"] {
-        return Err("Use wbg router traffic [--json].".into());
+    match args {
+        [cmd] if cmd == "share" => return node_links::traffic_sharing(dir, true),
+        [cmd] if cmd == "stop-sharing" => return node_links::traffic_sharing(dir, false),
+        [] => {}
+        [cmd] if cmd == "--json" => {}
+        _ => return Err("Use wbg router traffic [--json], share or stop-sharing.".into()),
     }
     let (code, report) = send_ipc_request(dir, "GET", "/api/v1/host/router-traffic", None)?;
     if code != 200 {
@@ -1042,10 +1046,15 @@ fn router_traffic_command(dir: &Path, args: &[String]) -> Result<ExitCode, Strin
         }
     };
     println!(
-        "Waiting in mailbox {}. Local activity only. These counts do not verify delivery or credit.\n\
+        "Waiting in mailbox {}. These router totals do not verify delivery or credit.\n\
          Forwarded counts successful writes. Collected means a device acknowledged a mailbox batch.",
         report["mailbox_pending"]
     );
+    if let Some(seconds @ 1..=3600) = report["sharing_seconds_left"].as_u64() {
+        println!(
+            "The linked account can read live totals for another {seconds} seconds. End sharing with wbg router traffic stop-sharing."
+        );
+    }
     if media_available {
         println!(
             "Media totals cover encrypted bytes. A stored copy counts once. Repeat reads count again.\n\
@@ -2802,6 +2811,7 @@ fn usage_text() -> &'static str {
         "  nodes link                 Paste a private claim invitation into a hidden terminal prompt\n",
         "  nodes list                 List this account's pending and linked routers\n",
         "  nodes status ID            Check approval, upload settings and uptime\n",
+        "  nodes traffic ID           Read live totals while the router owner permits sharing\n",
         "  nodes pause|resume ID      Pause or resume new media uploads on a linked router\n",
         "  nodes unlink ID            Ask the router to revoke this account's control\n",
         "  nodes forget ID            Remove the local entry only. The router may stay linked\n",
@@ -2813,6 +2823,8 @@ fn usage_text() -> &'static str {
         "  router status              Inspect the router without selecting a chat vault\n",
         "  router doctor              Check local routing, mailbox and media status privately\n",
         "  router traffic [--json]    Show seven days of local forwarding, mailbox and media activity\n",
+        "  router traffic share       Let the linked account read new traffic totals for up to one hour\n",
+        "  router traffic stop-sharing  End access to traffic totals immediately\n",
         "  router settings            Manage the installed Linux router and new media copies\n",
         "  router limits [suggested|default]  Show configured limits, preview suggestions or save fixed defaults\n",
         "  router limits [--media-mib N] [--local-reserve-mib N] [--retention-hours N] [--forward-kib-s N] [--serve-kib-s N]\n",

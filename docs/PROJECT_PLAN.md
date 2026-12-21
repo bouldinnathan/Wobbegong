@@ -503,9 +503,11 @@ can see whether content is temporary, saved or provider-hosted.
 
 NODE-11 has a [private seven-day report](ROUTER_LINKS.md#check-whether-the-router-is-doing-work)
 on each router. It separates message forwarding, mailbox activity, complete
-encrypted copies and part reads, grouped by claim state. These counts cannot
-verify capacity or award credit. Independent receipts, account views,
-sponsorship and disputes remain open.
+encrypted copies and part reads, grouped by claim state. An operator can
+[share live totals for one hour](ROUTER_LINKS.md#share-one-hour-of-router-activity)
+with the linked account. Its counters start at zero and stop on unlink,
+restart, expiry or local cancellation. These counts cannot verify capacity
+or award credit. Independent receipts, sponsorship and disputes remain open.
 
 NODE-09 covers Linux computers explicitly set up as managed routers.
 [Router Settings](ROUTER_LINKS.md#change-router-limits) shows the running

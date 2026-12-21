@@ -206,6 +206,35 @@ pub enum RouterAction {
     Resume,
     /// Revoke this controller.
     Unlink,
+    /// Read the operator's current opt-in activity window.
+    Traffic,
+}
+
+/// Service counters since the router operator enabled sharing. No history,
+/// mailbox contents, identities, endpoints or credit information.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedRouterTraffic {
+    /// Successful envelope writes, including retries.
+    pub forwarded: u64,
+    /// Bytes of sealed envelopes written.
+    pub forwarded_bytes: u64,
+    /// Mailbox entries removed after client acknowledgment.
+    pub mailbox_collected: u64,
+    /// New complete encrypted replicas.
+    pub replicas_stored: u64,
+    /// Encrypted bytes in newly committed replicas.
+    pub replica_bytes_stored: u64,
+    /// Parts returned to remote readers, including repeat reads.
+    pub replica_chunks_read: u64,
+    /// Encrypted bytes read for those requests.
+    pub replica_bytes_read: u64,
+}
+
+impl fmt::Debug for SharedRouterTraffic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SharedRouterTraffic([REDACTED])")
+    }
 }
 
 /// A private control request. The daemon verifies the controller and
@@ -266,6 +295,13 @@ pub enum RouterResponse {
     },
     /// The controller no longer has access.
     Unlinked,
+    /// A live, operator-authorized summary for the current controller only.
+    Traffic {
+        /// Seconds since this sharing window opened.
+        elapsed_seconds: u64,
+        /// Aggregate observations by this router.
+        traffic: SharedRouterTraffic,
+    },
 }
 
 impl fmt::Debug for RouterAction {

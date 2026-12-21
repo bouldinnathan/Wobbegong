@@ -15,7 +15,7 @@ const CLAIM: &str = "/api/v1/host/router-claim";
 const NODES: &str = "/api/v1/host/nodes";
 const BAD_REPLY: &str = "Unexpected reply. Check the link status before retrying.";
 const CLAIM_USAGE: &str = "Use wbg router claim [start|status|approve|cancel] or wbg router unclaim. Enter codes only at the prompt.";
-const NODES_USAGE: &str = "Use wbg nodes link, list, status ID, pause ID, resume ID, unlink ID or forget ID. Enter invitations only at the prompt.";
+const NODES_USAGE: &str = "Use wbg nodes link, list, status ID, traffic ID, pause ID, resume ID, unlink ID or forget ID. Enter invitations only at the prompt.";
 
 fn require_terminal() -> Result<(), String> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
@@ -97,6 +97,13 @@ fn post(dir: &Path, path: &str, mut body: Value) -> Result<Value, String> {
     if status == 200 {
         return Ok(reply);
     }
+    if path == CLAIM && body["action"] == "share-traffic" {
+        return Err(match status {
+            403 => "Approve a router link first. Check wbg router claim status.",
+            409 => "Traffic sharing is already active. Run wbg router traffic to see the time remaining.",
+            _ => "Sharing unconfirmed. Run wbg router traffic on the router and check that both installations are up to date.",
+        }.into());
+    }
     // Never print the daemon response or an argument that could contain a ticket.
     Err(match (status, ipc_error_code(&reply)) {
         (_, "vault_locked") => "Unlock the account and try again.",
@@ -169,6 +176,33 @@ pub(super) fn router(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+pub(super) fn traffic_sharing(dir: &Path, share: bool) -> Result<ExitCode, String> {
+    let action = if share {
+        confirm(
+            "Share live forwarding, mailbox collection and media service totals, including byte counts, with the linked account only?\n\
+             Sharing starts now and lasts up to one hour. Earlier activity stays private. Repeated reads may reveal when traffic occurs. These counts earn no credit.\n\
+             End sharing early with wbg router traffic stop-sharing.",
+        )?;
+        "share-traffic"
+    } else {
+        "stop-sharing"
+    };
+    let reply = post(dir, CLAIM, json!({ "action": action }))?;
+    let state = reply["state"].as_str().ok_or(BAD_REPLY)?;
+    let seconds = reply["sharing_seconds_left"].as_u64().ok_or(BAD_REPLY)?;
+    if !matches!(
+        (share, state, seconds),
+        (true, "sharing", 1..=3600) | (false, "private", 0)
+    ) {
+        return Err("Sharing change unconfirmed. Check wbg router traffic on this router.".into());
+    }
+    println!(
+        "{}",
+        json!({ "state": state, "sharing_seconds_left": seconds })
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 fn link(dir: &Path) -> Result<ExitCode, String> {
     let mut invitation = hidden("Paste the private invitation from wbg router claim (hidden) ")?;
     if !valid_invitation(&invitation) {
@@ -220,7 +254,7 @@ pub(super) fn account(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
             if valid_id(id)
                 && matches!(
                     action.as_str(),
-                    "status" | "pause" | "resume" | "unlink" | "forget"
+                    "status" | "traffic" | "pause" | "resume" | "unlink" | "forget"
                 ) =>
         {
             (action.as_str(), id.as_str())
@@ -243,6 +277,31 @@ pub(super) fn account(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
     let state = reply["state"].as_str().ok_or(BAD_REPLY)?;
     let mut output = json!({ "id": id, "state": state });
     let confirmed = match (action, state) {
+        ("traffic", "linked") => {
+            let elapsed = reply["elapsed_seconds"]
+                .as_u64()
+                .filter(|&n| n < 3600)
+                .ok_or(BAD_REPLY)?;
+            if reply["verified_for_credit"] != false {
+                return Err(BAD_REPLY.into());
+            }
+            let mut traffic = json!({});
+            for key in [
+                "forwarded",
+                "forwarded_bytes",
+                "mailbox_collected",
+                "replicas_stored",
+                "replica_bytes_stored",
+                "replica_chunks_read",
+                "replica_bytes_read",
+            ] {
+                traffic[key] = json!(reply["traffic"][key].as_u64().ok_or(BAD_REPLY)?);
+            }
+            output["traffic"] = traffic;
+            output["elapsed_seconds"] = json!(elapsed);
+            output["verified_for_credit"] = json!(false);
+            true
+        }
         ("status" | "pause" | "resume", "linked") => {
             let paused = reply["uploads_paused"].as_bool().ok_or(BAD_REPLY)?;
             output["uploads_paused"] = json!(paused);
@@ -259,6 +318,9 @@ pub(super) fn account(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
         match state {
             "pending" => eprintln!(
                 "Waiting for approval. Run wbg router claim approve on the router, then wbg nodes status {id} here."
+            ),
+            "unavailable" if action == "traffic" => eprintln!(
+                "Traffic unavailable. Check wbg nodes status {id}. The router owner must enable sharing with wbg router traffic share."
             ),
             "unavailable" => eprintln!(
                 "Router unavailable. Check its pinned connection and run wbg nodes status {id} before retrying."

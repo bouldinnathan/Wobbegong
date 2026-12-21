@@ -1,16 +1,36 @@
-//! Host-private estimates. No message, account or peer identifiers and no credit.
+//! Host-private history and an optional live window for the linked controller.
+//! No message, account or peer identifiers and no credit.
 //! The owner mutex serializes checkpoints against local and remote unlinking.
 use super::*;
 use wbg_overlay::node::RouterTraffic;
+use wbg_overlay::packet::SharedRouterTraffic;
 use wbg_vault::blockstore::RouterTrafficDay;
 
 const CHECKPOINT: Duration = Duration::from_secs(60);
 const DAY_MS: u64 = 86_400_000;
+pub(super) const SHARE_SECONDS: u64 = 3600;
+
+struct SharingWindow {
+    baseline: Snapshot,
+    started: Instant,
+    wall_start: SystemTime,
+}
+
+impl SharingWindow {
+    fn elapsed(&self) -> Option<u64> {
+        // Suspend can stop the monotonic clock. Expire on either clock,
+        // including a wall clock that moved behind the original start.
+        let wall = self.wall_start.elapsed().ok()?;
+        let seconds = self.started.elapsed().max(wall).as_secs();
+        (seconds < SHARE_SECONDS).then_some(seconds)
+    }
+}
 
 #[derive(Default)]
 pub(super) struct History {
     media: MediaTotals,
     saved: Snapshot,
+    sharing: Option<SharingWindow>,
     next_save: Option<Instant>,
     incomplete: bool,
 }
@@ -68,6 +88,57 @@ fn totals(row: &RouterTrafficDay) -> Value {
 }
 
 impl History {
+    pub(super) fn start_sharing(&mut self, core: &DaemonCore) -> Result<()> {
+        if self.sharing_seconds_left() > 0 {
+            return Err(DaemonError::Conflict(
+                "traffic sharing is already active".into(),
+            ));
+        }
+        self.sharing = Some(SharingWindow {
+            baseline: self.snapshot(core),
+            started: Instant::now(),
+            wall_start: SystemTime::now(),
+        });
+        Ok(())
+    }
+
+    pub(super) fn stop_sharing(&mut self) {
+        self.sharing = None;
+    }
+
+    #[cfg(test)]
+    pub(super) fn simulate_suspension(&mut self) {
+        self.sharing.as_mut().unwrap().wall_start -= Duration::from_secs(SHARE_SECONDS);
+    }
+
+    pub(super) fn sharing_seconds_left(&mut self) -> u64 {
+        if let Some(elapsed) = self.sharing.as_ref().and_then(SharingWindow::elapsed) {
+            return SHARE_SECONDS - elapsed;
+        }
+        self.stop_sharing();
+        0
+    }
+
+    pub(super) fn shared_report(&mut self, core: &DaemonCore) -> Result<RouterResponse> {
+        let snapshot = self.snapshot(core);
+        let left = self.sharing_seconds_left();
+        let window = self.sharing.as_ref().ok_or_else(forbidden)?;
+        // Never serve saved day rows, the local checkpoint or the mailbox backlog.
+        let counts = delta(snapshot, window.baseline, 0, true);
+        Ok(RouterResponse::Traffic {
+            elapsed_seconds: SHARE_SECONDS - left,
+            traffic: SharedRouterTraffic {
+                forwarded: counts.forwarded,
+                forwarded_bytes: counts.forwarded_bytes,
+                mailbox_collected: counts.mailbox_collected,
+                replicas_stored: counts.replicas_stored,
+                replica_bytes_stored: counts.replica_bytes_stored,
+                replica_chunks_read: counts.replica_chunks_read,
+                replica_bytes_read: counts.replica_bytes_read,
+            },
+        })
+    }
+
     fn snapshot(&self, core: &DaemonCore) -> Snapshot {
         Snapshot {
             messages: core.overlay.router_traffic(),
@@ -90,6 +161,7 @@ impl History {
     }
 
     pub(super) fn change_owner(&mut self, core: &DaemonCore, previously_claimed: bool) {
+        self.stop_sharing();
         let snapshot = self.snapshot(core);
         if self
             .store(core, snapshot, unix_ms() / DAY_MS, previously_claimed)
@@ -166,6 +238,7 @@ impl DaemonCore {
         }
         Ok(json!({
             "claimed": claimed,
+            "sharing_seconds_left": owner.traffic.sharing_seconds_left(),
             "mailbox_pending": pending,
             "since_start": totals(&delta(now, Snapshot::default(), day, claimed)),
             "daily": days,

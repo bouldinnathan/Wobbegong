@@ -2295,6 +2295,11 @@ async fn router_claim_requires_both_hosts_and_survives_restart_until_revoked() {
     let host = "/api/v1/host/router-claim";
     let nodes = "/api/v1/host/nodes";
     let uploads = "/api/v1/host/relay-uploads";
+    let traffic = "/api/v1/host/router-traffic";
+    let share = json!({"action":"share-traffic"});
+    let sharing = (200, json!({"state":"sharing","sharing_seconds_left":3600}));
+    assert_eq!(owner.get(traffic).await.1["sharing_seconds_left"], 0);
+    assert_eq!(owner.post(host, share.clone()).await.0, 403);
     let issue = json!({"action":"start"});
     assert_eq!(api.post(host, issue.clone()).await.0, 403);
     assert_eq!(owner.post(nodes, json!({"action":"list"})).await.0, 403);
@@ -2316,6 +2321,12 @@ async fn router_claim_requires_both_hosts_and_survives_restart_until_revoked() {
     assert_eq!(status, 200, "first claim request");
     let id = pending["id"].as_str().unwrap();
     let command = |action: &str| json!({"action":action,"id":id});
+    let private = (200, json!({"id":id,"state":"unavailable"}));
+    assert_eq!(owner.post(host, share.clone()).await.0, 403);
+    assert_eq!(
+        api.post(nodes, command("traffic")).await,
+        (200, json!({"id":id,"state":"pending"}))
+    );
     assert_eq!(
         api.post(nodes, command("pause")).await.1["state"],
         "pending"
@@ -2341,6 +2352,33 @@ async fn router_claim_requires_both_hosts_and_survives_restart_until_revoked() {
         api.post(nodes, command("status")).await.1["state"],
         "linked"
     );
+    // Linking alone gives no access to the host's history or even idle totals.
+    assert_eq!(api.post(nodes, command("traffic")).await, private);
+    assert_eq!(owner.post(host, share.clone()).await, sharing);
+    let left = owner.get(traffic).await.1["sharing_seconds_left"]
+        .as_u64()
+        .unwrap();
+    assert!((1..=3600).contains(&left));
+    let (status, report) = api.post(nodes, command("traffic")).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        report,
+        json!({
+            "id":id, "state":"linked", "verified_for_credit":false,
+            "elapsed_seconds":report["elapsed_seconds"].as_u64().unwrap(),
+            "traffic":{
+                "forwarded":0, "forwarded_bytes":0, "mailbox_collected":0,
+                "replicas_stored":0, "replica_bytes_stored":0,
+                "replica_chunks_read":0, "replica_bytes_read":0,
+            },
+        })
+    );
+    assert_eq!(
+        owner.post(host, json!({"action":"stop-sharing"})).await,
+        (200, json!({"state":"private","sharing_seconds_left":0}))
+    );
+    assert_eq!(api.post(nodes, command("traffic")).await, private);
+    assert_eq!(owner.post(host, share.clone()).await, sharing);
     assert_eq!(
         api.post(nodes, command("pause")).await.1["uploads_paused"],
         true
@@ -2348,6 +2386,7 @@ async fn router_claim_requires_both_hosts_and_survives_restart_until_revoked() {
     assert_eq!(owner.get(uploads).await.1["paused"], true);
     assert_eq!(api.post("/api/v1/account/lock", json!({})).await.0, 200);
     assert_eq!(api.post(nodes, command("resume")).await.0, 403);
+    assert_eq!(api.post(nodes, command("traffic")).await.0, 403);
     client.shutdown().await;
     router.shutdown().await;
 
@@ -2356,6 +2395,7 @@ async fn router_claim_requires_both_hosts_and_survives_restart_until_revoked() {
     let owner = IpcTestClient::from_handle(&router);
     assert_eq!(owner.post(host, issue.clone()).await.0, 409);
     assert_eq!(owner.get(uploads).await.1["paused"], true);
+    assert_eq!(owner.get(traffic).await.1["sharing_seconds_left"], 0);
     let client = DaemonHandle::spawn(strict_dm_config(&profile))
         .await
         .unwrap();
@@ -2373,6 +2413,7 @@ async fn router_claim_requires_both_hosts_and_survives_restart_until_revoked() {
     })
     .await
     .expect("saved router pin reconnects");
+    assert_eq!(api.post(nodes, command("traffic")).await, private);
     assert_eq!(
         api.post(nodes, command("resume")).await.1["uploads_paused"],
         false
@@ -2382,10 +2423,12 @@ async fn router_claim_requires_both_hosts_and_survives_restart_until_revoked() {
         api.post(nodes, command("resume")).await.1["uploads_paused"],
         true
     );
+    assert_eq!(owner.post(host, share.clone()).await, sharing);
     assert_eq!(
         api.post(nodes, command("unlink")).await.1["state"],
         "unlinked"
     );
+    assert_eq!(owner.get(traffic).await.1["sharing_seconds_left"], 0);
     assert_eq!(owner.get(uploads).await.1["paused"], true);
     assert_eq!(api.post(nodes, link).await.0, 403);
     let offer = owner.post(host, issue).await.1;
@@ -2407,7 +2450,11 @@ async fn router_claim_requires_both_hosts_and_survives_restart_until_revoked() {
         api.post(nodes, command("status")).await.1["state"],
         "linked"
     );
+    assert_eq!(api.post(nodes, command("traffic")).await, private);
+    assert_eq!(owner.post(host, share).await, sharing);
     assert_eq!(owner.post(host, json!({"action":"revoke"})).await.0, 200);
+    assert_eq!(owner.get(traffic).await.1["sharing_seconds_left"], 0);
+    assert_eq!(api.post(nodes, command("traffic")).await, private);
     assert_eq!(
         api.post(nodes, command("resume")).await.1["state"],
         "unavailable"

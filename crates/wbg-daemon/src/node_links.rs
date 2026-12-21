@@ -18,15 +18,36 @@ type Key = [u8; 32];
 pub(crate) enum LinkCommand {
     Start,
     Cancel,
-    Approve { code: String },
+    Approve {
+        code: String,
+    },
     Revoke,
-    Link { invitation: String },
+    #[serde(rename = "share-traffic")]
+    ShareTraffic,
+    #[serde(rename = "stop-sharing")]
+    StopSharing,
+    Link {
+        invitation: String,
+    },
     List,
-    Status { id: Option<String> },
-    Pause { id: String },
-    Resume { id: String },
-    Unlink { id: String },
-    Forget { id: String },
+    Status {
+        id: Option<String>,
+    },
+    Traffic {
+        id: String,
+    },
+    Pause {
+        id: String,
+    },
+    Resume {
+        id: String,
+    },
+    Unlink {
+        id: String,
+    },
+    Forget {
+        id: String,
+    },
 }
 
 struct Offer {
@@ -99,6 +120,7 @@ fn proof(
         Some(RouterAction::Pause) => 2,
         Some(RouterAction::Resume) => 3,
         Some(RouterAction::Unlink) => 4,
+        Some(RouterAction::Traffic) => 5,
     };
     Zeroizing::new(
         [
@@ -167,6 +189,19 @@ impl DaemonCore {
             LinkCommand::Revoke => {
                 self.remove_controller(&mut owner)?;
                 "unclaimed"
+            }
+            LinkCommand::ShareTraffic => {
+                owner.controller.ok_or_else(forbidden)?;
+                owner.traffic.start_sharing(self)?;
+                // A challenge from before consent cannot authorize this window.
+                owner.challenge = None;
+                return Ok(
+                    json!({"state":"sharing","sharing_seconds_left":traffic::SHARE_SECONDS}),
+                );
+            }
+            LinkCommand::StopSharing => {
+                owner.traffic.stop_sharing();
+                return Ok(json!({"state":"private","sharing_seconds_left":0}));
             }
             _ if owner.controller.is_some() => {
                 return Err(DaemonError::Conflict("router is already linked".into()));
@@ -283,6 +318,9 @@ impl DaemonCore {
                 if action == RouterAction::Unlink {
                     self.remove_controller(&mut owner)?;
                     return Ok(RouterResponse::Unlinked);
+                }
+                if action == RouterAction::Traffic {
+                    return owner.traffic.shared_report(self);
                 }
                 let mut staging = self.replica_staging.lock().map_err(|_| DaemonError::Io)?;
                 if matches!(action, RouterAction::Pause | RouterAction::Resume) {
@@ -421,6 +459,7 @@ impl DaemonCore {
                 return Ok(json!({"nodes":nodes}));
             }
             LinkCommand::Status { id: Some(id) } => (id, Some(RouterAction::Status)),
+            LinkCommand::Traffic { id } => (id, Some(RouterAction::Traffic)),
             LinkCommand::Pause { id } => (id, Some(RouterAction::Pause)),
             LinkCommand::Resume { id } => (id, Some(RouterAction::Resume)),
             LinkCommand::Unlink { id } => (id, Some(RouterAction::Unlink)),
@@ -472,7 +511,11 @@ impl DaemonCore {
                 uploads_paused,
                 draining,
                 uptime_seconds,
-            }) if action != RouterAction::Unlink => {
+            }) if matches!(
+                action,
+                RouterAction::Status | RouterAction::Pause | RouterAction::Resume
+            ) =>
+            {
                 if !confirmed {
                     v.confirm_router_link(router, controller)?;
                 }
@@ -482,6 +525,18 @@ impl DaemonCore {
                     "uploads_paused": uploads_paused,
                     "draining": draining,
                     "uptime_seconds": uptime_seconds,
+                }))
+            }
+            Ok(RouterResponse::Traffic {
+                elapsed_seconds,
+                traffic,
+            }) if action == RouterAction::Traffic && elapsed_seconds < traffic::SHARE_SECONDS => {
+                if !confirmed {
+                    v.confirm_router_link(router, controller)?;
+                }
+                Ok(json!({
+                    "id": id, "state": "linked", "elapsed_seconds": elapsed_seconds,
+                    "traffic": traffic, "verified_for_credit": false,
                 }))
             }
             Ok(RouterResponse::Unlinked) if action == RouterAction::Unlink => {
@@ -537,13 +592,12 @@ async fn router_proofs_expire_and_authorize_only_one_specific_action() {
     assert!(denied(request.clone()));
     assert!(core.router_claim(LinkCommand::Approve { code }).is_ok());
     assert!(denied(request.clone()));
-    let authorize = || {
+    let authorize = |action| {
         let RouterResponse::Challenge { challenge } =
             core.handle_router_control(RouterRequest::Challenge { controller })
         else {
             panic!("expected challenge")
         };
-        let action = RouterAction::Pause;
         RouterRequest::Authorize {
             controller,
             challenge,
@@ -554,10 +608,10 @@ async fn router_proofs_expire_and_authorize_only_one_specific_action() {
                 .to_vec(),
         }
     };
-    let stale = authorize();
+    let stale = authorize(RouterAction::Pause);
     core.locked_owner().unwrap().challenge.as_mut().unwrap().1 = Instant::now();
     assert!(denied(stale));
-    let pause = authorize();
+    let pause = authorize(RouterAction::Pause);
     let mut changed = pause.clone();
     if let RouterRequest::Authorize { action, .. } = &mut changed {
         *action = RouterAction::Unlink;
@@ -571,7 +625,36 @@ async fn router_proofs_expire_and_authorize_only_one_specific_action() {
         }
     ));
     assert!(denied(pause));
-    let pending = authorize();
+    core.record_replica_commit(400);
+    core.record_replica_read(250);
+    let earlier = authorize(RouterAction::Traffic);
+    core.router_claim(LinkCommand::ShareTraffic).unwrap();
+    assert!(denied(earlier));
+    core.record_replica_commit(200);
+    core.record_replica_read(50);
+    assert!(core.router_claim(LinkCommand::ShareTraffic).is_err());
+    let read = authorize(RouterAction::Traffic);
+    let mut changed = read.clone();
+    if let RouterRequest::Authorize { action, .. } = &mut changed {
+        *action = RouterAction::Status;
+    }
+    assert!(denied(changed));
+    let RouterResponse::Traffic { traffic, .. } = core.handle_router_control(read.clone()) else {
+        panic!("approved account should see the live window")
+    };
+    assert_eq!(
+        (traffic.replicas_stored, traffic.replica_bytes_stored),
+        (1, 200)
+    );
+    assert_eq!(
+        (traffic.replica_chunks_read, traffic.replica_bytes_read),
+        (1, 50)
+    );
+    assert!(denied(read));
+    let expired = authorize(RouterAction::Traffic);
+    core.locked_owner().unwrap().traffic.simulate_suspension();
+    assert!(denied(expired));
+    let pending = authorize(RouterAction::Pause);
     core.router_claim(LinkCommand::Revoke).unwrap();
     assert!(denied(pending));
     assert!(denied(request));

@@ -350,6 +350,16 @@ content. They are unavailable to paired browsers and linked accounts.
 The running router prunes older totals at its next checkpoint. A stopped
 router retains its last saved files until it runs again.
 
+The operator can separately [share one hour of router activity](ROUTER_LINKS.md#share-one-hour-of-router-activity)
+with the currently approved account. Sharing is off by default. Each explicit
+request returns aggregate counts since the operator opted in. Nothing is
+pushed. Earlier totals, including those from previous account links, stay
+local. Repeated reads can reveal timing, especially on a quiet router.
+The window clears after an hour or when the operator runs
+`wbg router traffic stop-sharing`, restarts the router or unlinks the
+account. The account can keep results it already received. These counts
+earn no credit.
+
 Only the sender's unlocked account can see its aggregate totals for
 delivered and read DMs in Network diagnostics. Those counts are based on
 saved messages. They do not identify which router delivered them.
