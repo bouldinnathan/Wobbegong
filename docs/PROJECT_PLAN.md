@@ -748,8 +748,11 @@ with the linked account. Its counters start at zero and stop on unlink,
 restart, expiry or local cancellation. On the account computer,
 `wbg nodes report` shows one router’s shared activity and time left.
 It requires a choice for multiple saved links and shows no counts
-outside the sharing window. These counts cannot verify capacity
-or award credit. Independent receipts, sponsorship and disputes remain open.
+outside the sharing window. An optional [retrieval check](ROUTER_LINKS.md#verify-a-file-on-one-linked-router)
+reads one authorized DM attachment only from that linked router. The report
+separates verified bytes and elapsed time from router-wide counts. Neither
+verifies capacity or awards credit. Independent receipts, sponsorship and
+disputes remain open.
 
 NODE-09 covers Linux computers explicitly set up as managed routers.
 [Router Settings](ROUTER_LINKS.md#change-router-limits) shows the running

@@ -2449,21 +2449,21 @@ async fn router_claim_requires_both_hosts_and_survives_restart_until_revoked() {
         other_api.post(nodes, json!({"action":"list"})).await.1["nodes"],
         json!([])
     );
-    other.shutdown().await;
     assert_eq!(
         api.post(nodes, command("status")).await.1["state"],
         "linked"
     );
     // Linking alone gives no access to the host's history or even idle totals.
-    let check_report = async |sharing: bool| {
+    let check_report = async |sharing: bool, file: Option<&str>| {
         let profile = profile.clone();
+        let selection = file.map(|message| (id.to_owned(), message.to_owned()));
         let out = tokio::task::spawn_blocking(move || {
-            Command::new(env!("CARGO_BIN_EXE_wbg"))
-                .arg("--data-dir")
-                .arg(profile)
-                .args(["nodes", "report"])
-                .output()
-                .unwrap()
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_wbg"));
+            cmd.arg("--data-dir").arg(profile).args(["nodes", "report"]);
+            if let Some((router, message)) = selection {
+                cmd.args([router.as_str(), "--verify-copy", &message, "0", "--consent"]);
+            }
+            cmd.output().unwrap()
         })
         .await
         .unwrap();
@@ -2475,15 +2475,19 @@ async fn router_claim_requires_both_hosts_and_survives_restart_until_revoked() {
             );
             assert!(text.contains("do not prove delivery or earn credit"));
             assert!(!text.contains(id) && !text.contains(&pin));
+            assert_eq!(text.contains("Verified retrieval"), file.is_some());
+            if let Some(message) = file {
+                assert!(text.contains("17 encrypted bytes") && !text.contains(message));
+            }
         } else {
             assert!(text.is_empty());
             assert!(String::from_utf8_lossy(&out.stderr).contains("wbg router traffic share"));
         }
     };
     assert_eq!(api.post(nodes, command("traffic")).await, private);
-    check_report(false).await;
+    check_report(false, None).await;
     assert_eq!(owner.post(host, share.clone()).await, sharing);
-    check_report(true).await;
+    check_report(true, None).await;
     let left = owner.get(traffic).await.1["sharing_seconds_left"]
         .as_u64()
         .unwrap();
@@ -2502,12 +2506,92 @@ async fn router_claim_requires_both_hosts_and_survives_restart_until_revoked() {
             },
         })
     );
+    // The sender and a spare router have this file. Neither can satisfy
+    // a check of the linked router, which has paused new copies.
+    let (_, invite) = other_api.post("/api/v1/invites/create", json!({})).await;
+    let (code, contact) = api
+        .post(
+            "/api/v1/invites/accept",
+            json!({"invite_code":invite["invite_code"]}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    other.shutdown().await;
+    let spare = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("spare"), true))
+        .await
+        .unwrap();
+    let spare_api = IpcTestClient::from_handle(&spare);
+    let spare_pin = json!({"peer_spec":spare.peer_spec()});
+    assert_eq!(
+        api.post("/api/v1/peers/add-relay", spare_pin.clone())
+            .await
+            .0,
+        200
+    );
+    assert_eq!(owner.post(uploads, json!({"paused":true})).await.0, 200);
+    let (_, upload) = api
+        .post(
+            "/api/v1/media/upload",
+            json!({"filename":"one.bin","mime":"application/octet-stream","data_b64":"AQ=="}),
+        )
+        .await;
+    assert_eq!(upload["replicas_stored"], 1);
+    assert_eq!(
+        spare_api.get("/api/v1/status").await.1["media_storage"]["used_bytes"],
+        17
+    );
+    let send = format!(
+        "/api/v1/dms/{}/send",
+        pct_seg(contact["contact_id"].as_str().unwrap())
+    );
+    let (code, sent) = api
+        .post(
+            &send,
+            json!({"body":"One byte","attachments":[upload["attachment"]]}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    let msg = sent["message"]["message_id"].as_str().unwrap();
+    let verify = |consent: bool| {
+        json!({
+            "action": "verify-copy", "id": id, "message_id": msg,
+            "attachment_index": 0, "user_consented": consent,
+        })
+    };
+    assert_eq!(api.post(nodes, verify(false)).await.0, 403);
+    assert_eq!(api.post(nodes, verify(true)).await.0, 404);
+    assert_eq!(owner.post(uploads, json!({"paused":false})).await.0, 200);
+    let attachment = format!("/api/v1/messages/{}/attachments/0", pct_seg(msg));
+    let (_, copied) = api
+        .post(
+            &format!("{attachment}/restore-relay-copy-to"),
+            json!({"relay_spec":pin,"user_consented":true}),
+        )
+        .await;
+    assert_eq!(copied["replicas_stored"], 1);
+    assert_eq!(
+        api.post(&format!("{attachment}/remove-local"), json!({}))
+            .await
+            .1["removed_chunks"],
+        1
+    );
+    check_report(true, Some(msg)).await;
+    assert_eq!(
+        api.get("/api/v1/status").await.1["media_storage"]["used_bytes"],
+        0
+    );
+    let reads = async || owner.get(traffic).await.1["since_start"]["replica_chunks_read"].clone();
+    assert_eq!(reads().await, 1);
     assert_eq!(
         owner.post(host, json!({"action":"stop-sharing"})).await,
         (200, json!({"state":"private","sharing_seconds_left":0}))
     );
     assert_eq!(api.post(nodes, command("traffic")).await, private);
-    check_report(false).await;
+    check_report(false, None).await;
+    check_report(false, Some(msg)).await;
+    assert_eq!(reads().await, 1);
+    assert_eq!(api.post("/api/v1/peers/forget", spare_pin).await.0, 200);
+    spare.shutdown().await;
     assert_eq!(owner.post(host, share.clone()).await, sharing);
     assert_eq!(
         api.post(nodes, command("pause")).await.1["uploads_paused"],
@@ -2517,6 +2601,7 @@ async fn router_claim_requires_both_hosts_and_survives_restart_until_revoked() {
     assert_eq!(api.post("/api/v1/account/lock", json!({})).await.0, 200);
     assert_eq!(api.post(nodes, command("resume")).await.0, 403);
     assert_eq!(api.post(nodes, command("traffic")).await.0, 403);
+    assert_eq!(api.post(nodes, verify(true)).await.0, 403);
     client.shutdown().await;
     router.shutdown().await;
 

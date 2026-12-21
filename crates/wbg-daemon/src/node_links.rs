@@ -36,6 +36,13 @@ pub(crate) enum LinkCommand {
     Traffic {
         id: String,
     },
+    #[serde(rename = "verify-copy")]
+    VerifyCopy {
+        id: String,
+        message_id: String,
+        attachment_index: usize,
+        user_consented: bool,
+    },
     Pause {
         id: String,
     },
@@ -436,8 +443,53 @@ impl DaemonCore {
             .map_err(|_| DaemonError::LocalRequestBusy)?;
         let session = self.vault_session().await?;
         let mut cancellation = session.clone();
+        let checking = matches!(&command, LinkCommand::VerifyCopy { .. });
         let work = self.node_command_in_vault(&session, command);
+        if checking {
+            // Include both controller challenges within the CLI's 60s IPC timeout.
+            return tokio::time::timeout(
+                Duration::from_secs(58),
+                during_vault_session(&mut cancellation, work),
+            )
+            .await
+            .map_err(|_| DaemonError::RequestTimeout)?;
+        }
         during_vault_session(&mut cancellation, work).await
+    }
+
+    async fn authorized_node_action(
+        &self,
+        session: &watch::Receiver<()>,
+        router: Key,
+        controller: Key,
+        action: RouterAction,
+    ) -> Result<RouterResponse> {
+        let challenge = match self
+            .call_controller(router, RouterRequest::Challenge { controller })
+            .await
+        {
+            Ok(RouterResponse::Pending) => return Ok(RouterResponse::Pending),
+            Ok(RouterResponse::Challenge { challenge }) => challenge,
+            _ => return Ok(RouterResponse::Denied),
+        };
+        let signature = self
+            .with_link_vault(session, |v| {
+                let proof = proof(&router, &controller, &challenge, Some(action));
+                Ok(v.sign_router_request(router, controller, &proof)?.to_vec())
+            })
+            .await?;
+        Ok(self
+            .call_controller(
+                router,
+                RouterRequest::Authorize {
+                    controller,
+                    challenge,
+                    action,
+                    signature,
+                },
+            )
+            .await
+            .unwrap_or(RouterResponse::Denied))
     }
 
     async fn node_command_in_vault(
@@ -448,6 +500,7 @@ impl DaemonCore {
         let links = self
             .with_link_vault(session, |v| Ok(v.router_links()?))
             .await?;
+        let mut check = None;
         let (id, action) = match command {
             LinkCommand::Link { invitation } => {
                 return self.request_link(session, invitation).await;
@@ -460,6 +513,24 @@ impl DaemonCore {
             }
             LinkCommand::Status { id: Some(id) } => (id, Some(RouterAction::Status)),
             LinkCommand::Traffic { id } => (id, Some(RouterAction::Traffic)),
+            LinkCommand::VerifyCopy {
+                id,
+                message_id,
+                attachment_index,
+                user_consented,
+            } => {
+                if !user_consented {
+                    return Err(DaemonError::ConsentRequired);
+                }
+                if message_id.is_empty()
+                    || message_id.len() > 256
+                    || message_id.chars().any(char::is_control)
+                {
+                    return Err(invalid());
+                }
+                check = Some((message_id, attachment_index));
+                (id, Some(RouterAction::Traffic))
+            }
             LinkCommand::Pause { id } => (id, Some(RouterAction::Pause)),
             LinkCommand::Resume { id } => (id, Some(RouterAction::Resume)),
             LinkCommand::Unlink { id } => (id, Some(RouterAction::Unlink)),
@@ -481,37 +552,46 @@ impl DaemonCore {
         // Keep the credential after a timeout or a refusal. Only an explicit
         // local forget or a confirmed remote unlink may remove it.
         let unavailable = || json!({"id":id, "state":"unavailable"});
-        let challenge = match self
-            .call_controller(router, RouterRequest::Challenge { controller })
-            .await
+        let authorize = || self.authorized_node_action(session, router, controller, action);
+        let mut response = authorize().await?;
+        let mut retrieval = None;
+        if let Some((message, index)) = check
+            && let RouterResponse::Traffic {
+                elapsed_seconds, ..
+            } = &response
+            && *elapsed_seconds < traffic::SHARE_SECONDS
         {
-            Ok(RouterResponse::Pending) => return Ok(json!({"id":id,"state":"pending"})),
-            Ok(RouterResponse::Challenge { challenge }) => challenge,
-            _ => return Ok(unavailable()),
-        };
-        let signature = self
-            .with_link_vault(session, |v| {
-                let proof = proof(&router, &controller, &challenge, Some(action));
-                Ok(v.sign_router_request(router, controller, &proof)?.to_vec())
-            })
-            .await?;
-        let response = self
-            .call_controller(
-                router,
-                RouterRequest::Authorize {
-                    controller,
-                    challenge,
-                    action,
-                    signature,
-                },
+            // Only local IPC sees the message and attachment index. The router
+            // receives ordinary traffic challenges and opaque chunk requests.
+            let peer = self.linked_router(router).await?;
+            let request = crate::media_repair::VerifyRelayCopyRequest {
+                source_relay: peer.to_peer_spec(),
+                user_consented: true,
+            };
+            let verified = tokio::time::timeout(
+                Duration::from_secs(traffic::SHARE_SECONDS - *elapsed_seconds),
+                self.verify_relay_copy(&message, index, request),
             )
             .await;
+            // Discard even a successful read if sharing was cancelled or the
+            // link changed. Only show the fresh, post-check traffic totals.
+            let latest = authorize().await?;
+            if !matches!(&latest, RouterResponse::Traffic { elapsed_seconds: now, .. }
+                if *now >= *elapsed_seconds && *now < traffic::SHARE_SECONDS)
+                || self.linked_router(router).await? != peer
+            {
+                return Ok(unavailable());
+            }
+            retrieval = Some(verified.map_err(|_| DaemonError::RequestTimeout)??);
+            response = latest;
+        }
         self.with_link_vault(session, |v| match response {
-            Ok(RouterResponse::Status {
+            RouterResponse::Pending => Ok(json!({"id":id,"state":"pending"})),
+            RouterResponse::Status {
                 uploads_paused,
                 draining,
                 uptime_seconds,
-            }) if matches!(
+            } if matches!(
                 action,
                 RouterAction::Status | RouterAction::Pause | RouterAction::Resume
             ) =>
@@ -527,19 +607,23 @@ impl DaemonCore {
                     "uptime_seconds": uptime_seconds,
                 }))
             }
-            Ok(RouterResponse::Traffic {
+            RouterResponse::Traffic {
                 elapsed_seconds,
                 traffic,
-            }) if action == RouterAction::Traffic && elapsed_seconds < traffic::SHARE_SECONDS => {
+            } if action == RouterAction::Traffic && elapsed_seconds < traffic::SHARE_SECONDS => {
                 if !confirmed {
                     v.confirm_router_link(router, controller)?;
                 }
-                Ok(json!({
+                let mut report = json!({
                     "id": id, "state": "linked", "elapsed_seconds": elapsed_seconds,
                     "traffic": traffic, "verified_for_credit": false,
-                }))
+                });
+                if let Some(read) = retrieval {
+                    report["retrieval"] = json!(read);
+                }
+                Ok(report)
             }
-            Ok(RouterResponse::Unlinked) if action == RouterAction::Unlink => {
+            RouterResponse::Unlinked if action == RouterAction::Unlink => {
                 v.forget_router_link(router, controller)?;
                 Ok(json!({"id":id, "state":"unlinked"}))
             }

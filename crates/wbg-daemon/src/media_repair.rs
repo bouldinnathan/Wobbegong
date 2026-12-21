@@ -88,8 +88,8 @@ pub(crate) struct RepairStandbyRequest {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct VerifyRelayCopyRequest {
-    user_consented: bool,
-    source_relay: String,
+    pub(crate) user_consented: bool,
+    pub(crate) source_relay: String,
 }
 
 #[derive(Serialize)]

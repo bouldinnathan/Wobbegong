@@ -482,6 +482,30 @@ For scripts, `wbg nodes traffic ID` returns JSON with `id`, `state` (`linked`), 
 These are router-wide totals since sharing began. Repeated checks can reveal
 when activity occurred, and the account can keep the results.
 
+### Verify a file on one linked router
+
+In a development build, use a private terminal on the unlocked account
+computer during an active sharing window. Choose the full router ID from
+`wbg nodes list`, the DM message ID and the attachment number starting at
+zero. For example, use `0` for the first attachment.
+
+```sh
+wbg nodes report ID --verify-copy MESSAGE_ID ATTACHMENT_INDEX --consent
+```
+
+This downloads the entire encrypted file from that router for verification.
+The client won't keep the file or try a different router or local copy.
+The router sees ordinary file reads. The message ID and attachment index
+stay on the account computer. The report shows verified bytes and elapsed
+time separately from traffic totals, which include these reads. Success
+proves the router returned this particular file at that moment. It earns
+no credit and says nothing about its other files or future availability.
+
+If sharing stops during a check, the account discards the result. Reads
+already sent can finish. A large file or slow connection may time out
+before verification finishes. Start a new check only if you want to
+transfer the file again.
+
 ## If a message is still pending
 
 Open **Mesh → Network diagnostics** on the sending client. A queued DM

@@ -15,7 +15,7 @@ const CLAIM: &str = "/api/v1/host/router-claim";
 const NODES: &str = "/api/v1/host/nodes";
 const BAD_REPLY: &str = "Unexpected reply. Check the link status before retrying.";
 const CLAIM_USAGE: &str = "Use wbg router claim [start|status|approve|cancel] or wbg router unclaim. Enter codes only at the prompt.";
-const NODES_USAGE: &str = "Use wbg nodes link, list, status ID, report [ID], traffic ID, pause ID, resume ID, unlink ID or forget ID. Enter invitations only at the prompt.";
+const NODES_USAGE: &str = "Use wbg nodes link, list, status ID, report [ID], traffic ID, pause ID, resume ID, unlink ID or forget ID. To check one file, use wbg nodes report ID --verify-copy MESSAGE_ID ATTACHMENT_INDEX --consent. Enter invitations only at the prompt.";
 
 fn require_terminal() -> Result<(), String> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
@@ -109,6 +109,8 @@ fn post(dir: &Path, path: &str, mut body: Value) -> Result<Value, String> {
         (_, "vault_locked") => "Unlock the account and try again.",
         (_, "relay_key_mismatch") => "The saved router key differs. Verify the router fingerprint before continuing.",
         (_, "mesh_access_denied" | "relay_tunnel_required") => "Check the network policy and connect to the approved router first.",
+        (400 | 404, _) if body["action"] == "verify-copy" => "Could not verify the full copy on that router. Check the link, saved DM, attachment index and app versions.",
+        (409, _) if body["action"] == "verify-copy" => "The router or attachment is busy or changed. Check the link and try again.",
         (403, _) if path == CLAIM => "Approval refused. Check wbg router claim status. After a wrong or expired code, forget the pending entry on the account and start a fresh claim.",
         (403, _) => "Control refused. Check that this is your linked router. A public router invitation cannot grant control.",
         (404, _) => "No matching link or claim. Check both installations support linking and review the current status.",
@@ -278,6 +280,7 @@ fn print_shared_traffic(elapsed: u64, traffic: &Value) {
 
 pub(super) fn account(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
     let saved;
+    let mut check = None;
     let report = args.first().is_some_and(|arg| arg == "report");
     let (action, id) = match args {
         [action] if action == "link" => return link(dir),
@@ -288,6 +291,20 @@ pub(super) fn account(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
             ("traffic", only_router(&saved)?)
         }
         [_, id] if report && valid_id(id) => ("traffic", id.as_str()),
+        [_, id, flag, message, index, consent]
+            if report
+                && valid_id(id)
+                && flag == "--verify-copy"
+                && consent == "--consent"
+                && !message.is_empty()
+                && !message.starts_with('-')
+                && message.len() <= 256
+                && !message.chars().any(char::is_control)
+                && index.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            check = Some((message, index.parse::<usize>().map_err(|_| NODES_USAGE)?));
+            ("verify-copy", id.as_str())
+        }
         [action] if action == "list" => {
             let reply = post(dir, NODES, json!({ "action": "list" }))?;
             let mut nodes = Vec::new();
@@ -325,14 +342,20 @@ pub(super) fn account(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
         ))?,
         _ => {}
     }
-    let reply = post(dir, NODES, json!({ "action": action, "id": id }))?;
+    let mut body = json!({ "action": action, "id": id });
+    if let Some((message, index)) = check {
+        body["message_id"] = json!(message);
+        body["attachment_index"] = json!(index);
+        body["user_consented"] = json!(true);
+    }
+    let reply = post(dir, NODES, body)?;
     if reply["id"].as_str() != Some(id) {
         return Err(BAD_REPLY.into());
     }
     let state = reply["state"].as_str().ok_or(BAD_REPLY)?;
     let mut output = json!({ "id": id, "state": state });
     let confirmed = match (action, state) {
-        ("traffic", "linked") => {
+        ("traffic" | "verify-copy", "linked") => {
             let elapsed = reply["elapsed_seconds"]
                 .as_u64()
                 .filter(|&n| n < 3600)
@@ -353,7 +376,30 @@ pub(super) fn account(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
                 traffic[key] = json!(reply["traffic"][key].as_u64().ok_or(BAD_REPLY)?);
             }
             if report {
+                let verified = if action == "verify-copy" {
+                    let read = &reply["retrieval"];
+                    if read["storage_service"] != "unverified" {
+                        return Err(BAD_REPLY.into());
+                    }
+                    Some((
+                        read["verified_remote_bytes"]
+                            .as_u64()
+                            .filter(|&v| v > 0)
+                            .ok_or(BAD_REPLY)?,
+                        read["recovery_ms"].as_u64().ok_or(BAD_REPLY)?,
+                    ))
+                } else {
+                    None
+                };
                 print_shared_traffic(elapsed, &traffic);
+                if let Some((bytes, ms)) = verified {
+                    println!(
+                        "Verified retrieval of this file from the linked router ({bytes} encrypted bytes in {ms} ms)."
+                    );
+                    println!(
+                        "This check adds reads to the totals. It does not verify capacity or continued storage."
+                    );
+                }
                 return Ok(ExitCode::SUCCESS);
             }
             output["traffic"] = traffic;
@@ -380,7 +426,7 @@ pub(super) fn account(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
             "pending" => eprintln!(
                 "Waiting for approval. Run wbg router claim approve on the router, then wbg nodes status {id} here."
             ),
-            "unavailable" if action == "traffic" => eprintln!(
+            "unavailable" if matches!(action, "traffic" | "verify-copy") => eprintln!(
                 "Traffic unavailable. Check wbg nodes status {id}. The router owner must enable sharing with wbg router traffic share."
             ),
             "unavailable" => eprintln!(
