@@ -1788,6 +1788,9 @@
 
   function updateDocumentTitleBadge() {
     const count = sumUnreadCounts(state.unreadCounts) + sumUnreadCounts(state.dmUnreadCounts);
+    const label = count > 0 ? "Unread (" + count + ")" : "Unread";
+    el("btn-unread-dms").textContent = label;
+    el("btn-unread-space").textContent = label;
     el("btn-phone-chats").textContent = count > 0 ? "Chats (" + count + ")" : "Chats";
     if (count > 0) {
       document.title = "(" + count + ") Wobbegong Secure";
@@ -1807,6 +1810,77 @@
     const next = (state.unreadCounts.get(key) || 0) + 1;
     state.unreadCounts.set(key, next);
     updateDocumentTitleBadge();
+  }
+
+  // Never open a history or fetch previews just to populate this view.
+  // The roster is authoritative for visibility, even if a count lingers.
+  function unreadConversations() {
+    const rows = [];
+    for (const { contact_id: contactId } of state.contacts) {
+      const count = state.dmUnreadCounts.get(contactId);
+      if (count > 0 && !dmRemoved(contactId)) {
+        rows.push({ kind: "contact", contactId, count, title: recipientName(contactId), context: "Direct message" });
+      }
+    }
+    for (const space of state.spaces) {
+      for (const channel of space.channels) {
+        const count = state.unreadCounts.get(scopeKey("channel", channel.channel_id));
+        if (count > 0) {
+          rows.push({ kind: "channel", spaceId: space.space_id, channelId: channel.channel_id,
+            count, title: "#" + channel.name, context: space.name });
+        }
+      }
+    }
+    return rows;
+  }
+
+  let unreadInbox = null;
+
+  function clearUnreadInbox() {
+    if (!unreadInbox) return;
+    unreadInbox = null;
+    el("unread-conversations").replaceChildren();
+    el("unread-summary").textContent = "";
+  }
+
+  function renderUnreadInbox() {
+    if (activeModal !== el("modal-unread") || !state.unlocked) return;
+    const rows = unreadConversations();
+    const list = el("unread-conversations");
+    const previous = unreadInbox;
+    const sameChat = (a, b) => a.kind === b.kind && a.contactId === b.contactId &&
+      a.channelId === b.channelId && a.spaceId === b.spaceId;
+    if (previous && previous.length === rows.length && previous.every((row, i) =>
+      sameChat(row, rows[i]) && row.title === rows[i].title &&
+      row.context === rows[i].context && row.count === rows[i].count)) return;
+    const focused = previous?.[Array.from(list.children).indexOf(document.activeElement)];
+    unreadInbox = rows;
+    const session = state.mediaSession;
+    const buttons = rows.map(row => {
+      const button = makeEl("button", "nav-item");
+      button.type = "button";
+      const main = makeEl("span", "nav-item-main");
+      main.appendChild(makeEl("span", "nav-item-title", row.title));
+      main.appendChild(makeEl("span", "nav-item-sub", row.context));
+      button.appendChild(main);
+      const badge = makeEl("span", "unread-badge", String(row.count));
+      badge.setAttribute("aria-label", row.count + " unread");
+      button.appendChild(badge);
+      button.addEventListener("click", () => {
+        if (rows !== unreadInbox || session !== state.mediaSession || !state.unlocked ||
+            activeModal !== el("modal-unread")) return;
+        if (!unreadConversations().some(current => sameChat(current, row))) return renderUnreadInbox();
+        return jumpToSearchResult(row);
+      });
+      return button;
+    });
+    list.replaceChildren(...buttons);
+    el("unread-summary").textContent = rows.length === 0 ? "No unread conversations here." :
+      rows.length === 1 ? "1 unread conversation" : rows.length + " unread conversations";
+    if (focused) {
+      const next = buttons[rows.findIndex(row => sameChat(row, focused))];
+      (next || el("btn-close-unread")).focus();
+    }
   }
 
   function applyDmUnreadCounts(counts) {
@@ -2089,6 +2163,7 @@
     "modal-space-rules",
     "modal-capability",
     "modal-search",
+    "modal-unread",
     "modal-pending-dms",
     "modal-gifs",
     "modal-voice-note",
@@ -2205,6 +2280,7 @@
 
   function openModal(modalId) {
     cancelSignupPreview?.();
+    if (modalId !== "modal-unread") clearUnreadInbox();
     clearSpaceDialogs();
     if (activeModal === el("modal-mesh")) clearMeshInputs();
     if (state.spaceInviteScope) clearSpaceInviteReview();
@@ -3128,6 +3204,7 @@
   }
 
   function closeModals() {
+    clearUnreadInbox();
     clearSpaceDialogs();
     if (activeModal === el("modal-mesh")) clearMeshInputs();
     clearRecoveryWarning();
@@ -3285,6 +3362,7 @@
 
   function purgeUnlockedClientState() {
     coveredScope = null;
+    clearUnreadInbox();
     resetSignupForm?.();
     clearMeshInputs();
     clearSpaceDialogs();
@@ -8264,6 +8342,7 @@
   }
 
   function renderSidebar() {
+    renderUnreadInbox();
     const dmPane = el("sidebar-dm-view");
     const spacePane = el("sidebar-space-view");
     el("btn-open-pending-dms").disabled = !state.unlocked;
@@ -19283,6 +19362,13 @@
     el("btn-rail-mesh").addEventListener("click", () => openModal("modal-mesh"));
     el("btn-open-cap-modal").addEventListener("click", () => openModal("modal-capability"));
     el("btn-open-search").addEventListener("click", openSearchModal);
+    for (const id of ["btn-unread-dms", "btn-unread-space"]) {
+      el(id).addEventListener("click", () => {
+        if (!state.unlocked) return;
+        openModal("modal-unread");
+        renderUnreadInbox();
+      });
+    }
     for (const id of ["btn-open-pending-dms", "btn-compose-pending-dms"]) {
       const button = el(id);
       button.addEventListener("click", () => openPendingDms(button));

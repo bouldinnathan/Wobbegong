@@ -102,6 +102,7 @@
           <button type="button" id="btn-add-handle-open" class="btn btn-emerald btn-xs">@ Handle</button>
           <button type="button" id="btn-create-invite-open" class="btn btn-primary btn-xs">Create invite</button>
           <button type="button" id="btn-accept-invite-open" class="btn btn-secondary btn-xs">Accept invite</button>
+          <button type="button" id="btn-unread-dms" class="btn btn-secondary btn-xs" aria-haspopup="dialog">Unread</button>
           <button type="button" id="btn-open-pending-dms" class="btn btn-secondary btn-xs" disabled>Pending delivery</button>
           <button type="button" id="btn-space-invitations" class="btn btn-secondary btn-xs hidden"></button>
         </div>
@@ -121,6 +122,7 @@
         </div>
         <div class="sidebar-actions sidebar-actions-wrap">
           <button type="button" id="btn-open-create-channel" class="btn btn-primary btn-xs">+ Channel</button>
+          <button type="button" id="btn-unread-space" class="btn btn-secondary btn-xs" aria-haspopup="dialog">Unread</button>
           <button type="button" id="btn-space-rules" class="btn btn-secondary btn-xs">Space rules</button>
           <button type="button" id="btn-open-space-invite" class="btn btn-secondary btn-xs hidden">Invite</button>
           <button type="button" id="btn-open-space-revoke" class="btn btn-danger-outline btn-xs hidden">Revoke access</button>
@@ -1492,6 +1494,19 @@
           <button type="button" id="delete-for-me-cancel" class="btn btn-secondary" data-close-modal>Cancel</button>
           <button type="button" id="delete-for-me-confirm" class="btn btn-danger" aria-describedby="delete-for-me-help" disabled>Delete for me</button>
         </div>
+      </div>
+    </div>
+
+    <div id="modal-unread" class="modal-card hidden" role="dialog" aria-modal="true" tabindex="-1"
+      aria-labelledby="unread-title" aria-describedby="unread-help">
+      <div class="modal-header">
+        <h3 id="unread-title">Unread conversations</h3>
+        <button type="button" id="btn-close-unread" class="modal-close" data-close-modal aria-label="Close unread conversations">×</button>
+      </div>
+      <div class="modal-body">
+        <p id="unread-help" class="muted-note">DM counts come from this vault. Channel counts cover messages seen by this app since unlock. Choose a conversation to open it.</p>
+        <p id="unread-summary" class="muted-note" role="status"></p>
+        <div id="unread-conversations"></div>
       </div>
     </div>
 

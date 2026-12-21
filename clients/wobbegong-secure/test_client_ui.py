@@ -4020,6 +4020,10 @@ globalThis.window = {
         start(controller) {
           fixtureEventStream = {
             abort: () => controller.error(new Error("Disconnected")),
+            channelPost: (channel_id) => controller.enqueue(new TextEncoder().encode(
+              JSON.stringify({ event: "channel_message", data: { channel_id, message: {
+                message_id: "unread-channel-post", sender_id: "WBG0:host_01", body: "Hidden channel body",
+              } } }) + "\n")),
             invitationsChanged: () => controller.enqueue(new TextEncoder().encode(
               JSON.stringify({ event: "space_invitations_changed", data: {} }) + "\n")),
           };
@@ -5760,7 +5764,14 @@ await waitForUi(() => byId.get("btn-phone-chats").textContent === "Chats",
   releaseUnread();
   await waitForUi(() => byId.get("btn-phone-chats").textContent === "Chats (1)" &&
     desktopAlerts.length === alerts + 1, "An incoming DM behind a dialog must remain unread and notify");
+  await byId.get("btn-unread-dms").click();
+  const inbox = byId.get("unread-conversations");
+  if (inbox.children.length !== 1 || !collectText(inbox).includes("Direct message") ||
+      collectText(inbox).includes("Private message body") || reads()) {
+    throw new Error("Opening Unread must show the conversation without reading or previewing the DM");
+  }
   await byId.get("btn-open-search").click();
+  if (inbox.children.length) throw new Error("Switching dialogs must discard unread conversation labels");
   document.hidden = true;
   await document.dispatch("visibilitychange");
   document.hidden = false;
@@ -10755,6 +10766,22 @@ if (!findNodes(channelTimeline, (node) => node.classList?.contains("msg-highligh
   throw new Error("A saved Space result must open and highlight its message in the other channel");
 }
 const notesRoot = channelTimeline.children.find(card => collectText(card).includes("Notes from fixture channel"));
+fixtureEventStream.channelPost("joined-space-code-general");
+const inboxDm = await (await alertsFixturePost("/api/v1/fixture/incoming-dm", {
+  contact_id: bobAlertsContact,
+})).json();
+await byId.get("btn-unread-space").click();
+const combinedInbox = byId.get("unread-conversations");
+const generalRow = () => Array.from(combinedInbox.children).find(row => collectText(row).includes("#general") &&
+  collectText(row).includes("Joined Mesh Guild"));
+await waitForUi(() => generalRow() && collectText(combinedInbox).includes("Direct message"),
+  "Unread must include both a Space channel and a DM");
+if (collectText(combinedInbox).includes("Hidden channel body") || collectText(combinedInbox).includes("Private message body") ||
+    readCalls.some(call => call.message_id === inboxDm.message_id)) {
+  throw new Error("The combined list must not reveal bodies or acknowledge hidden conversations");
+}
+const staleGeneralRow = generalRow();
+await closeModalBtns[0].click();
 await openFixtureThread(notesRoot.dataset.messageId);
 threadInput.value = "Private draft in the Space about to be removed";
 await threadInput.dispatch("input");
@@ -10769,6 +10796,12 @@ const visibleSpace = (name) => findNodes(byId.get("rail-spaces-list"),
   (node) => node.title?.startsWith(name + " (")).length > 0;
 await waitForUi(() => !visibleSpace("Joined Mesh Guild"),
   "A removal event must leave the affected Space");
+await byId.get("btn-unread-dms").click();
+await staleGeneralRow.click();
+if (generalRow() || spaceControlHidden("modal-unread")) {
+  throw new Error("An unread row cannot re-enter a removed Space");
+}
+await closeModalBtns[0].click();
 if (collectText(channelTimeline).includes("Previously saved fixture channel history") ||
     !spaceControlHidden("space-audience") || spaceAudience.textContent || spaceRoster.children.length ||
     collectText(channelTimeline).includes("End fixture Space access") ||
@@ -11569,6 +11602,18 @@ process.exit(0);
             expect(page.get_by_role("heading", name="Phone peer")).to_be_focused()
             expect(page.get_by_text(replayed["body"], exact=True)).to_be_visible()
             expect(page.get_by_text(incoming["body"], exact=True)).to_be_visible()
+            chats.tap()
+            sidebar.get_by_role("button", name="Unread (1)", exact=True).tap()
+            inbox = page.get_by_role("dialog", name="Unread conversations")
+            expect(inbox).to_be_visible()
+            expect(inbox).not_to_contain_text(old_unread["body"])
+            row = inbox.get_by_role("button", name=re.compile("Phone peer"))
+            self.assertLessEqual(row.bounding_box()["x"] + row.bounding_box()["width"], 360)
+            row.tap()
+            expect(inbox).to_be_hidden()
+            expect(page.get_by_role("heading", name="Phone peer")).to_be_focused()
+            expect(chats).to_have_text("Chats (1)")
+            self.assertEqual(old_unread["receipt_state"], "DeliveredToRecipient")
             self.assertTrue(page.locator("#compose-form").evaluate("(form) => form.scrollWidth <= form.clientWidth"))
             page.get_by_role("button", name="Find an image").tap()
             image_picker = page.get_by_role("dialog", name="Find an image")

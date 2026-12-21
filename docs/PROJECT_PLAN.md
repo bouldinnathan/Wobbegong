@@ -1045,6 +1045,13 @@ separate native v1 carrier still needs production integration and review.
 
 - [ ] EXT-06 Provide sandboxed extensions, scoped bots, signed webhooks and revocable automations. Reveal any plaintext recipient and require approval for expanded access.
 - [ ] EXT-07 Add an optional unified inbox, verified links between platform identities, independent clients, accessible exports and provider-specific permissions.
+
+  The development [Unread view](PRIVACY.md#unread-conversations) combines
+  saved DM counts and session-local channel counts in the open account.
+  Opening the list left the covered DM unread. A removed Space stayed
+  inaccessible through a stale row. At 360 pixels wide, opening a DM
+  left an older unseen message unread until **First unread** displayed
+  it. Other providers, identity linking and independent clients remain open.
 - [ ] EXT-08 Build a light native desktop experience with optional browser access. Offer simple and advanced layouts, declarative themes, search, quiet hours and per-device privacy controls.
 
   The shared UI has [Simple and Advanced layouts](PRIVACY.md#browser-layout)

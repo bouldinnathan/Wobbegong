@@ -3228,6 +3228,23 @@ body.pairing {
   min-width: 0;
 }
 
+#unread-conversations .nav-item {
+  min-height: 48px;
+  background: var(--bg-sidebar);
+  border-color: var(--border-subtle);
+}
+
+#unread-conversations .nav-item:hover {
+  background: var(--bg-hover);
+}
+
+#unread-conversations .nav-item-title,
+#unread-conversations .nav-item-sub {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .pending-dms-list {
   display: grid;
   gap: 0.5rem;

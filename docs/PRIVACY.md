@@ -188,6 +188,20 @@ which to apply. Leave accent and layout unchecked when copying to an older
 client that does not recognize them. The code carries no account data,
 permissions, router approvals, privacy controls or network and storage settings.
 
+### Unread conversations
+
+In development builds after v0.1.4, choose **Unread** in Direct Messages
+or a Space to see unread conversations in the open account. The list
+shows names and counts. Opening it does not fetch message previews or
+send read receipts. Opening a row or closing the list over a chat can
+mark visible messages as read. Use **First unread** in a DM to reach
+older messages outside the current page.
+
+DM counts come from this vault. Channel counts cover incoming messages
+observed in this session since unlock. They can miss posts during a
+disconnect and reset on lock. Pending invitations, Discord archives and
+other accounts are outside this list.
+
 ### Automatic DM video saving
 
 In development builds after v0.1.4, [automatic saving](MEDIA.md#video-transfer-and-playback)
