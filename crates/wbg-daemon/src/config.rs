@@ -639,6 +639,8 @@ pub struct DaemonConfig {
     pub relay_enabled: bool,
     /// Runs an account-free router with a separate state directory and forwarding limits.
     pub managed_router: bool,
+    /// Explicitly permit authenticated mailbox checks on a private managed router.
+    pub allow_mailbox_checks: bool,
     /// Restrict a managed router to the signed private directory in its data directory.
     pub private_router_directory: bool,
     /// Print one address-free notice on the first successful directory connection.
@@ -692,6 +694,7 @@ impl DaemonConfig {
             ipc_addr: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)),
             relay_enabled: false,
             managed_router: false,
+            allow_mailbox_checks: false,
             private_router_directory: false,
             notify_first_router: false,
             advertise_on_lan: false,
@@ -1072,6 +1075,18 @@ impl DaemonConfig {
             return Err(DaemonError::InvalidInput(
                 "managed routers require explicitly enabled pinned relay mode".into(),
             ));
+        }
+        if self.allow_mailbox_checks {
+            let private = |addr: SocketAddr| wbg_overlay::node::mailbox_check_ip(addr.ip());
+            if !self.managed_router
+                || !private(self.listen_addr)
+                || self.relay_advertise_addr.is_some_and(|addr| !private(addr))
+            {
+                return Err(DaemonError::InvalidInput(
+                    "mailbox checks require a managed router with private or loopback endpoints"
+                        .into(),
+                ));
+            }
         }
         if self.private_router_directory {
             if !self.managed_router

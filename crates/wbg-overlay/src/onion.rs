@@ -283,6 +283,18 @@ pub enum PeelOutcome {
         /// Number of framed ciphertexts in the window.
         frames: u8,
     },
+    /// One sealed possession proof. It is never dispatched as a tunnel registration.
+    MailboxCheck {
+        /// Only a single one-use proof for this connection is accepted.
+        proof: SealedEnvelope,
+    },
+    /// A snapshot of this device's opaque queue, without counts or content.
+    MailboxActivity {
+        /// Echo of the client's fresh confidential challenge.
+        nonce: [u8; 16],
+        /// Whether unexpired envelopes may be waiting on this router.
+        waiting: bool,
+    },
     /// Sealed transport query requesting up to [`MAX_GOSSIPED_RELAYS`] known `relay_capable` peer specs.
     RelayDirectoryQuery {
         /// Random 16-byte correlation nonce echoed in [`PeelOutcome::RelayDirectoryReply`].
@@ -330,6 +342,9 @@ impl fmt::Debug for PeelOutcome {
                 .finish_non_exhaustive(),
             Self::TunnelMailboxWindow { .. } => f
                 .debug_struct("PeelOutcome::TunnelMailboxWindow")
+                .finish_non_exhaustive(),
+            Self::MailboxCheck { .. } | Self::MailboxActivity { .. } => f
+                .debug_struct("PeelOutcome::MailboxControl")
                 .finish_non_exhaustive(),
             Self::RelayDirectoryReply { relay_specs, .. } => f
                 .debug_struct("PeelOutcome::RelayDirectoryReply")
@@ -385,6 +400,14 @@ enum OnionLayer {
     RelayDirectoryReply {
         nonce: [u8; 16],
         relay_specs: Vec<String>,
+    },
+    MailboxCheck {
+        #[serde(with = "crate::byte_serde")]
+        proof: Vec<u8>,
+    },
+    MailboxActivity {
+        nonce: [u8; 16],
+        waiting: bool,
     },
 }
 
@@ -496,6 +519,27 @@ pub(crate) fn seal_tunnel_mailbox_window(
 ) -> Result<SealedEnvelope> {
     let cbor = encode_cbor(&OnionLayer::TunnelMailboxWindow { bind_nonce, frames })?;
     SealedEnvelope::seal_to_x25519(target_pk, &cbor)
+}
+
+// Wrap the existing proof in a distinct sealed request. Older routers
+// reject the outer variant and never see a top-level bind.
+pub(crate) fn seal_mailbox_check(
+    relay_pk: &[u8; 32],
+    proof: SealedEnvelope,
+) -> Result<SealedEnvelope> {
+    let cbor = encode_cbor(&OnionLayer::MailboxCheck {
+        proof: proof.into_wire_bytes(),
+    })?;
+    SealedEnvelope::seal_to_x25519(relay_pk, &cbor)
+}
+
+pub(crate) fn seal_mailbox_activity(
+    client_pk: &[u8; 32],
+    nonce: [u8; 16],
+    waiting: bool,
+) -> Result<SealedEnvelope> {
+    let cbor = encode_cbor(&OnionLayer::MailboxActivity { nonce, waiting })?;
+    SealedEnvelope::seal_to_x25519(client_pk, &cbor)
 }
 
 fn compute_relay_announce_tag(
@@ -793,6 +837,16 @@ pub fn peel_onion_layer(node_hop_sk: &[u8; 32], envelope: &SealedEnvelope) -> Re
         }
         OnionLayer::TunnelMailboxWindow { bind_nonce, frames } => {
             Ok(PeelOutcome::TunnelMailboxWindow { bind_nonce, frames })
+        }
+        OnionLayer::MailboxCheck { proof } => {
+            let proof = SealedEnvelope::from_wire_bytes(proof)?;
+            if proof.bucket_code() != 0 {
+                return Err(OverlayError::AuthenticationFailed);
+            }
+            Ok(PeelOutcome::MailboxCheck { proof })
+        }
+        OnionLayer::MailboxActivity { nonce, waiting } => {
+            Ok(PeelOutcome::MailboxActivity { nonce, waiting })
         }
         OnionLayer::RelayDirectoryQuery {
             nonce,

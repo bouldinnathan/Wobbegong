@@ -2033,6 +2033,7 @@ async fn restart_relay_after_corrupt_tail(
         if let Ok(rebound) = OverlayNode::bind(OverlayConfig {
             listen_addr: relay_addr,
             relay_enabled: true,
+            allow_mailbox_checks: true,
             router_draining: true,
             relay_serve_bytes_per_sec: Some(128 * 1024),
             hop_keypair: Some(relay_kp.clone()),
@@ -2144,6 +2145,16 @@ async fn persistent_disk_mailbox_survives_relay_restart_reconnect_epoch_and_flus
     let bob_mailbox_file =
         queue_and_verify_persisted_bob_mailbox(&sender, &relay_v1, &bob_pk, &mailbox_path).await;
 
+    use crate::node::check_mailbox_activity;
+    let router = RouteHop::from_peer_spec(&relay_spec).unwrap();
+    // The default router refuses. The client never falls back to a bind.
+    assert!(
+        check_mailbox_activity(&router, &bob_kp, false)
+            .await
+            .is_err()
+    );
+    assert_eq!(relay_v1.mailbox_stats(&bob_pk).await, (2, 2048));
+
     let relay_v2 = restart_relay_after_corrupt_tail(
         relay_v1,
         relay_addr,
@@ -2163,6 +2174,28 @@ async fn persistent_disk_mailbox_survives_relay_restart_reconnect_epoch_and_flus
     .await
     .expect("alice auto-reconnected to restarted relay");
     assert!(alice.tunnel_bind_epoch() >= 2);
+
+    let wrong = RouteHop::new(&router.addr, alice.hop_public_key());
+    assert!(matches!(
+        check_mailbox_activity(&wrong, &bob_kp, false).await,
+        Err(OverlayError::BootstrapVerificationFailed)
+    ));
+    let before = std::fs::read(&bob_mailbox_file).unwrap();
+    for _ in 0..2 {
+        assert!(
+            check_mailbox_activity(&router, &bob_kp, false)
+                .await
+                .unwrap()
+        );
+    }
+    assert_eq!(relay_v2.mailbox_stats(&bob_pk).await, (2, 2048));
+    assert!(std::fs::read(&bob_mailbox_file).unwrap() == before);
+    // An incomplete recovery cannot justify a definite negative.
+    assert!(
+        check_mailbox_activity(&router, &HopKeyPair::generate().unwrap(), false)
+            .await
+            .is_err()
+    );
 
     verify_draining_mailbox(&sender, &relay_v2, bob_pk).await;
     relay_v2.set_router_draining(false);

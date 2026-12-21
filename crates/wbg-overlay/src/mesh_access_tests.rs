@@ -84,8 +84,10 @@ async fn mesh_access_requires_a_bound_sender_and_an_allowed_mailbox_target() {
     let dir = tempfile::tempdir().unwrap();
     let relay = HopKeyPair::generate().unwrap();
     let client = HopKeyPair::generate().unwrap();
-    let blocked = HopKeyPair::generate().unwrap().public_key();
-    let offline = HopKeyPair::generate().unwrap().public_key();
+    let blocked_device = HopKeyPair::generate().unwrap();
+    let offline_device = HopKeyPair::generate().unwrap();
+    let blocked = blocked_device.public_key();
+    let offline = offline_device.public_key();
     let keys = vec![relay.public_key(), client.public_key(), blocked, offline];
     let mut config = profile(
         relay,
@@ -93,8 +95,20 @@ async fn mesh_access_requires_a_bound_sender_and_an_allowed_mailbox_target() {
         true,
     );
     config.mailbox_dir = Some(dir.path().to_owned());
+    config.allow_mailbox_checks = true;
     let relay = OverlayNode::bind(config).await.unwrap();
     let hop = relay.local_route_hop();
+    use crate::node::check_mailbox_activity;
+    assert!(
+        !check_mailbox_activity(&hop, &offline_device, false)
+            .await
+            .unwrap()
+    );
+    assert!(
+        check_mailbox_activity(&hop, &blocked_device, false)
+            .await
+            .is_err()
+    );
     let route = |target| {
         PrivateRoute::with_relays(
             vec![hop.clone()],
@@ -161,6 +175,12 @@ async fn mesh_access_requires_a_bound_sender_and_an_allowed_mailbox_target() {
             .unwrap()
     );
     assert_eq!(relay.mailbox_stats(&blocked).await.0, 0);
+    assert!(
+        check_mailbox_activity(&hop, &offline_device, false)
+            .await
+            .unwrap()
+    );
+    assert!(!check_mailbox_activity(&hop, &client, false).await.unwrap());
     assert_eq!(relay.mailbox_stats(&offline).await.0, 1);
     sender.shutdown();
     relay.shutdown();

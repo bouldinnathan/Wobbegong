@@ -140,6 +140,8 @@ pub struct OverlayConfig {
     pub quic_listen_addr: Option<SocketAddr>,
     /// Whether this node forwards intermediate `PeelOutcome::Forward` onion envelopes blindly.
     pub relay_enabled: bool,
+    /// Answer one authenticated, non-consuming mailbox check on a fresh TCP stream.
+    pub allow_mailbox_checks: bool,
     /// Start a relay with new forwarding paused. Existing mail remains readable.
     pub router_draining: bool,
     /// Allow RPC callers to direct replies onto a different socket or private route.
@@ -177,6 +179,7 @@ impl Default for OverlayConfig {
             enable_quic: false,
             quic_listen_addr: None,
             relay_enabled: false,
+            allow_mailbox_checks: false,
             router_draining: false,
             allow_routed_rpc_replies: false,
             loopback_only: false,
@@ -190,6 +193,15 @@ impl Default for OverlayConfig {
             io_timeout: DEFAULT_IO_TIMEOUT,
             rpc_timeout: DEFAULT_RPC_TIMEOUT,
         }
+    }
+}
+
+/// The mailbox trial is limited to loopback, private IPv4 and IPv6 ULA.
+#[must_use]
+pub fn mailbox_check_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
     }
 }
 
@@ -698,6 +710,7 @@ struct NodeState {
     quic_addr: Option<SocketAddr>,
     quic_endpoint: Option<Endpoint>,
     relay_enabled: bool,
+    allow_mailbox_checks: bool,
     allow_routed_rpc_replies: bool,
     loopback_only: bool,
     tcp_interface: Option<String>,
@@ -1041,6 +1054,15 @@ impl OverlayNode {
     /// mailbox directory initialization, or key generation fails, or
     /// [`OverlayError::InvalidPeerAddress`] for an invalid relay advertisement.
     pub async fn bind(config: OverlayConfig) -> Result<Self> {
+        if config.allow_mailbox_checks
+            && (!config.relay_enabled
+                || !mailbox_check_ip(config.listen_addr.ip())
+                || config
+                    .relay_advertise_addr
+                    .is_some_and(|a| !mailbox_check_ip(a.ip())))
+        {
+            return Err(OverlayError::InvalidPeerAddress);
+        }
         if config.relay_advertise_addr.is_some_and(|addr| {
             !config.relay_enabled
                 || !is_relay_advertise_addr(addr)
@@ -1111,6 +1133,7 @@ impl OverlayNode {
             quic_addr,
             quic_endpoint: quic_endpoint.clone(),
             relay_enabled: config.relay_enabled,
+            allow_mailbox_checks: config.relay_enabled && config.allow_mailbox_checks,
             allow_routed_rpc_replies: config.allow_routed_rpc_replies,
             loopback_only: config.loopback_only,
             tcp_interface: config.tcp_interface,
@@ -3149,6 +3172,36 @@ async fn send_bootstrap_reply<W: AsyncWrite + Unpin>(
     write_envelope_frame_shared(writer_mutex, &sealed_reply, state.io_timeout).await
 }
 
+// The proof is data, never another frame to dispatch. In particular, no
+// valid or malformed check can register a writer, flush or acknowledge mail.
+async fn mailbox_activity_reply(
+    state: &NodeState,
+    pending: &mut Option<PendingRelayBind>,
+    proof: &SealedEnvelope,
+) -> Result<SealedEnvelope> {
+    let PeelOutcome::TunnelBind {
+        client_hop_pk,
+        challenge,
+        relay_challenge,
+        mailbox_receipts: false,
+    } = peel_onion_layer(state.hop_keypair.secret_bytes(), proof)?
+    else {
+        return Err(OverlayError::AuthenticationFailed);
+    };
+    if !PendingRelayBind::consume(pending, &relay_challenge, Instant::now()) {
+        return Err(OverlayError::AuthenticationFailed);
+    }
+    state.check_binding(&client_hop_pk, None)?;
+    let waiting = state
+        .tunnel_mailboxes
+        .lock()
+        .await
+        .activity_waiting(&client_hop_pk)
+        .ok_or(OverlayError::Transport("mailbox activity unavailable"))?;
+    state.check_binding(&client_hop_pk, None)?;
+    crate::onion::seal_mailbox_activity(&client_hop_pk, challenge, waiting)
+}
+
 async fn process_inbound_stream<R, W>(
     state: &Arc<NodeState>,
     reader: &mut R,
@@ -3166,6 +3219,9 @@ where
     let mut pending_bind = None;
     let mut pending_submission = None;
     let mut submission_key = None;
+    let accepts_check =
+        fresh_control_stream && state.allow_mailbox_checks && peer_ip.is_some_and(mailbox_check_ip);
+    let mut frames_seen = 0u8;
     let mut access = state.mesh_access.subscribe();
     let initial_access = access.borrow().clone();
     let mut announced_router: Option<(RouteHop, bool)> = None;
@@ -3218,6 +3274,7 @@ where
             }
             // Only a fresh TCP submission may carry a control request. The
             // restricted mesh handshake can precede its first packet.
+            frames_seen = frames_seen.saturating_add(1);
             let first_submission = fresh_control_stream;
             fresh_control_stream = first_submission
                 && matches!(
@@ -3255,6 +3312,19 @@ where
                         pending_submission.as_ref().map(|grant| grant.challenge),
                     )
                     .await?;
+                }
+                VerifiedFrame::Onion(PeelOutcome::MailboxCheck { proof }) => {
+                    // A single bootstrap must be the only prior frame.
+                    if !accepts_check || frames_seen != 2 || pending_bind.is_none()
+                        || bound_tunnel.is_some() || announced_router.is_some() || peer.is_some()
+                    {
+                        return Err(OverlayError::AuthenticationFailed);
+                    }
+                    let reply = mailbox_activity_reply(state, &mut pending_bind, &proof).await?;
+                    return write_envelope_frame_shared(writer_mutex, &reply, state.io_timeout).await;
+                }
+                VerifiedFrame::Onion(PeelOutcome::MailboxActivity { .. }) => {
+                    return Err(OverlayError::AuthenticationFailed);
                 }
                 VerifiedFrame::Onion(PeelOutcome::TunnelBind {
                     client_hop_pk,
@@ -4098,6 +4168,68 @@ async fn preview_relay(addr: &str, managed: bool) -> Result<[u8; 32]> {
             return Err(OverlayError::RelayDisabled);
         }
         Ok(reply.descriptor.hop_x25519_pk)
+    })
+    .await
+    .map_err(|_| OverlayError::TransportTimeout)?
+}
+
+/// Ask one previously approved private router about this device's opaque
+/// queue. Callers must enforce local policy and obtain opt-in before use.
+/// This does not advertise a route, bind a tunnel, collect mail or retry.
+/// A positive report does not imply an unread DM or durable storage.
+///
+/// # Errors
+/// Any error means unknown, including a disabled or older router. Never
+/// use a regular tunnel as a fallback for a background check.
+pub async fn check_mailbox_activity(
+    router: &RouteHop,
+    device: &HopKeyPair,
+    managed_mesh: bool,
+) -> Result<bool> {
+    let addr = router
+        .addr
+        .parse::<SocketAddr>()
+        .map_err(|_| OverlayError::InvalidPeerAddress)?;
+    if !mailbox_check_ip(addr.ip())
+        || !is_relay_advertise_addr(addr)
+        || router.hop_pk == device.public_key()
+    {
+        return Err(OverlayError::InvalidPeerAddress);
+    }
+    timeout(DEFAULT_IO_TIMEOUT, async {
+        let mut stream = TcpStream::connect(addr)
+            .await
+            .map_err(|error| OverlayError::TcpConnect(error.kind()))?;
+        let reply =
+            perform_bootstrap_client_handshake_full(&mut stream, DEFAULT_IO_TIMEOUT, managed_mesh)
+                .await?;
+        // Verify the exact router before revealing even the device hop identity.
+        if !reply.descriptor.relay_capable || reply.descriptor.hop_x25519_pk != router.hop_pk {
+            return Err(OverlayError::BootstrapVerificationFailed);
+        }
+        let challenge = reply
+            .relay_bind_challenge
+            .ok_or(OverlayError::RelayUpgradeRequired)?;
+        let mut nonce = [0u8; 16];
+        fill_random(&mut nonce)?;
+        let proof = seal_tunnel_bind(
+            device.secret_bytes(),
+            &device.public_key(),
+            &router.hop_pk,
+            &nonce,
+            &challenge,
+            false,
+        )?;
+        let query = crate::onion::seal_mailbox_check(&router.hop_pk, proof)?;
+        write_envelope_frame(&mut stream, &query, DEFAULT_IO_TIMEOUT).await?;
+        let response = read_client_envelope_frame(&mut stream, DEFAULT_IO_TIMEOUT).await?;
+        match peel_onion_layer(device.secret_bytes(), &response)? {
+            PeelOutcome::MailboxActivity {
+                nonce: echo,
+                waiting,
+            } if bool::from(echo.ct_eq(&nonce)) => Ok(waiting),
+            _ => Err(OverlayError::AuthenticationFailed),
+        }
     })
     .await
     .map_err(|_| OverlayError::TransportTimeout)?

@@ -28,6 +28,11 @@ const TMP_FILE_PREFIX: &str = ".tmp.";
 // Keep the original opaque wire format. A queue expires after 30 idle days.
 const MAX_MAILBOX_IDLE: Duration = Duration::from_secs(30 * 24 * 3600);
 
+fn idle_expired(last_enqueue: SystemTime, now: SystemTime) -> bool {
+    now.duration_since(last_enqueue)
+        .is_ok_and(|age| age >= MAX_MAILBOX_IDLE)
+}
+
 // Keep every queue operation on the directory that was actually opened.
 // A path check alone would still allow a mount change before rename or unlink.
 struct MailboxDirectory {
@@ -77,23 +82,31 @@ impl MailboxDirectory {
         Ok(Self { path })
     }
 
-    fn current(&self) -> Option<&Path> {
+    fn attached(&self) -> bool {
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::MetadataExt;
             use std::sync::atomic::Ordering;
             let binding = &self.binding;
-            if binding.detached.load(Ordering::Relaxed) {
-                return None;
-            }
-            if !fs::symlink_metadata(&binding.configured)
-                .is_ok_and(|m| m.is_dir() && (m.dev(), m.ino()) == binding.identity)
-            {
-                // RAM can advance while disk writes are suspended. Never
-                // append to a stale prefix if the old mount later reappears.
-                binding.detached.store(true, Ordering::Relaxed);
-                return None;
-            }
+            !binding.detached.load(Ordering::Relaxed)
+                && fs::symlink_metadata(&binding.configured)
+                    .is_ok_and(|m| m.is_dir() && (m.dev(), m.ino()) == binding.identity)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            fs::symlink_metadata(&self.path).is_ok_and(|m| m.is_dir())
+        }
+    }
+
+    fn current(&self) -> Option<&Path> {
+        #[cfg(target_os = "linux")]
+        if !self.attached() {
+            // RAM can advance while disk writes are suspended. Never
+            // append to a stale prefix if the old mount later reappears.
+            self.binding
+                .detached
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            return None;
         }
         Some(&self.path)
     }
@@ -220,6 +233,26 @@ impl TunnelMailboxStore {
         durable && persisted && directory.sync_current()
     }
 
+    /// Whether unexpired opaque frames are waiting right now. This neither
+    /// acknowledges delivery nor asserts that a queued frame is durable.
+    /// A detached store is unknown. Incomplete startup queues make negative
+    /// answers unreliable because only an aggregate damage count is retained.
+    /// Never latch detachment, sweep, change counters or refresh idle time.
+    pub(crate) fn activity_waiting(&self, target: &[u8; 32]) -> Option<bool> {
+        if self.mailbox_dir.as_ref().is_some_and(|dir| !dir.attached()) {
+            return None;
+        }
+        if self
+            .per_hop
+            .get(target)
+            .is_some_and(|queue| !queue.is_empty())
+            && !idle_expired(*self.last_enqueue.get(target)?, SystemTime::now())
+        {
+            return Some(true);
+        }
+        (self.incomplete_queues_at_startup == 0).then_some(false)
+    }
+
     /// Captures the upper boundary of the currently queued batch.
     pub(crate) fn batch_end(&mut self, target: &[u8; 32]) -> Option<u64> {
         self.expire_if_idle(target, SystemTime::now());
@@ -237,10 +270,11 @@ impl TunnelMailboxStore {
     }
 
     fn expire_if_idle(&mut self, hop: &[u8; 32], now: SystemTime) {
-        if self.last_enqueue.get(hop).is_some_and(|time| {
-            now.duration_since(*time)
-                .is_ok_and(|age| age >= MAX_MAILBOX_IDLE)
-        }) {
+        if self
+            .last_enqueue
+            .get(hop)
+            .is_some_and(|time| idle_expired(*time, now))
+        {
             if let Some(queue) = self.per_hop.remove(hop) {
                 self.expirations = self.expirations.saturating_add(queue.len() as u64);
                 self.total_frames -= queue.len();
@@ -505,7 +539,7 @@ impl TunnelMailboxStore {
                 self.incomplete_queues_at_startup += 1;
             }
             for env in frames {
-                if modified.elapsed().is_ok_and(|age| age >= MAX_MAILBOX_IDLE) {
+                if idle_expired(modified, SystemTime::now()) {
                     self.expirations = self.expirations.saturating_add(1);
                     continue;
                 }
@@ -730,6 +764,49 @@ fn read_validated_envelopes(path: &Path) -> io::Result<(Vec<SealedEnvelope>, u64
     }
 
     Ok((Vec::from(ring), scanned_bytes as u64))
+}
+
+#[test]
+fn mailbox_activity_never_collects_or_refreshes_queued_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mailboxes");
+    let target = crate::HopKeyPair::generate().unwrap().public_key();
+    let frame = SealedEnvelope::seal_to_x25519(&target, &[1]).unwrap();
+    let file = hop_file_path(&path, &target);
+    let open = || TunnelMailboxStore::open(Some(path.clone()), true).unwrap();
+    let mut store = open();
+    assert_eq!(store.activity_waiting(&target), Some(false));
+    store.enqueue(target, frame.clone());
+    let enqueued = store.last_enqueue[&target];
+    let parked = dir.path().join("parked");
+    fs::rename(&path, &parked).unwrap();
+    assert_eq!(store.activity_waiting(&target), None);
+    fs::rename(parked, &path).unwrap();
+    for _ in 0..2 {
+        assert_eq!(store.activity_waiting(&target), Some(true));
+    }
+    assert_eq!(store.last_enqueue[&target], enqueued);
+    let expired = enqueued - MAX_MAILBOX_IDLE - Duration::from_secs(1);
+    store.last_enqueue.insert(target, expired);
+    for _ in 0..2 {
+        assert_eq!(store.activity_waiting(&target), Some(false));
+    }
+    assert_eq!(store.last_enqueue[&target], expired);
+    assert_eq!(store.total_frames, 1);
+    assert_eq!(store.total_bytes, frame.bucket_size());
+    assert_eq!((store.evictions, store.expirations), (0, 0));
+    assert_eq!(fs::read(&file).unwrap(), frame.as_wire_bytes());
+    drop(store);
+
+    // A truncated suffix leaves a usable frame, but absence is uncertain.
+    open_private_append(&file)
+        .unwrap()
+        .write_all(b"WBG")
+        .unwrap();
+    let mut recovered = open();
+    assert_eq!(recovered.activity_waiting(&target), Some(true));
+    assert_eq!(recovered.acknowledge_through(&target, u64::MAX), 1);
+    assert_eq!(recovered.activity_waiting(&target), None);
 }
 
 #[test]

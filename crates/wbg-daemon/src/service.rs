@@ -511,6 +511,7 @@ impl DaemonCore {
             enable_quic: false,
             quic_listen_addr: None,
             relay_enabled: config.relay_enabled,
+            allow_mailbox_checks: config.allow_mailbox_checks,
             router_draining,
             private_router_directory: config.private_router_directory,
             mesh_access: policy.access.clone().with_excluded(controls.keys()),

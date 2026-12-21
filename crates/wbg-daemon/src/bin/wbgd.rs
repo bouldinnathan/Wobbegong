@@ -53,11 +53,21 @@ where
     let mut publish_public_handles = false;
     let mut allow_pinned_remote_relays = false;
     let mut managed_router = false;
+    let mut allow_mailbox_checks = false;
     let mut check_router = false;
 
     let is_selector = |arg: &str| matches!(arg.split('=').next(), Some("--profile" | "--data-dir"));
     let mut iter = args.into_iter().peekable();
     while let Some(arg) = iter.next() {
+        if matches!(
+            arg.as_str(),
+            "--profile" | "--data-dir" | "--overlay-interface" | "--bootstrap-relay"
+        ) && iter
+            .peek()
+            .is_some_and(|next| next == "--allow-mailbox-checks")
+        {
+            return Err("Missing option value before --allow-mailbox-checks.");
+        }
         if is_selector(&arg)
             && (profile.is_some()
                 || data_dir.is_some()
@@ -72,6 +82,12 @@ where
                 relay_enabled = true;
             }
             "--managed-router" => managed_router = true,
+            "--allow-mailbox-checks" => {
+                if allow_mailbox_checks {
+                    return Err("Specify --allow-mailbox-checks only once.");
+                }
+                allow_mailbox_checks = true;
+            }
             "--notify-first-router" => notify_first_router = true,
             "--check-router-config" => check_router = true,
             "--relay-retention-hours" => {
@@ -207,6 +223,9 @@ where
         }
     }
 
+    if allow_mailbox_checks && !managed_router {
+        return Err("--allow-mailbox-checks requires --managed-router");
+    }
     if check_router && !managed_router {
         return Err("--check-router-config requires --managed-router");
     }
@@ -273,6 +292,7 @@ where
     cfg.ipc_addr = ipc_addr;
     cfg.relay_enabled = relay_enabled;
     cfg.managed_router = managed_router;
+    cfg.allow_mailbox_checks = allow_mailbox_checks;
     cfg.private_router_directory = private_router_directory;
     cfg.notify_first_router = notify_first_router;
     cfg.advertise_on_lan = advertise_on_lan;
@@ -297,6 +317,9 @@ where
     cfg.validate().map_err(|err| match err {
         DaemonError::InvalidInput(_) if private_router_directory => {
             "--bootstrap-relay directory requires private IPv4 addresses and nonzero ports for --listen-addr and any --relay-advertise-addr"
+        }
+        DaemonError::InvalidInput(_) if allow_mailbox_checks => {
+            "--allow-mailbox-checks requires loopback or private addresses for --listen-addr and any --relay-advertise-addr"
         }
         DaemonError::RemoteTransportDisabled if cfg.overlay_interface.is_some() => {
             "--overlay-interface requires Linux and an experimental-remote disposable-test build"
@@ -380,6 +403,8 @@ fn usage_text() -> &'static str {
         "    Each is 128 KiB/s on battery or a slow link, 256 when uncertain, up to 1024\n",
         "    on external power with a fast local link. No Internet speed test is run.\n",
         "    Choose one --bootstrap-relay value (HOST:PORT#KEY, none or directory).\n",
+        "  --allow-mailbox-checks        Allow authenticated checks for waiting mail (off by default)\n",
+        "    Requires --managed-router on loopback or a trusted private LAN or VPN. Keep the port private.\n",
         "  --bootstrap-relay none        Start the first managed router without an upstream\n",
         "  --bootstrap-relay directory   Use only the signed private list in --data-dir, with private IPv4 addresses and no LAN discovery\n",
         "  --notify-first-router         Print a one-time notice when the first directory router connects\n",
@@ -713,6 +738,7 @@ mod tests {
             panic!("expected directory worker without a CLI-maintained pin");
         };
         assert!(private.private_router_directory);
+        assert!(!private.allow_mailbox_checks);
         assert!(!private.notify_first_router);
         assert!(
             matches!(managed(&[directory, "--notify-first-router"]), Ok(CliAction::Run(cfg)) if cfg.notify_first_router)
@@ -741,6 +767,34 @@ mod tests {
             panic!("expected a standalone router");
         };
         assert!(!first.private_router_directory && first.advertise_on_lan);
+        assert!(!first.allow_mailbox_checks);
         assert!(matches!(managed(&[&pin]), Ok(CliAction::RunRouter(..))));
+
+        let checks = "--allow-mailbox-checks";
+        let standalone = "--bootstrap-relay=none";
+        assert!(
+            matches!(managed(&[standalone, checks]), Ok(CliAction::Run(cfg)) if cfg.allow_mailbox_checks)
+        );
+        assert!(
+            matches!(managed(&[directory, checks]), Ok(CliAction::Run(cfg)) if cfg.allow_mailbox_checks)
+        );
+        assert!(
+            matches!(managed(&[&pin, checks]), Ok(CliAction::RunRouter(cfg, ..)) if cfg.allow_mailbox_checks)
+        );
+        assert!(parse_cli_args([checks.into()]).is_err());
+        assert!(parse_cli_args(["--relay".into(), checks.into()]).is_err());
+        assert!(parse_cli_args(["--profile".into(), checks.into()]).is_err());
+        for conflict in [
+            checks,
+            "--offline",
+            "--listen-addr=198.51.100.5:19410",
+            "--listen-addr=[::ffff:198.51.100.5]:19410",
+            "--relay-advertise-addr=198.51.100.6:19410",
+        ] {
+            assert!(
+                managed(&[standalone, checks, conflict]).is_err(),
+                "{conflict}"
+            );
+        }
     }
 }

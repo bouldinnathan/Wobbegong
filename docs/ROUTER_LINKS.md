@@ -292,6 +292,31 @@ have separate counters. Preserve the original backup, follow the
 [restore check](LINUX_HOSTING.md#check-hosted-data-after-restoring-a-router)
 and ask senders to check pending DMs before resending.
 
+### Check for waiting mail without collecting it
+
+Development builds after v0.1.4 include an optional router feature for
+future mobile notifications. It is off by default. On a trusted private
+test network, an operator can add `--allow-mailbox-checks` to a managed
+`wbgd` router's existing startup arguments. Remove the flag and restart
+to disable it. It uses the existing router TCP port. No new port is
+needed. Do not forward this trial endpoint to the internet. Both the
+listener and the observed source must be loopback, private IPv4 or IPv6
+unique local addresses. A forwarding device can hide the true source.
+
+The client library checks the pinned key before identifying the device.
+The router checks the device's existing permission and answers once on
+that connection. It learns the device key, IP address and timing. The
+sealed response indicates only whether unexpired envelopes may be
+waiting for this device. There is no count, sender or message text.
+It opens no delivery tunnel, collects no mail and does not refresh
+retention. Older routers, a refusal and an uncertain empty queue after
+startup damage all mean **unavailable**.
+
+An envelope can be a receipt or a retry. A positive result cannot prove
+an unread message or durable storage. A negative result says nothing
+about other routers or mail still on a sender's device. The phone app
+does not schedule checks or display notifications yet.
+
 ### If messages only travel one way
 
 On development builds after v0.1.4, run this on **both** router computers.
