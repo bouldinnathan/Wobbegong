@@ -913,6 +913,15 @@ Select one connected destination and choose **Schedule repair**. Open
 **Account and Vault → Manage relay repairs** to review all schedules, refresh
 their status, or cancel a repair.
 
+In development builds, if two messages point to the same encrypted file,
+only one needs a schedule for a given router address and key. Repeating
+the request on the same message keeps its existing schedule. A request
+from the other message leaves the first schedule in place. To switch,
+cancel the first schedule and explicitly schedule the other message.
+Deleting the original message stops its schedule. Wobbegong never moves
+that permission to another message. A separately encrypted copy or a
+different destination can have its own schedule.
+
 In development builds, each schedule shows the last expiry reported for
 that destination. A disconnected router can leave an older date on screen.
 A copy may disappear sooner or still be available after that date. An

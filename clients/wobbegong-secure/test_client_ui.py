@@ -2718,6 +2718,7 @@ const relayRestoreCalls = [];
 const relayVerifyCalls = [];
 let finishRelayVerify = null;
 let nextRelayReport = null;
+let nextScheduleConflict = null;
 const relayScheduleCalls = [];
 const seedCalls = [];
 const spaceMembershipCalls = [];
@@ -3652,6 +3653,11 @@ globalThis.window = {
       }
     }
     if (path.endsWith("/schedule-relay-repair") || path.endsWith("/cancel-relay-repair")) {
+      if (nextScheduleConflict && path.endsWith("/schedule-relay-repair")) {
+        const error = nextScheduleConflict;
+        nextScheduleConflict = null;
+        return Response.json({ error }, { status: 409 });
+      }
       relayScheduleCalls.push({ path, body: JSON.parse(init.body || "{}") });
     }
     if (path === "/api/v1/media/seeds" && init.method === "GET") {
@@ -8334,6 +8340,13 @@ scheduleDestination.value = handoffDestinationSpec;
 await scheduleDestination.dispatch("change");
 if (scheduleButton.disabled) {
   throw new Error("A connected destination must enable scheduling");
+}
+for (const [error, hint] of [["relay_repair_already_scheduled", "Manage relay repairs"], ["conflict", "16 repair schedules"]]) {
+  nextScheduleConflict = error;
+  await scheduleForm.dispatch("submit");
+  if (nextScheduleConflict || !byId.get("relay-repair-status").textContent.includes(hint) || scheduleButton.disabled) {
+    throw new Error("Duplicate repair consent and a full schedule need distinct recovery instructions");
+  }
 }
 await scheduleForm.dispatch("submit");
 const relaySchedules = byId.get("relay-repair-list");

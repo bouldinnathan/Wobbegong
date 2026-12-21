@@ -166,6 +166,12 @@ pub enum DaemonError {
     #[error("not_found: {0}")]
     NotFound(String),
 
+    /// The same encrypted file is already covered through another message.
+    #[error(
+        "This file already has a repair schedule on that router. Use wbg media relay-repairs to review it."
+    )]
+    RelayRepairAlreadyScheduled,
+
     /// State conflict (e.g. one-shot invite already consumed).
     #[error("conflict: {0}")]
     Conflict(String),
@@ -298,6 +304,9 @@ impl DaemonError {
             Self::AttachmentAudienceMismatch => (403, "Forbidden", "attachment_audience_mismatch"),
             Self::SpaceMembershipUnavailable => (409, "Conflict", "space_membership_unavailable"),
             Self::RelayKeyMismatch => (409, "Conflict", "relay_key_mismatch"),
+            Self::RelayRepairAlreadyScheduled => {
+                (409, "Conflict", "relay_repair_already_scheduled")
+            }
             Self::RelaySetup(
                 OverlayError::TransportTimeout
                 | OverlayError::TcpConnect(std::io::ErrorKind::TimedOut),

@@ -742,7 +742,11 @@ no credit. Keep payouts, markets and outside compute disabled.
   copy is winding down. The warning and expiry survived reopening the vault.
   A check of two complete copies made no upload. Users can queue an offline
   save or choose another destination. A missing date stays unknown.
-  A past date alone never proves deletion.
+  A past date alone never proves deletion. Repeated requests keep the
+  same schedule. A second DM pointing to the same encrypted file could
+  not schedule a duplicate repair to the same destination. Deleting the
+  first DM stopped the transfer. Starting from the remaining reference
+  then required fresh permission.
   Sponsorship, grace and coordinated handoff still need work.
 
 - [ ] STORE-15 Support separate quotas on disks, NAS and authorized cloud stores. Check actual retrieval, owner withdrawal and correlated failures, including a whole operator going offline.

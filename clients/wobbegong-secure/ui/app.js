@@ -10308,6 +10308,8 @@
       if (currentRelayRepairView(view)) {
         el("relay-repair-status").textContent = error.code === "relay_key_mismatch" ?
           "The selected relay disconnected or its key changed. Choose a connected relay." :
+          error.code === "relay_repair_already_scheduled" ?
+          "Another message already has a repair schedule for this file on that router. Review it under Account and Vault → Manage relay repairs." :
           error.status === 403 ? "This repair is not allowed. " + MEDIA_UPLOAD_GUIDANCE :
           error.status === 404 ? "That attachment or schedule is unavailable. Refresh to check." :
             error.status === 409 && path.endsWith("/schedule-relay-repair") ?

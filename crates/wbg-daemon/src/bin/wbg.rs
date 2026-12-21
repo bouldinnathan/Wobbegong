@@ -3780,6 +3780,12 @@ fn execute_subcommand(
             _ => {}
         }
     }
+    if status == 409
+        && path.ends_with("/schedule-relay-repair")
+        && ipc_error_code(&resp_json) == "relay_repair_already_scheduled"
+    {
+        eprintln!("{}", DaemonError::RelayRepairAlreadyScheduled);
+    }
     if status == 200 && path.ends_with("/storage-estimate") && resp_json["truncated"] == true {
         eprintln!("Partial estimate. Only the newest 4096 attachment references are included.");
     }

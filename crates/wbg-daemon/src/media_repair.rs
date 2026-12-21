@@ -547,15 +547,22 @@ impl DaemonCore {
         let (_, attachment) = dm_attachment(rt, message_id, index)?;
         let cap = repair_capability(&attachment)?;
         let handle = media_replica_handle(cap.blob_cid.as_bytes(), &cap.media_key);
+        let spec = destination.to_peer_spec();
+        // Consent stays with the original DM reference. Preserve exact retries
+        // even if an older vault holds multiple schedules for this copy.
+        let jobs = rt.vault.list_relay_repairs()?;
+        let same_copy =
+            |job: &RelayRepairJob| job.attachment_handle == handle && job.relay_spec == spec;
+        if jobs.iter().any(same_copy)
+            && !jobs.iter().any(|job| {
+                same_copy(job) && job.message_id == message_id && job.attachment_index == index
+            })
+        {
+            return Err(DaemonError::RelayRepairAlreadyScheduled);
+        }
         let id = rt
             .vault
-            .schedule_relay_repair(
-                message_id,
-                index,
-                &destination.to_peer_spec(),
-                &handle,
-                unix_ms(),
-            )?
+            .schedule_relay_repair(message_id, index, &spec, &handle, unix_ms())?
             .ok_or_else(|| {
                 DaemonError::Conflict("relay repair schedule already holds 16 entries".into())
             })?;
@@ -636,7 +643,16 @@ impl DaemonCore {
         // Inspect existing tunnels only. Skip waiting jobs in this bounded
         // queue so another approved destination can use this pass.
         let relays = self.client_routers().await;
-        for job in jobs.iter().take_while(|job| job.next_check_ms <= now) {
+        let (due, later) = jobs.split_at(jobs.partition_point(|job| job.next_check_ms <= now));
+        for job in due {
+            // Older duplicate schedules share the retry window. Leave each
+            // consent and due time intact so the oldest gets the next turn.
+            if later.iter().any(|other| {
+                other.attachment_handle == job.attachment_handle
+                    && other.relay_spec == job.relay_spec
+            }) {
+                continue;
+            }
             let ready = self
                 .live_repair_destination(&relays, &job.relay_spec)
                 .await

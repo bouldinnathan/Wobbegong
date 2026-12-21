@@ -9121,17 +9121,24 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
     // Hold a manual transfer at the second source while the worker wakes.
     // No destination probe was attempted, so a new wake can retry right away.
     let repair = format!("/api/v1/messages/{bad_digest}/attachments/0/repair-relay-copy");
-    let (attempt, ()) = tokio::join!(api.post(&repair, request.clone()), async {
+    let (attempt, original_job) = tokio::join!(api.post(&repair, request.clone()), async {
         tokio::time::timeout(WAIT, reading.notified())
             .await
             .unwrap();
-        assert_eq!(api.post(&path(&deleted), request.clone()).await.0, 200);
+        let (code, job) = api.post(&path(&deleted), request.clone()).await;
+        assert_eq!(code, 200);
         wait_until(WAIT, || async {
             api.get(JOBS).await.1["jobs"][0]["last_result"] == "transfer_busy"
         })
         .await;
+        // The other DM references the same encrypted copy. It must not
+        // obtain a second schedule or borrow consent from the first DM.
+        let (code, duplicate) = api.post(&path(&retained), request.clone()).await;
+        assert_eq!(code, 409);
+        assert_eq!(duplicate["error"], "relay_repair_already_scheduled");
         assert_eq!(probes.load(Ordering::SeqCst), 0);
         release.add_permits(1);
+        job
     });
     assert_eq!(attempt.0, 400);
     assert!(
@@ -9139,7 +9146,10 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
         "digest mismatch must stop the entire upload"
     );
     release.try_acquire().unwrap().forget();
-    assert_eq!(api.post(&path(&deleted), request.clone()).await.0, 200);
+    assert_eq!(
+        api.post(&path(&deleted), request.clone()).await,
+        (200, original_job.clone())
+    );
     tokio::time::timeout(WAIT, reading.notified())
         .await
         .expect("repair reached the second source");
@@ -9203,6 +9213,7 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
     // Count every destination write, including any late or duplicate part.
     let (code, job) = api.post(&path(&retained), request.clone()).await;
     assert_eq!(code, 200);
+    assert_ne!(job["id"], original_job["id"]);
     wait_until(WAIT, || async {
         job_by_id(&api.get(JOBS).await.1, &job["id"])["last_result"] == "confirmed"
     })
