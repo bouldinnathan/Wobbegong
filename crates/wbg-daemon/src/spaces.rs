@@ -122,6 +122,7 @@ const MAX_SYNC_LOG_FRAMES: usize = 32;
 const MAX_SYNC_LOG_CBOR_BYTES: usize = 24 * 1024;
 const REACTION_SIG_DOMAIN: &[u8] = b"wbg.v0.reaction-sig\0";
 const TOMBSTONE_SIG_DOMAIN: &[u8] = b"wbg.v0.tombstone-sig\0";
+const CHANNEL_DIRECTORY_SIG_DOMAIN: &[u8] = b"wbg.v0.space-channel-directory-v1\0";
 const CALL_CTRL_JOIN: &str = "join";
 #[path = "group_calls.rs"]
 pub(crate) mod group_calls;
@@ -422,15 +423,10 @@ impl DaemonCore {
         })?;
 
         let relay_hints = self.active_relay_hints().await;
-        let (channel_view, space_view, maybe_owner_sync, push_targets, vault_arc) = {
+        let (channel_view, space_view, dht_items, pkg_bytes, push_targets, vault_arc) = {
             let guard = self.unlocked.lock().await;
             let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
-            let space = rt
-                .vault
-                .get_space(space_id)?
-                .ok_or_else(|| DaemonError::NotFound(format!("space {space_id}")))?;
-            Self::ensure_active_space_member(&space, &rt.account_id_str)?;
-
+            let space = Self::owned_space(rt, space_id)?;
             let channel_rec = ChannelRecord {
                 channel_id: format!("chan-{}", random_hex_8()?),
                 space_id: space.space_id.clone(),
@@ -438,42 +434,44 @@ impl DaemonCore {
                 kind,
                 created_at_ms: unix_ms(),
             };
-            rt.vault.put_channel(&channel_rec)?;
-
             let ch_view = channel_record_to_view(&channel_rec);
+            // Build the publishable directory first. A missing descriptor or
+            // oversized manifest must not leave an undiscoverable local channel.
+            let bundle = Self::seal_current_space_bundle(rt, &space)?;
+            let mut pkg = Self::build_space_sync_package(rt, &space, &bundle, relay_hints)?;
+            pkg.channels.push(ch_view.clone());
+            Self::sign_channel_directory(rt, &mut pkg)?;
+            let cap = decode_space_dht_cap(&space)?;
+            let dht_items = Self::seal_owner_space_manifest_subkeys(rt, &cap, &pkg, &bundle)?;
+            let pkg_bytes = encode_cbor_vec(&pkg)?;
+            let targets = Self::collect_member_routes(rt, &space, true)?;
+            rt.vault.put_channel(&channel_rec)?;
             let sp_view = Self::build_space_view(rt, &space)?;
-
-            let (owner_sync, targets) = if space.owner_id == rt.account_id_str {
-                let bundle = Self::seal_current_space_bundle(rt, &space)?;
-                let pkg = Self::build_space_sync_package(rt, &space, &bundle, relay_hints)?;
-                let cap = decode_space_dht_cap(&space)?;
-                let dht_items = Self::seal_owner_space_manifest_subkeys(rt, &cap, &pkg, &bundle)?;
-                let pkg_bytes = encode_cbor_vec(&pkg)?;
-                let targets = Self::collect_member_routes(rt, &space, true)?;
-                (Some((dht_items, pkg_bytes)), targets)
-            } else {
-                (None, Vec::new())
-            };
-            (ch_view, sp_view, owner_sync, targets, Arc::clone(&rt.vault))
+            (
+                ch_view,
+                sp_view,
+                dht_items,
+                pkg_bytes,
+                targets,
+                Arc::clone(&rt.vault),
+            )
         };
 
-        if let Some((dht_items, pkg_bytes)) = maybe_owner_sync {
-            for (owner_pk, schema, entry) in dht_items {
-                let _ = self.publish_dht_subkey(owner_pk, &schema, &entry).await;
-            }
-            for (peer_id, route) in push_targets {
-                let frame = AppMessage::SpaceInviteFrame {
-                    payload: pkg_bytes.clone(),
-                };
-                self.deliver_or_queue_route_push(
-                    &vault_arc,
-                    format!("space-ch:{space_id}:{peer_id}:{}", unix_ms()),
-                    Some(peer_id),
-                    &route,
-                    frame,
-                )
-                .await;
-            }
+        for (owner_pk, schema, entry) in dht_items {
+            let _ = self.publish_dht_subkey(owner_pk, &schema, &entry).await;
+        }
+        for (peer_id, route) in push_targets {
+            let frame = AppMessage::SpaceInviteFrame {
+                payload: pkg_bytes.clone(),
+            };
+            self.deliver_or_queue_route_push(
+                &vault_arc,
+                format!("space-ch:{space_id}:{peer_id}:{}", unix_ms()),
+                Some(peer_id),
+                &route,
+                frame,
+            )
+            .await;
         }
 
         self.emit_event("space_updated", json!({ "space": space_view }));
@@ -482,14 +480,14 @@ impl DaemonCore {
         })
     }
 
-    fn invitation_space(rt: &UnlockedRuntime, space_id: &str) -> Result<SpaceRecord> {
+    fn owned_space(rt: &UnlockedRuntime, space_id: &str) -> Result<SpaceRecord> {
         let space = rt
             .vault
             .get_space(space_id)?
             .ok_or_else(|| DaemonError::NotFound(format!("space {space_id}")))?;
         if space.owner_id != rt.account_id_str {
             return Err(DaemonError::Forbidden(
-                "only the Space owner may issue Space member invites".into(),
+                "Only the Space owner can create channels or invite members.".into(),
             ));
         }
         Self::ensure_active_space_member(&space, &rt.account_id_str)?;
@@ -517,7 +515,7 @@ impl DaemonCore {
         }
         let guard = self.unlocked.lock().await;
         let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
-        let space = Self::invitation_space(rt, space_id)?;
+        let space = Self::owned_space(rt, space_id)?;
         Self::check_space_exclusion(&space, contact_id)?;
         if rt.vault.dm_removed(contact_id)? {
             return Err(DaemonError::Forbidden(
@@ -567,7 +565,7 @@ impl DaemonCore {
             let mut guard = self.unlocked.lock().await;
             let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
 
-            let mut space = Self::invitation_space(rt, space_id)?;
+            let mut space = Self::owned_space(rt, space_id)?;
             let mut members = space.member_ids()?;
             let contact = rt.vault.get_contact(&contact_id)?;
             if let Some(mut review) = req.review {
@@ -712,9 +710,8 @@ impl DaemonCore {
         }
     }
 
-    // Only the membership bundle is signed by the owner. Bind the local
-    // review to the whole package so swapping any displayed or routing
-    // detail after review also invalidates the user's choice.
+    // The Space name and routing hints are outside the owner signatures.
+    // Bind the review to the entire package, including those details.
     fn join_review(
         rt: &UnlockedRuntime,
         pkg: &SpaceSyncPackage,
@@ -771,6 +768,7 @@ impl DaemonCore {
         let mut response = json!({
             "space_name": sanitize_space_or_channel_name(&pkg.name, "space name")?,
             "member_count": bundle.entries.len(), "review": review, "rules": SPACE_RULES_V1,
+            "channel_directory_verified": !pkg.channel_directory_signature.is_empty(),
             "legacy_record": legacy_manifest(&cap),
             "record_conflict": Self::space_record_conflict(rt, &pkg, &cap)?,
         });
@@ -1331,8 +1329,8 @@ impl DaemonCore {
         Ok(bundle)
     }
 
-    // The capability is outside the signed roster. Check it before granting
-    // access, never as a prerequisite for honoring a signed removal.
+    // The capability and channel directory are outside the signed roster.
+    // Check them before granting access, never before honoring a removal.
     fn space_member_cap(
         pkg: &SpaceSyncPackage,
         bundle: &SpaceEpochBundle,
@@ -1341,6 +1339,17 @@ impl DaemonCore {
         // separate owner text. Never display or activate unverified rules.
         if house_rules_digest(pkg.house_rules_v1.as_deref())? != bundle.house_rules_v1_digest {
             return Err(DaemonError::SpaceMembershipUnavailable);
+        }
+        if !pkg.channel_directory_signature.is_empty() {
+            let signature: &[u8; 64] = pkg
+                .channel_directory_signature
+                .as_slice()
+                .try_into()
+                .map_err(|_| DaemonError::SpaceMembershipUnavailable)?;
+            bundle
+                .issuer
+                .verify_message(&channel_directory_transcript(pkg)?, signature)
+                .map_err(|_| DaemonError::SpaceMembershipUnavailable)?;
         }
         let cap = RecordCapability::decode_token(&pkg.dht_member_cap_token)?;
         if cap.owner_pk != bundle.issuer.ed25519_pk
@@ -1594,10 +1603,13 @@ impl DaemonCore {
             }
 
             let mut view = Self::build_space_view(rt, &space_rec)?;
-            // Channels can change within an epoch. A peer may also list the
-            // same channels in a different order from our local creation order.
-            let channels_changed =
-                view.channels != pkg.channels && Self::merge_space_channels(&rt.vault, &pkg)?;
+            // Only Sync opened the pinned owner's signed metadata slot.
+            // Legacy pushes and pasted codes can grant membership but cannot
+            // populate or edit the directory, even on an initial join.
+            let channels_changed = (source == SpaceSource::Sync
+                || !pkg.channel_directory_signature.is_empty())
+                && view.channels != pkg.channels
+                && Self::merge_space_channels(&rt.vault, &pkg)?;
             if channels_changed {
                 view = Self::build_space_view(rt, &space_rec)?;
             }
@@ -4233,6 +4245,19 @@ impl DaemonCore {
         )
     }
 
+    fn sign_channel_directory(rt: &UnlockedRuntime, pkg: &mut SpaceSyncPackage) -> Result<()> {
+        if pkg.owner_id != rt.account_id_str {
+            return Err(DaemonError::Forbidden(
+                "Only the Space owner can sign the channel directory.".into(),
+            ));
+        }
+        pkg.channel_directory_signature = rt
+            .identity
+            .sign(&channel_directory_transcript(pkg)?)
+            .to_vec();
+        Ok(())
+    }
+
     fn build_space_sync_package(
         rt: &UnlockedRuntime,
         space: &SpaceRecord,
@@ -4273,7 +4298,7 @@ impl DaemonCore {
             }
         }
 
-        Ok(SpaceSyncPackage {
+        let mut pkg = SpaceSyncPackage {
             space_id: space.space_id.clone(),
             house_rules_v1: space.house_rules_v1.clone(),
             name: space.name.clone(),
@@ -4288,7 +4313,10 @@ impl DaemonCore {
             revoked_ids: Vec::new(),
             created_at_ms: space.created_at_ms,
             relay_hints,
-        })
+            channel_directory_signature: Vec::new(),
+        };
+        Self::sign_channel_directory(rt, &mut pkg)?;
+        Ok(pkg)
     }
 
     fn seal_owner_space_manifest_subkeys(
@@ -4983,6 +5011,28 @@ fn append_len_str(buf: &mut Vec<u8>, s: &str) {
     let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
     buf.extend_from_slice(&len.to_be_bytes());
     buf.extend_from_slice(bytes);
+}
+
+fn channel_directory_transcript(pkg: &SpaceSyncPackage) -> Result<Vec<u8>> {
+    let mut buf = CHANNEL_DIRECTORY_SIG_DOMAIN.to_vec();
+    buf.extend_from_slice(&SUITE_TAG);
+    append_len_str(&mut buf, &pkg.space_id);
+    // Bind the exact signed roster, including its issuer and epoch. A
+    // membership change can replace the bundle without advancing the epoch.
+    buf.extend_from_slice(blake3::hash(&pkg.epoch_bundle_bytes).as_bytes());
+    let count =
+        u32::try_from(pkg.channels.len()).map_err(|_| DaemonError::SpaceMembershipUnavailable)?;
+    buf.extend_from_slice(&count.to_be_bytes());
+    for channel in &pkg.channels {
+        if channel.space_id != pkg.space_id {
+            return Err(DaemonError::SpaceMembershipUnavailable);
+        }
+        append_len_str(&mut buf, &channel.space_id);
+        append_len_str(&mut buf, &channel.channel_id);
+        append_len_str(&mut buf, &channel.name);
+        append_len_str(&mut buf, &channel.kind);
+    }
+    Ok(buf)
 }
 
 fn reaction_signing_transcript(

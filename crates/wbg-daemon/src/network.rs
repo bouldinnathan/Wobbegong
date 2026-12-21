@@ -1590,6 +1590,7 @@ mod tests {
         assert_eq!(exclusion.house_rules_v1, package.house_rules_v1);
         // Missing owner text must never keep a signed removal from taking effect.
         exclusion.house_rules_v1 = None;
+        exclusion.channel_directory_signature = vec![0; 64];
         exclusion
             .dht_member_cap_token
             .clone_from(&old_package.dht_member_cap_token);
@@ -1616,6 +1617,25 @@ mod tests {
         assert_eq!(pending.invitations.len(), 1);
         let first = core.review_space_join(request.clone()).await.unwrap();
         assert_eq!(first["space_name"], "Workshop");
+        assert_eq!(first["channel_directory_verified"], true);
+        // An otherwise genuine membership package must not authorize
+        // someone else's channel list, even for a pasted offline invitation.
+        let mut unverified_directory = package.clone();
+        unverified_directory.channels.push(channel.clone());
+        let mut untrusted = JoinSpaceRequest::default();
+        untrusted.space_invite_code =
+            wbg_crypto::encode_wbg0_cbor_string(&unverified_directory).unwrap();
+        assert!(matches!(
+            core.review_space_join(untrusted.clone()).await,
+            Err(DaemonError::SpaceMembershipUnavailable)
+        ));
+        unverified_directory.channel_directory_signature.clear();
+        untrusted.space_invite_code =
+            wbg_crypto::encode_wbg0_cbor_string(&unverified_directory).unwrap();
+        assert_eq!(
+            core.review_space_join(untrusted).await.unwrap()["channel_directory_verified"],
+            false
+        );
         assert_eq!(
             first["house_rules_v1"],
             "Please ask before sharing photos.\nKeep names private."
@@ -1676,6 +1696,27 @@ mod tests {
         let joined = core.join_space(request).await.unwrap().space;
         assert!(!joined.legacy_record);
         assert!(joined.channels.is_empty());
+        assert!(matches!(
+            core.create_channel(
+                &space.space_id,
+                CreateChannelRequest {
+                    name: "Private illusion".to_owned(),
+                    kind: None,
+                }
+            )
+            .await,
+            Err(DaemonError::Forbidden(_))
+        ));
+        core.handle_space_invite_frame(
+            &crate::service::encode_cbor_vec(&unverified_directory).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            core.list_spaces().await.unwrap().spaces[0]
+                .channels
+                .is_empty()
+        );
         assert!(core.list_spaces().await.unwrap().invitations.is_empty());
         let rules = core.space_rules(&space.space_id).await.unwrap();
         assert_eq!(rules["legacy_record"], false);

@@ -1029,7 +1029,10 @@ installations remain open.
   Development builds show the known Space audience on channels and thread
   replies, label members outside the contact list, and hide membership
   changes when disconnected or missing ownership information. Only the
-  owner can add or remove members. The paired browser and Android trial
+  owner can add or remove members and [create channels](PRIVACY.md#who-can-create-channels).
+  New invitations and channel updates carry a separate owner signature
+  for the exact directory and membership. On older invitations, channel
+  changes wait for the signed network record. The paired browser and Android trial
   require a [current invitation review](PRIVACY.md#review-a-space-invitation).
   The daemon rechecks both IDs, the displayed Space name, older record
   warning, recipient details and full roster before granting access.

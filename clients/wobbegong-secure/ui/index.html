@@ -121,7 +121,7 @@
           <p class="sidebar-subtitle">Serverless DHT · SenderKey AEAD</p>
         </div>
         <div class="sidebar-actions sidebar-actions-wrap">
-          <button type="button" id="btn-open-create-channel" class="btn btn-primary btn-xs">+ Channel</button>
+          <button type="button" id="btn-open-create-channel" class="btn btn-primary btn-xs hidden">+ Channel</button>
           <button type="button" id="btn-unread-space" class="btn btn-secondary btn-xs" aria-haspopup="dialog">Unread</button>
           <button type="button" id="btn-space-rules" class="btn btn-secondary btn-xs">Space rules</button>
           <button type="button" id="btn-open-space-invite" class="btn btn-secondary btn-xs hidden">Invite</button>
@@ -1396,7 +1396,7 @@
           </form>
         </div>
 
-        <div id="modal-create-channel-section" class="modal-section">
+        <div id="modal-create-channel-section" class="modal-section hidden">
           <h4>Create Channel in Active Space</h4>
           <form id="create-channel-form" class="stack-form" autocomplete="off">
             <input type="text" id="create-channel-name" class="field-input" placeholder="Channel name (e.g. general, media-drop, Lounge)" required>

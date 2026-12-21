@@ -1813,6 +1813,10 @@ pub struct SpaceSyncPackage {
     /// Optional pinned blind-relay endpoints (`"host:port#<hop_pk_b64url>"`) for zero-config routing.
     #[serde(default)]
     pub relay_hints: Vec<String>,
+    /// Owner signature over the ordered channel directory and membership bundle.
+    /// Older packages need the owner's signed metadata slot to supply channels.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channel_directory_signature: Vec<u8>,
 }
 
 /// Encrypted payload inside `AppMessage::ChannelSenderKeyFrame`.

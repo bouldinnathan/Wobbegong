@@ -10878,7 +10878,8 @@ if (!byId.get("modal-backdrop").classList.contains("hidden")) {
 const spaceAudience = byId.get("space-audience");
 const spaceRoster = byId.get("space-members-list");
 const spaceRole = byId.get("inspector-epoch-summary");
-const spaceOwnerControls = ["btn-open-space-invite", "btn-open-space-revoke", "space-invite-form", "space-revoke-form"];
+const spaceOwnerControls = ["btn-open-space-invite", "btn-open-space-revoke", "space-invite-form", "space-revoke-form",
+  "btn-open-create-channel", "modal-create-channel-section"];
 const spaceControlHidden = id => byId.get(id).classList.contains("hidden");
 await spaceAudience.click();
 if (spaceControlHidden("inspector-members-pane") || spaceOwnerControls.some(spaceControlHidden) ||
@@ -11257,9 +11258,8 @@ if (!messageCardById("member-moderation-sample") || messageAction(messageCardByI
 }
 await spaceAudience.click();
 if (!spaceRole.textContent.includes("You are a member") || !collectText(spaceRoster).includes("Owner · Not in your contacts") ||
-    !spaceOwnerControls.every(spaceControlHidden) || findNodes(spaceRoster, node => node.tagName === "BUTTON").length ||
-    spaceControlHidden("btn-open-create-channel")) {
-  throw new Error("Members need a read-only roster, an owner label, and ordinary channel controls");
+    !spaceOwnerControls.every(spaceControlHidden) || findNodes(spaceRoster, node => node.tagName === "BUTTON").length) {
+  throw new Error("Members need a read-only roster without owner-only channel creation");
 }
 await staleRevoke.click();
 await staleAllow.click();

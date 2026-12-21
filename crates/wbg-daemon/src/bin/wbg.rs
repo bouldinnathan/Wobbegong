@@ -2403,6 +2403,9 @@ fn space_offer_text(offer: &Value, pending: Option<&str>) -> Option<String> {
         "Invited Space (check the owner ID) {name:?}\nSpace ID {sid:?} • epoch {epoch}\nOwner {owner:?}\nYour account {account:?}\nMembers {count}\n{rules}"
     );
     let legacy = space_record_flag(offer, "legacy_record")?;
+    if offer["channel_directory_verified"] == false {
+        text.push_str("\nChannel names will appear after this device receives the owner's signed directory.");
+    }
     if space_record_flag(offer, "record_conflict")? {
         let _ = write!(text, "\n{SPACE_CONFLICT_WARNING}");
     } else if legacy {
@@ -4409,6 +4412,7 @@ fn usage_text() -> &'static str {
         "    Transfer the whole directory or one encrypted line. Import a code only through redirected input.\n",
         "    Exporting a queued text DM does not confirm delivery. Import the returned receipt to confirm it.\n",
         "  spaces <create|list|channel|invite|join|dismiss|rules|export-mine|remove-local|revoke|lift-revocation>\n",
+        "  spaces channel <SPACE_ID> <NAME> [--kind text|media|voice]   Space owner only.\n",
         "  spaces create <NAME> [--rules-file FILE]\n",
         "    Optional house rules are fixed at creation and visible to invitees and members.\n",
         "    Use plain UTF-8 text up to 2,048 bytes after trimming. Use spaces instead of tabs.\n",

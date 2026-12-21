@@ -461,6 +461,22 @@ An owner does not receive proof of a member’s agreement.
 For a [terminal walkthrough](../crates/wbg-daemon/README.md#review-a-space-before-joining),
 run `wbg spaces list`. Keep invitation codes private.
 
+### Who can create channels
+
+Only the owner can add channels to a Space. Choose **+ Channel** in a
+Space you own, enter a name and choose the channel type. Other members
+can still post in existing channels and threads. Earlier clients could
+create a channel visible only on one member’s device. This change leaves
+that local data in place. Ask the owner to create the intended shared
+channel before posting there.
+
+New invitations include an owner signature for the channel list. A
+current app can open that list offline, but it may be out of date.
+With an older invitation, the app can accept membership and wait for the
+owner’s signed network record before adding channels. Reconnect to update
+the list. If the app cannot verify the directory, ask the owner for a
+new invitation. A signed removal still takes effect without that list.
+
 ### Older Spaces and missed updates
 
 Older versions could use one network record for several Spaces from the

@@ -4920,7 +4920,8 @@
     el("join-space-status").textContent = "Checking invitation…";
     el("join-space-preview").disabled = true;
     try {
-      const { review, space_name: name, member_count: members, rules, legacy_record, record_conflict, house_rules_v1: house } =
+      const { review, space_name: name, member_count: members, rules, legacy_record, record_conflict,
+        house_rules_v1: house, channel_directory_verified: verifiedDirectory } =
         await apiRequest("POST", "/api/v1/spaces/join-review", input);
       if (!currentSpaceReview(view)) return;
       if (review?.account_id !== account || !nonemptyText(review.owner_id) || !nonemptyText(review.space_id) ||
@@ -4939,7 +4940,10 @@
       el("join-space-owner").textContent = review.owner_id;
       el("join-space-summary").textContent = members + (members === 1 ? " member" : " members") +
         " · Rules version " + review.rules_version;
-      el("join-space-record-warning").textContent = spaceRecordWarning(legacy_record === true, false, view.conflict);
+      el("join-space-record-warning").textContent = [
+        spaceRecordWarning(legacy_record === true, false, view.conflict),
+        verifiedDirectory === false ? "Channels will appear after this device receives the owner’s signed directory." : "",
+      ].filter(Boolean).join(" ");
       el("join-space-agree").disabled = view.conflict;
       el("join-space-house-agree").disabled = view.conflict || !view.hasHouseRules;
       el("join-space-dismiss").disabled = false;
@@ -17771,11 +17775,14 @@
     const space = state.unlocked && state.navMode === "space"
       ? state.spaces.find((s) => s.space_id === state.activeSpaceId) : null;
     const owner = currentOwnedSpace(space?.space_id);
-    for (const id of ["btn-open-space-invite", "btn-open-space-revoke", "space-invite-form", "space-revoke-form"]) {
+    for (const id of ["btn-open-space-invite", "btn-open-space-revoke", "space-invite-form", "space-revoke-form",
+      "btn-open-create-channel", "modal-create-channel-section"]) {
       el(id).classList.toggle("hidden", !owner);
     }
     if (state.spaceInviteScope?.spaceId !== owner?.space_id ||
         state.spaceInviteScope?.epoch !== owner?.epoch) {
+      el("create-channel-name").value = "";
+      el("create-channel-kind").value = "text";
       clearSpaceInviteForm();
       if (owner) state.spaceInviteScope = { spaceId: owner.space_id, epoch: owner.epoch };
     }
@@ -20595,6 +20602,7 @@
     el("btn-accept-invite-open").addEventListener("click", () => openContactInviteModal("accept"));
 
     el("btn-open-create-channel").addEventListener("click", () => {
+      if (!currentOwnedSpace(state.activeSpaceId)) return;
       openModal("modal-spaces");
       el("create-channel-name").focus();
     });
@@ -21141,36 +21149,37 @@
 
     el("create-channel-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
-      if (!state.activeSpaceId) {
-        showToast("Create or select a Space first.", "error");
+      const spaceId = state.activeSpaceId;
+      const owner = currentOwnedSpace(spaceId);
+      if (!owner) {
+        showToast("Only the Space owner can create channels.", "info");
         return;
       }
+      const session = state.mediaSession;
+      const current = () => session === state.mediaSession && currentOwnedSpace(spaceId)?.epoch === owner.epoch;
       const name = el("create-channel-name").value.trim();
       const kind = el("create-channel-kind").value;
       try {
         const res = await apiRequest(
           "POST",
-          "/api/v1/spaces/" + encodeURIComponent(state.activeSpaceId) + "/channels",
+          "/api/v1/spaces/" + encodeURIComponent(spaceId) + "/channels",
           { name, kind }
         );
-        const ch = normalizeChannel(res.channel || res, state.activeSpaceId);
-        if (ch) {
-          ch.kind = kind;
-          state.channelKindsCache.set(ch.channel_id, kind);
-          const space = state.spaces.find((s) => s.space_id === state.activeSpaceId);
-          if (space && !space.channels.some((c) => c.channel_id === ch.channel_id)) {
-            space.channels.push(ch);
-          }
-        }
+        if (!current()) return;
+        const raw = res.channel || res;
+        if (raw.space_id && raw.space_id !== spaceId) throw new Error("Unexpected channel response.");
+        const ch = normalizeChannel({ ...raw, kind: raw.kind || kind }, spaceId);
+        if (!ch) throw new Error("Unexpected channel response.");
+        const space = currentOwnedSpace(spaceId);
+        if (!space.channels.some(c => c.channel_id === ch.channel_id)) space.channels.push(ch);
         el("create-channel-name").value = "";
         closeModals();
         renderSidebar();
-        if (ch) {
-          await selectChannel(ch.channel_id);
-        }
-        showToast("Created channel: " + name, "success");
+        await selectChannel(ch.channel_id);
+        if (current()) showToast("Created channel “" + name + "”.", "success");
       } catch (err) {
-        showToast("Create channel failed: " + err.message, "error");
+        if (current()) showToast(err.status === 403 ? "Only the Space owner can create channels." :
+          "Could not create the channel. " + err.message, "error");
       }
     });
 
