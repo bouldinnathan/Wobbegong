@@ -18,6 +18,36 @@ use crate::error::{OverlayError, Result};
 /// Maximum queued `SealedEnvelope` frames buffered per target `hop_pk` on a blind relay.
 pub const MAX_TUNNEL_MAILBOX_FRAMES: usize = 512;
 
+/// Cap a non-consuming copy below the largest sealed reply bucket, including
+/// room for the control message. The router still owns the original queue.
+pub const MAX_MAILBOX_COPY_BYTES: usize = 120 * 1024;
+const MAX_COPY_FRAMES: usize = 32;
+
+/// Parse a bounded concatenation of canonical, still-sealed mailbox frames.
+/// No content, routing instruction or message is opened by this operation.
+///
+/// # Errors
+/// Rejects oversized, malformed or partial batches in their entirety.
+pub fn mailbox_copy_frames(mut bytes: &[u8]) -> Result<Vec<SealedEnvelope>> {
+    if bytes.len() > MAX_MAILBOX_COPY_BYTES {
+        return Err(OverlayError::InvalidBucketLength(bytes.len()));
+    }
+    let mut out = Vec::new();
+    while !bytes.is_empty() {
+        let size = bytes
+            .get(SUITE_TAG.len())
+            .and_then(|code| ENVELOPE_BUCKETS.get(usize::from(*code)))
+            .copied()
+            .ok_or(OverlayError::InvalidBucketLength(bytes.len()))?;
+        if size > bytes.len() || out.len() == MAX_COPY_FRAMES {
+            return Err(OverlayError::InvalidBucketLength(bytes.len()));
+        }
+        out.push(SealedEnvelope::from_wire_bytes(bytes[..size].to_vec())?);
+        bytes = &bytes[size..];
+    }
+    Ok(out)
+}
+
 /// Maximum total bytes across all persisted/queued relay tunnel mailboxes (`64 MiB`).
 pub const MAX_TUNNEL_MAILBOX_DISK_BYTES: usize = 64 * 1024 * 1024;
 
@@ -252,6 +282,23 @@ impl TunnelMailboxStore {
             return Some(true);
         }
         (self.incomplete_queues_at_startup == 0).then_some(false)
+    }
+
+    /// Preserve the exact prefix and leave expiry, receipts and capacity alone.
+    /// A too-large first envelope still produces a positive activity result.
+    pub(crate) fn sealed_copy(&self, target: &[u8; 32]) -> Option<(bool, Vec<u8>)> {
+        let waiting = self.activity_waiting(target)?;
+        let mut bytes = Vec::new();
+        if waiting {
+            for (_, envelope) in self.per_hop.get(target)?.iter().take(MAX_COPY_FRAMES) {
+                let frame = envelope.as_wire_bytes();
+                if bytes.len() + frame.len() > MAX_MAILBOX_COPY_BYTES {
+                    break;
+                }
+                bytes.extend_from_slice(frame);
+            }
+        }
+        Some((waiting, bytes))
     }
 
     /// Captures the upper boundary of the currently queued batch.

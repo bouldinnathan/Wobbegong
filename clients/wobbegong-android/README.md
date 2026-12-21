@@ -141,8 +141,11 @@ this first trial.
 2. Unlock the app and open **Account and Vault → Mailbox notifications**.
    If Android asks for notification permission, allow it, unlock again
    if needed and return here. Permission alone starts no checks.
-3. Choose **Enable checks**. Leave the app in the background. Return
-   to the same control and choose **Turn off** to cancel early.
+3. Choose **Enable checks** for notifications alone. To receive a small
+   encrypted copy as well, choose **Review copies → Save sealed mail**.
+   The router must allow this separately with `--allow-mailbox-copies`.
+4. Leave the app in the background. Return to the same control and
+   choose **Turn off** to stop early or before changing modes.
 
 Android schedules occasional checks, roughly every 30 minutes for up
 to eight hours. The schedule is temporary and does not survive a reboot.
@@ -156,9 +159,22 @@ prevent an alert. This feature has not been verified on a physical phone.
 
 The router sees the device key, address and check times. A generic alert
 can mean a message, a receipt or a retry. The worker uses no Google push
-service. It never unlocks the account, fetches mail or marks it read.
-Open and unlock Wobbegong to collect messages. Calls still need the
-foreground app. A quiet phone cannot confirm that the queue is empty.
+service. The worker never unlocks the account or acknowledges mail.
+Calls still need the foreground app. A quiet phone cannot confirm that
+the queue is empty.
+
+### Open saved mail without the router
+
+With **Save sealed mail**, a check can keep the first 32 queued envelopes,
+up to 120 KiB, on this phone. The phone opens eligible direct messages
+and receipts when you unlock, even if the router has since gone offline.
+Large envelopes, split messages and other activity may still require
+reconnecting. The router keeps its own copy for normal collection.
+
+Only one batch is kept. A newer batch may replace it. The phone discards
+copies older than eight hours on unlock. Turning off checks stops new
+requests and leaves the existing batch for the next unlock. Removing or
+changing the saved router can make that batch unusable.
 
 ## Exchange a message offline
 

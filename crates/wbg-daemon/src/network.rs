@@ -81,7 +81,9 @@ fn read_preferences(dir: &Path) -> Result<Preferences> {
 }
 
 #[cfg(feature = "android-app")]
-fn mobile_mailbox_inputs(dir: &Path) -> Result<(wbg_overlay::HopKeyPair, RouteHop, String)> {
+pub(super) fn mobile_mailbox_inputs(
+    dir: &Path,
+) -> Result<(wbg_overlay::HopKeyPair, RouteHop, String)> {
     if read_preferences(dir)?.mode != Mode::RelayOnly {
         return Err(DaemonError::RemoteTransportDisabled);
     }
@@ -2114,6 +2116,141 @@ mod tests {
         );
         drop(vault);
         restarted.shutdown().await;
+    }
+
+    #[cfg(feature = "android-app")]
+    #[tokio::test]
+    async fn mobile_mailbox_copy_survives_router_loss_until_unlock_and_replay() {
+        use tokio::net::TcpStream;
+        use tokio::time::{sleep, timeout};
+
+        let root = tempfile::tempdir().unwrap();
+        let mut router_cfg = DaemonConfig::new(root.path().join("router"));
+        router_cfg.listen_addr = ([127, 0, 0, 2], 0).into();
+        router_cfg.relay_enabled = true;
+        router_cfg.managed_router = true;
+        router_cfg.allow_pinned_remote_relays = true;
+        router_cfg.automatic_relay_discovery = false;
+        router_cfg.allow_mailbox_copies = true;
+        let relay = DaemonHandle::spawn(router_cfg.clone()).await.unwrap();
+        router_cfg.listen_addr = relay.listen_addr_string().parse().unwrap();
+        let pin = relay.peer_spec();
+
+        let dir = root.path().join("phone");
+        crate::config::ensure_private_dir(&dir).unwrap();
+        write_atomic_0600(
+            &dir.join(SETTINGS),
+            br#"{"mode":"relay_only","strict":false}"#,
+        )
+        .unwrap();
+        let mut phone_cfg = DaemonConfig::new(&dir);
+        phone_cfg.mobile_media_controls = true;
+        phone_cfg.allow_pinned_relays_in_router_only = true;
+        phone_cfg.reconnect_saved_relays = true;
+        let phone = DaemonHandle::spawn(phone_cfg.clone()).await.unwrap();
+        let alice = create(&phone, "Alice").await;
+        let connect = || SelectServerRequest {
+            domain: pin.clone(),
+        };
+        phone.core.select_server(connect()).await.unwrap();
+        let approved = crate::mobile_mailbox_target(&dir).unwrap();
+        let mut sender_cfg = client(&root.path().join("sender"));
+        sender_cfg.automatic_relay_discovery = false;
+        sender_cfg.bootstrap_relays.push(pin.clone());
+        let sender = DaemonHandle::spawn(sender_cfg).await.unwrap();
+        let bob = create(&sender, "Bob").await;
+        wait_for_relay(&sender, &pin).await;
+        exchange_text(&phone, &alice, &sender, &bob).await;
+        phone.shutdown().await;
+        timeout(Duration::from_secs(3), async {
+            while json!(relay.overlay().router_activity().await)["inbound_tunnels"] != 1 {
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("only the sender remains connected");
+
+        let body = "while the phone was stopped";
+        let request = serde_json::from_value(json!({"body": body})).unwrap();
+        let sent = sender.core.send_dm(&alice, request).await.unwrap().message;
+        assert_eq!(sent.receipt_state, "StoredRemotely");
+        sender.shutdown().await;
+        let pending = dir.join("mobile-mailbox.pending");
+        assert!(matches!(
+            crate::copy_mobile_mailbox(&dir, "stale", TcpStream::connect).await,
+            Err(DaemonError::ConsentRequired)
+        ));
+        assert!(!pending.exists());
+        let before = relay.overlay().mailbox_counts().await;
+        let collected = relay.overlay().router_traffic().mailbox_collected;
+        assert!(before.0 > 0);
+        assert!(
+            crate::copy_mobile_mailbox(&dir, &approved, TcpStream::connect)
+                .await
+                .unwrap()
+        );
+        let sealed = std::fs::read(&pending).unwrap();
+        assert!(
+            !sealed
+                .windows(body.len())
+                .any(|bytes| bytes == body.as_bytes())
+        );
+        assert!(
+            crate::check_mobile_mailbox(&dir, &approved, TcpStream::connect)
+                .await
+                .unwrap()
+        );
+        assert_eq!(relay.overlay().mailbox_counts().await, before);
+        assert_eq!(
+            relay.overlay().router_traffic().mailbox_collected,
+            collected
+        );
+        relay.shutdown().await;
+
+        // Neither the sender nor the router can deliver anything at unlock.
+        let phone = DaemonHandle::spawn(phone_cfg).await.unwrap();
+        assert!(phone.core.unlocked.lock().await.is_none() && pending.is_file());
+        phone
+            .core
+            .unlock_account(crate::PassphraseRequest {
+                passphrase: "local fixture only".into(),
+            })
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(5), async {
+            while pending.exists() {
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("unlock consumed the sealed copy");
+        let count = |page: crate::types::MessagesListResponse| {
+            page.messages
+                .iter()
+                .filter(|msg| {
+                    msg.message_id == sent.message_id && msg.sender_id == bob && msg.body == body
+                })
+                .count()
+        };
+        assert_eq!(count(phone.core.list_dm_messages(&bob).await.unwrap()), 1);
+        let mut events = phone.core.subscribe_events();
+        let relay = DaemonHandle::spawn(router_cfg).await.unwrap();
+        assert!(relay.peer_spec() == pin);
+        phone.core.select_server(connect()).await.unwrap();
+        timeout(Duration::from_secs(5), async {
+            while relay.overlay().router_traffic().mailbox_collected == 0 {
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("normal tunnel acknowledged the original");
+        assert_eq!(count(phone.core.list_dm_messages(&bob).await.unwrap()), 1);
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok()).all(|event| event.event != "dm_message"
+                || event.data["message"]["message_id"] != sent.message_id)
+        );
+        phone.shutdown().await;
+        relay.shutdown().await;
     }
 
     #[tokio::test]

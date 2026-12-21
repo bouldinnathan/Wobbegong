@@ -64,7 +64,7 @@ pub use router_directory::{install_router_directory, rotate_router_directory};
 #[cfg(target_os = "linux")]
 pub use service::dm_files::valid_offline_dm_id;
 #[cfg(feature = "android-app")]
-pub use service::{check_mobile_mailbox, mobile_mailbox_target};
+pub use service::{check_mobile_mailbox, copy_mobile_mailbox, mobile_mailbox_target};
 pub use types::{
     AcceptInviteRequest, AccountSummary, ActiveCallView, ActiveCallsResponse, AttachmentRef,
     CallRoomRequest, ChannelEnvelopeResponse, ChannelView, CommonsGifSource, CommonsMediaSource,

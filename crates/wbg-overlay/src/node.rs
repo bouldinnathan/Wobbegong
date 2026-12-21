@@ -142,6 +142,8 @@ pub struct OverlayConfig {
     pub relay_enabled: bool,
     /// Answer one authenticated, non-consuming mailbox check on a fresh TCP stream.
     pub allow_mailbox_checks: bool,
+    /// Also allow a bounded sealed prefix for offline unlock on the owning device.
+    pub allow_mailbox_copies: bool,
     /// Start a relay with new forwarding paused. Existing mail remains readable.
     pub router_draining: bool,
     /// Allow RPC callers to direct replies onto a different socket or private route.
@@ -180,6 +182,7 @@ impl Default for OverlayConfig {
             quic_listen_addr: None,
             relay_enabled: false,
             allow_mailbox_checks: false,
+            allow_mailbox_copies: false,
             router_draining: false,
             allow_routed_rpc_replies: false,
             loopback_only: false,
@@ -711,6 +714,7 @@ struct NodeState {
     quic_endpoint: Option<Endpoint>,
     relay_enabled: bool,
     allow_mailbox_checks: bool,
+    allow_mailbox_copies: bool,
     allow_routed_rpc_replies: bool,
     loopback_only: bool,
     tcp_interface: Option<String>,
@@ -1054,7 +1058,7 @@ impl OverlayNode {
     /// mailbox directory initialization, or key generation fails, or
     /// [`OverlayError::InvalidPeerAddress`] for an invalid relay advertisement.
     pub async fn bind(config: OverlayConfig) -> Result<Self> {
-        if config.allow_mailbox_checks
+        if (config.allow_mailbox_checks || config.allow_mailbox_copies)
             && (!config.relay_enabled
                 || !mailbox_check_ip(config.listen_addr.ip())
                 || config
@@ -1133,7 +1137,9 @@ impl OverlayNode {
             quic_addr,
             quic_endpoint: quic_endpoint.clone(),
             relay_enabled: config.relay_enabled,
-            allow_mailbox_checks: config.relay_enabled && config.allow_mailbox_checks,
+            allow_mailbox_checks: config.relay_enabled
+                && (config.allow_mailbox_checks || config.allow_mailbox_copies),
+            allow_mailbox_copies: config.relay_enabled && config.allow_mailbox_copies,
             allow_routed_rpc_replies: config.allow_routed_rpc_replies,
             loopback_only: config.loopback_only,
             tcp_interface: config.tcp_interface,
@@ -3178,6 +3184,7 @@ async fn mailbox_activity_reply(
     state: &NodeState,
     pending: &mut Option<PendingRelayBind>,
     proof: &SealedEnvelope,
+    copy: bool,
 ) -> Result<SealedEnvelope> {
     let PeelOutcome::TunnelBind {
         client_hop_pk,
@@ -3192,6 +3199,23 @@ async fn mailbox_activity_reply(
         return Err(OverlayError::AuthenticationFailed);
     }
     state.check_binding(&client_hop_pk, None)?;
+    if copy {
+        let (waiting, frames) = state
+            .tunnel_mailboxes
+            .lock()
+            .await
+            .sealed_copy(&client_hop_pk)
+            .ok_or(OverlayError::Transport("mailbox activity unavailable"))?;
+        let reply =
+            crate::onion::seal_mailbox_copy_reply(&client_hop_pk, challenge, waiting, frames)?;
+        // Charge the padded reply to the operator. Do not hold a mailbox lock
+        // during pacing and recheck device access before sending.
+        if !state.admit_read(&reply).await {
+            return Err(OverlayError::Transport(RELAY_READ_BUSY));
+        }
+        state.check_binding(&client_hop_pk, None)?;
+        return Ok(reply);
+    }
     let waiting = state
         .tunnel_mailboxes
         .lock()
@@ -3313,17 +3337,28 @@ where
                     )
                     .await?;
                 }
-                VerifiedFrame::Onion(PeelOutcome::MailboxCheck { proof }) => {
+                VerifiedFrame::Onion(control @ (PeelOutcome::MailboxCheck { .. } | PeelOutcome::MailboxCopyRequest { .. })) => {
                     // A single bootstrap must be the only prior frame.
                     if !accepts_check || frames_seen != 2 || pending_bind.is_none()
                         || bound_tunnel.is_some() || announced_router.is_some() || peer.is_some()
                     {
                         return Err(OverlayError::AuthenticationFailed);
                     }
-                    let reply = mailbox_activity_reply(state, &mut pending_bind, &proof).await?;
+                    let (proof, copy) = match control {
+                        PeelOutcome::MailboxCheck { proof } => (proof, false),
+                        PeelOutcome::MailboxCopyRequest { proof } if state.allow_mailbox_copies => (proof, true),
+                        _ => return Err(OverlayError::AuthenticationFailed),
+                    };
+                    let _slot = if copy {
+                        Some(state.mailbox_slots.try_acquire()
+                            .map_err(|_| OverlayError::Transport(RELAY_READ_BUSY))?)
+                    } else {
+                        None
+                    };
+                    let reply = mailbox_activity_reply(state, &mut pending_bind, &proof, copy).await?;
                     return write_envelope_frame_shared(writer_mutex, &reply, state.io_timeout).await;
                 }
-                VerifiedFrame::Onion(PeelOutcome::MailboxActivity { .. }) => {
+                VerifiedFrame::Onion(PeelOutcome::MailboxActivity { .. } | PeelOutcome::MailboxCopyReply { .. }) => {
                     return Err(OverlayError::AuthenticationFailed);
                 }
                 VerifiedFrame::Onion(PeelOutcome::TunnelBind {
@@ -4206,6 +4241,40 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
     F: Future<Output = std::io::Result<S>>,
 {
+    mailbox_request(router, device, managed_mesh, connect, false)
+        .await
+        .map(|(waiting, _)| waiting)
+}
+
+/// Copy a bounded prefix of sealed mail without registering a tunnel or
+/// acknowledging delivery. A positive result may have no frames when the
+/// first envelope is too large.
+///
+/// # Errors
+/// Unavailable, unverified or incompatible routers provide no new copy.
+pub async fn copy_mailbox_via<S, F>(
+    router: &RouteHop,
+    device: &HopKeyPair,
+    connect: impl FnOnce(SocketAddr) -> F,
+) -> Result<(bool, Vec<u8>)>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    F: Future<Output = std::io::Result<S>>,
+{
+    mailbox_request(router, device, false, connect, true).await
+}
+
+async fn mailbox_request<S, F>(
+    router: &RouteHop,
+    device: &HopKeyPair,
+    managed_mesh: bool,
+    connect: impl FnOnce(SocketAddr) -> F,
+    copy: bool,
+) -> Result<(bool, Vec<u8>)>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    F: Future<Output = std::io::Result<S>>,
+{
     let addr = router
         .addr
         .parse::<SocketAddr>()
@@ -4240,14 +4309,26 @@ where
             &challenge,
             false,
         )?;
-        let query = crate::onion::seal_mailbox_check(&router.hop_pk, proof)?;
+        let query = if copy {
+            crate::onion::seal_mailbox_copy_request(&router.hop_pk, proof)?
+        } else {
+            crate::onion::seal_mailbox_check(&router.hop_pk, proof)?
+        };
         write_envelope_frame(&mut stream, &query, DEFAULT_IO_TIMEOUT).await?;
         let response = read_client_envelope_frame(&mut stream, DEFAULT_IO_TIMEOUT).await?;
         match peel_onion_layer(device.secret_bytes(), &response)? {
             PeelOutcome::MailboxActivity {
                 nonce: echo,
                 waiting,
-            } if bool::from(echo.ct_eq(&nonce)) => Ok(waiting),
+            } if !copy && bool::from(echo.ct_eq(&nonce)) => Ok((waiting, Vec::new())),
+            PeelOutcome::MailboxCopyReply {
+                nonce: echo,
+                waiting,
+                frames,
+            } if copy && bool::from(echo.ct_eq(&nonce)) => {
+                crate::mailbox_copy_frames(&frames)?;
+                Ok((waiting, frames))
+            }
             _ => Err(OverlayError::AuthenticationFailed),
         }
     })

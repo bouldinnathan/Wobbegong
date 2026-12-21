@@ -54,6 +54,7 @@ where
     let mut allow_pinned_remote_relays = false;
     let mut managed_router = false;
     let mut allow_mailbox_checks = false;
+    let mut allow_mailbox_copies = false;
     let mut check_router = false;
 
     let is_selector = |arg: &str| matches!(arg.split('=').next(), Some("--profile" | "--data-dir"));
@@ -62,11 +63,13 @@ where
         if matches!(
             arg.as_str(),
             "--profile" | "--data-dir" | "--overlay-interface" | "--bootstrap-relay"
-        ) && iter
-            .peek()
-            .is_some_and(|next| next == "--allow-mailbox-checks")
-        {
-            return Err("Missing option value before --allow-mailbox-checks.");
+        ) && iter.peek().is_some_and(|next| {
+            matches!(
+                next.as_str(),
+                "--allow-mailbox-checks" | "--allow-mailbox-copies"
+            )
+        }) {
+            return Err("Missing option value before mailbox permission.");
         }
         if is_selector(&arg)
             && (profile.is_some()
@@ -87,6 +90,12 @@ where
                     return Err("Specify --allow-mailbox-checks only once.");
                 }
                 allow_mailbox_checks = true;
+            }
+            "--allow-mailbox-copies" => {
+                if allow_mailbox_copies {
+                    return Err("Specify --allow-mailbox-copies only once.");
+                }
+                allow_mailbox_copies = true;
             }
             "--notify-first-router" => notify_first_router = true,
             "--check-router-config" => check_router = true,
@@ -223,6 +232,9 @@ where
         }
     }
 
+    if allow_mailbox_copies && !managed_router {
+        return Err("--allow-mailbox-copies requires --managed-router");
+    }
     if allow_mailbox_checks && !managed_router {
         return Err("--allow-mailbox-checks requires --managed-router");
     }
@@ -292,7 +304,8 @@ where
     cfg.ipc_addr = ipc_addr;
     cfg.relay_enabled = relay_enabled;
     cfg.managed_router = managed_router;
-    cfg.allow_mailbox_checks = allow_mailbox_checks;
+    cfg.allow_mailbox_checks = allow_mailbox_checks || allow_mailbox_copies;
+    cfg.allow_mailbox_copies = allow_mailbox_copies;
     cfg.private_router_directory = private_router_directory;
     cfg.notify_first_router = notify_first_router;
     cfg.advertise_on_lan = advertise_on_lan;
@@ -317,6 +330,9 @@ where
     cfg.validate().map_err(|err| match err {
         DaemonError::InvalidInput(_) if private_router_directory => {
             "--bootstrap-relay directory requires private IPv4 addresses and nonzero ports for --listen-addr and any --relay-advertise-addr"
+        }
+        DaemonError::InvalidInput(_) if allow_mailbox_copies => {
+            "--allow-mailbox-copies requires loopback or private addresses for the listener and advertised endpoint"
         }
         DaemonError::InvalidInput(_) if allow_mailbox_checks => {
             "--allow-mailbox-checks requires loopback or private addresses for --listen-addr and any --relay-advertise-addr"
@@ -404,6 +420,7 @@ fn usage_text() -> &'static str {
         "    on external power with a fast local link. No Internet speed test is run.\n",
         "    Choose one --bootstrap-relay value (HOST:PORT#KEY, none or directory).\n",
         "  --allow-mailbox-checks        Allow authenticated checks for waiting mail (off by default)\n",
+        "  --allow-mailbox-copies        Also allow a device to copy up to 120 KiB of its sealed mail\n",
         "    Requires --managed-router on loopback or a trusted private LAN or VPN. Keep the port private.\n",
         "  --bootstrap-relay none        Start the first managed router without an upstream\n",
         "  --bootstrap-relay directory   Use only the signed private list in --data-dir, with private IPv4 addresses and no LAN discovery\n",
@@ -770,8 +787,19 @@ mod tests {
         assert!(!first.allow_mailbox_checks);
         assert!(matches!(managed(&[&pin]), Ok(CliAction::RunRouter(..))));
 
-        let checks = "--allow-mailbox-checks";
         let standalone = "--bootstrap-relay=none";
+        let checks = "--allow-mailbox-checks";
+        let copies = "--allow-mailbox-copies";
+        assert!(
+            matches!(managed(&[standalone, copies]), Ok(CliAction::Run(cfg))
+            if cfg.allow_mailbox_copies && cfg.allow_mailbox_checks)
+        );
+        assert!(
+            matches!(managed(&[standalone, checks]), Ok(CliAction::Run(cfg))
+            if !cfg.allow_mailbox_copies)
+        );
+        assert!(managed(&[standalone, copies, "--listen-addr=198.51.100.5:19410"]).is_err());
+        assert!(managed(&[standalone, copies, copies]).is_err());
         assert!(
             matches!(managed(&[standalone, checks]), Ok(CliAction::Run(cfg)) if cfg.allow_mailbox_checks)
         );

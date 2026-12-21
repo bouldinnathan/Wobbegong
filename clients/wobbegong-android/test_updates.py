@@ -455,6 +455,9 @@ public class Check {
     }
 
     private static void mailboxPipe(String target) throws Exception {
+        assert "--mailbox-pipe".equals(new MailboxProcess().childMode(false));
+        assert "--mailbox-pipe".equals(new MailboxProcess(false).childMode(false));
+        assert "--mailbox-target".equals(new MailboxProcess(true).childMode(true));
         byte[] digest = (target + "\n").getBytes(StandardCharsets.US_ASCII);
         byte[] requests = frames(1024, 65536);
         byte[] loopback = {127, 0, 0, 1};
@@ -468,7 +471,10 @@ public class Check {
             JobSocket socket = new JobSocket(frames(firstReply, 131072, 16384));
             DataInputStream child = pipe(ip, 65535, requests);
             ByteArrayOutputStream input = new ByteArrayOutputStream();
-            new MailboxProcess().exchange(target, () -> {
+            // Copy consent changes only the worker mode, never the Wi-Fi or two-round limit.
+            MailboxProcess process = new MailboxProcess(ip == ula);
+            assert (ip == ula ? "--mailbox-copy-pipe" : "--mailbox-pipe").equals(process.childMode(false));
+            process.exchange(target, () -> {
                 assert Arrays.equals(input.toByteArray(), digest);
                 return socket;
             }, child, input);

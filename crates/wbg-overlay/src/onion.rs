@@ -295,6 +295,20 @@ pub enum PeelOutcome {
         /// Whether unexpired envelopes may be waiting on this router.
         waiting: bool,
     },
+    /// An independently enabled request for a non-consuming sealed copy.
+    MailboxCopyRequest {
+        /// One-time device possession proof for this connection.
+        proof: SealedEnvelope,
+    },
+    /// A bounded prefix of still-sealed envelopes for the requesting device.
+    MailboxCopyReply {
+        /// Echo of the confidential request nonce.
+        nonce: [u8; 16],
+        /// True even when the first frame is too large to copy.
+        waiting: bool,
+        /// Original opaque frames, without any delivery acknowledgement.
+        frames: Vec<u8>,
+    },
     /// Sealed transport query requesting up to [`MAX_GOSSIPED_RELAYS`] known `relay_capable` peer specs.
     RelayDirectoryQuery {
         /// Random 16-byte correlation nonce echoed in [`PeelOutcome::RelayDirectoryReply`].
@@ -343,7 +357,10 @@ impl fmt::Debug for PeelOutcome {
             Self::TunnelMailboxWindow { .. } => f
                 .debug_struct("PeelOutcome::TunnelMailboxWindow")
                 .finish_non_exhaustive(),
-            Self::MailboxCheck { .. } | Self::MailboxActivity { .. } => f
+            Self::MailboxCheck { .. }
+            | Self::MailboxActivity { .. }
+            | Self::MailboxCopyRequest { .. }
+            | Self::MailboxCopyReply { .. } => f
                 .debug_struct("PeelOutcome::MailboxControl")
                 .finish_non_exhaustive(),
             Self::RelayDirectoryReply { relay_specs, .. } => f
@@ -408,6 +425,16 @@ enum OnionLayer {
     MailboxActivity {
         nonce: [u8; 16],
         waiting: bool,
+    },
+    MailboxCopyRequest {
+        #[serde(with = "crate::byte_serde")]
+        proof: Vec<u8>,
+    },
+    MailboxCopyReply {
+        nonce: [u8; 16],
+        waiting: bool,
+        #[serde(with = "crate::byte_serde")]
+        frames: Vec<u8>,
     },
 }
 
@@ -539,6 +566,30 @@ pub(crate) fn seal_mailbox_activity(
     waiting: bool,
 ) -> Result<SealedEnvelope> {
     let cbor = encode_cbor(&OnionLayer::MailboxActivity { nonce, waiting })?;
+    SealedEnvelope::seal_to_x25519(client_pk, &cbor)
+}
+
+pub(crate) fn seal_mailbox_copy_request(
+    relay_pk: &[u8; 32],
+    proof: SealedEnvelope,
+) -> Result<SealedEnvelope> {
+    let cbor = encode_cbor(&OnionLayer::MailboxCopyRequest {
+        proof: proof.into_wire_bytes(),
+    })?;
+    SealedEnvelope::seal_to_x25519(relay_pk, &cbor)
+}
+
+pub(crate) fn seal_mailbox_copy_reply(
+    client_pk: &[u8; 32],
+    nonce: [u8; 16],
+    waiting: bool,
+    frames: Vec<u8>,
+) -> Result<SealedEnvelope> {
+    let cbor = encode_cbor(&OnionLayer::MailboxCopyReply {
+        nonce,
+        waiting,
+        frames,
+    })?;
     SealedEnvelope::seal_to_x25519(client_pk, &cbor)
 }
 
@@ -847,6 +898,27 @@ pub fn peel_onion_layer(node_hop_sk: &[u8; 32], envelope: &SealedEnvelope) -> Re
         }
         OnionLayer::MailboxActivity { nonce, waiting } => {
             Ok(PeelOutcome::MailboxActivity { nonce, waiting })
+        }
+        OnionLayer::MailboxCopyRequest { proof } => {
+            let proof = SealedEnvelope::from_wire_bytes(proof)?;
+            if proof.bucket_code() != 0 {
+                return Err(OverlayError::AuthenticationFailed);
+            }
+            Ok(PeelOutcome::MailboxCopyRequest { proof })
+        }
+        OnionLayer::MailboxCopyReply {
+            nonce,
+            waiting,
+            frames,
+        } => {
+            if !waiting && !frames.is_empty() || frames.len() > crate::MAX_MAILBOX_COPY_BYTES {
+                return Err(OverlayError::AuthenticationFailed);
+            }
+            Ok(PeelOutcome::MailboxCopyReply {
+                nonce,
+                waiting,
+                frames,
+            })
         }
         OnionLayer::RelayDirectoryQuery {
             nonce,

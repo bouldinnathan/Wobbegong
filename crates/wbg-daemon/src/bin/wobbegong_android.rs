@@ -54,14 +54,14 @@ async fn start() -> Result<(), ()> {
         return Err(());
     }
     // Short-lived workers use a separate entry point. They never create
-    // a profile, listen for IPC, start a WebView or collect queued mail.
+    // a profile, listen for IPC, start a WebView or acknowledge queued mail.
     if let Some(mode) = mode {
         match mode.to_str() {
             Some("--mailbox-target") => {
                 let id = wbg_daemon::mobile_mailbox_target(&path).map_err(|_| ())?;
                 println!("{id}");
             }
-            Some("--mailbox-pipe") => {
+            Some(action @ ("--mailbox-pipe" | "--mailbox-copy-pipe")) => {
                 let mut input = Zeroizing::new([0u8; 65]);
                 io::stdin().read_exact(input.as_mut()).map_err(|_| ())?;
                 if input[64] != b'\n'
@@ -72,9 +72,12 @@ async fn start() -> Result<(), ()> {
                     return Err(());
                 }
                 let target = std::str::from_utf8(&input[..64]).map_err(|_| ())?;
-                let waiting = wbg_daemon::check_mobile_mailbox(&path, target, mailbox_pipe)
-                    .await
-                    .map_err(|_| ())?;
+                let waiting = if action == "--mailbox-copy-pipe" {
+                    wbg_daemon::copy_mobile_mailbox(&path, target, mailbox_pipe).await
+                } else {
+                    wbg_daemon::check_mobile_mailbox(&path, target, mailbox_pipe).await
+                }
+                .map_err(|_| ())?;
                 println!("{}", if waiting { "waiting" } else { "empty" });
             }
             _ => return Err(()),

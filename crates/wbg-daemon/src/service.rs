@@ -108,8 +108,13 @@ mod managed_mesh_tests;
 mod media_fetch;
 #[path = "membership.rs"]
 mod membership;
+#[cfg(feature = "android-app")]
+#[path = "mobile_mail.rs"]
+mod mobile_mail;
 #[path = "mobile_media.rs"]
 pub(crate) mod mobile_media;
+#[cfg(feature = "android-app")]
+pub use mobile_mail::copy_mobile_mailbox;
 #[path = "network.rs"]
 mod network;
 #[cfg(feature = "android-app")]
@@ -514,6 +519,7 @@ impl DaemonCore {
             quic_listen_addr: None,
             relay_enabled: config.relay_enabled,
             allow_mailbox_checks: config.allow_mailbox_checks,
+            allow_mailbox_copies: config.allow_mailbox_copies,
             router_draining,
             private_router_directory: config.private_router_directory,
             mesh_access: policy.access.clone().with_excluded(controls.keys()),
@@ -6721,6 +6727,10 @@ impl DaemonCore {
     }
 
     async fn replay_locked_inbound_messages(&self) {
+        #[cfg(feature = "android-app")]
+        if self.config.mobile_media_controls {
+            self.replay_mobile_mail().await;
+        }
         loop {
             let next = {
                 let guard = self.unlocked.lock().await;

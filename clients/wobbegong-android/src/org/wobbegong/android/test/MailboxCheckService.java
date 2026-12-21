@@ -13,6 +13,7 @@ import android.app.job.JobScheduler;
 import android.app.job.JobService;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
@@ -27,9 +28,10 @@ import android.view.WindowManager;
 import android.widget.Toast;
 import java.util.function.BooleanSupplier;
 
-/** An optional, time-limited check. Only the foreground engine can collect mail. */
+/** Time-limited checks with separate consent for sealed copies. Only the unlocked client opens mail. */
 public final class MailboxCheckService extends JobService {
     private static final String CHANNEL = "mailbox-activity";
+    private static final String SAVE_SEALED = "save_sealed";
     private static final int ID = 19411;
     private static final long PERIOD = 30 * 60_000L;
     static final long LIFETIME = 8 * 60 * 60_000L;
@@ -79,20 +81,23 @@ public final class MailboxCheckService extends JobService {
     }
 
     // No boot receiver, persistent job or account data in the scheduler.
-    private static boolean schedule(Activity activity, String target, long network) {
+    private static boolean schedule(Activity activity, String target, long network, boolean saveSealed) {
         if (!foreground || !MailboxProcess.validTarget(target) || !enabled(activity)
                 || network == 0 || wifi(activity) != network) return false;
+        JobScheduler scheduler = activity.getSystemService(JobScheduler.class);
+        if (scheduler.getPendingJob(ID) != null) return false;
         Bundle consent = new Bundle();
         consent.putLong("start", SystemClock.elapsedRealtime());
         consent.putLong("network", network);
         consent.putString("target", target);
+        consent.putBoolean(SAVE_SEALED, saveSealed);
         JobInfo job = new JobInfo.Builder(ID, new ComponentName(activity, MailboxCheckService.class))
             .setTransientExtras(consent)
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
             .setRequiresBatteryNotLow(true)
             .setPeriodic(PERIOD)
             .build();
-        return activity.getSystemService(JobScheduler.class).schedule(job) == JobScheduler.RESULT_SUCCESS;
+        return scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS;
     }
 
     // Android can relax job constraints. Recheck actual conditions independently.
@@ -117,7 +122,8 @@ public final class MailboxCheckService extends JobService {
                 return false;
             }
             String target = params.getTransientExtras().getString("target");
-            MailboxProcess request = new MailboxProcess();
+            // Older jobs and notification-only approvals have no copy authority.
+            MailboxProcess request = new MailboxProcess(params.getTransientExtras().getBoolean(SAVE_SEALED, false));
             active = params;
             process = request;
             running = this;
@@ -137,7 +143,7 @@ public final class MailboxCheckService extends JobService {
             new Thread(() -> {
                 String result = null;
                 try {
-                    // Only this job's approved Wi-Fi can carry the probe. A
+                    // Only this job's approved Wi-Fi can carry the exchange. A
                     // change of default route must never move it to cellular.
                     result = request.check(this, target, () -> {
                         Network selected = approvedNetwork(params);
@@ -224,18 +230,37 @@ public final class MailboxCheckService extends JobService {
         }
 
         private void show(String message, String action, Runnable choice) {
-            AlertDialog.Builder builder = new AlertDialog.Builder(activity)
-                .setTitle("Mailbox notifications").setMessage(message)
-                .setNegativeButton(choice == null ? "Close" : "Cancel", null);
-            if (choice != null) builder.setPositiveButton(action, (d, which) -> {
+            show(message, action, choice, null);
+        }
+
+        private DialogInterface.OnClickListener guarded(Runnable choice) {
+            return (d, which) -> {
                 if (dialog != d || !foreground) return;
                 try { choice.run(); }
                 catch (RuntimeException unavailable) { notice("Could not change mailbox notifications."); }
-            });
+            };
+        }
+
+        private void show(String message, String action, Runnable choice, Runnable reviewCopies) {
+            AlertDialog.Builder builder = new AlertDialog.Builder(activity)
+                .setTitle("Mailbox notifications").setMessage(message)
+                .setNegativeButton(choice == null ? "Close" : "Cancel", null);
+            if (choice != null) builder.setPositiveButton(action, guarded(choice));
+            if (reviewCopies != null) builder.setNeutralButton("Review copies", guarded(reviewCopies));
             dialog = builder.create();
             dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
             dialog.setOnDismissListener(d -> { if (dialog == d) dialog = null; });
             dialog.show();
+        }
+
+        private void enable(BooleanSupplier currentPage, String target, long network, boolean saveSealed) {
+            if (!currentPage.getAsBoolean()) return;
+            if (!schedule(activity, target, network, saveSealed)) {
+                notice("Could not start checks. Recheck your Wi-Fi connection and notification permission.");
+                return;
+            }
+            notice(saveSealed ? "Checks with sealed copies scheduled. Return here to turn them off."
+                : "Mailbox checks scheduled. Return here to turn them off.");
         }
 
         void open(BooleanSupplier currentPage) {
@@ -246,7 +271,10 @@ public final class MailboxCheckService extends JobService {
                     Bundle consent = job.getTransientExtras();
                     if (enabled(activity) && current(consent.getLong("start"), SystemClock.elapsedRealtime(),
                             consent.getLong("network"), wifi(activity))) {
-                        show("Checks are scheduled for this Wi-Fi session. They stop after eight hours at the latest. Android can delay or skip checks.",
+                        String mode = consent.getBoolean(SAVE_SEALED, false)
+                            ? "Sealed copies are on. Turning off stops checks. Already saved mail may still open at the next unlock."
+                            : "Notifications only. To change this, turn off checks and start again.";
+                        show("Checks are scheduled on this Wi-Fi for up to eight hours. Android can delay or skip checks.\n\n" + mode,
                             "Turn off", () -> { disable(activity); notice("Mailbox checks are off."); });
                         return;
                     }
@@ -283,12 +311,17 @@ public final class MailboxCheckService extends JobService {
                             show("Use Router only and save exactly one private router by IP. It needs to allow mailbox checks. Restricted and managed groups are unavailable for this trial.", null, null);
                             return;
                         }
-                        show("Check your saved router about every 30 minutes while the app is closed, for up to eight hours on this Wi-Fi? The router sees your IP address, device key and timing. No messages are collected. Alerts can be delayed or missed. Use only on a trusted network.",
-                            "Enable checks", () -> {
+                        show("Check your saved router about every 30 minutes while you’re away, for up to eight hours on this Wi-Fi? "
+                            + "Use only a trusted network. The router sees your IP address, device key and timing. Alerts may be delayed or missed.\n\n"
+                            + "Choose “Enable checks” for notifications only. Saving sealed copies is off by default.",
+                            "Enable checks", () -> enable(currentPage, target, network, false), () -> {
                                 if (!currentPage.getAsBoolean()) return;
-                                notice(schedule(activity, target, network)
-                                    ? "Mailbox checks scheduled. Return here to turn them off."
-                                    : "Checks are off. Recheck this Wi-Fi connection and notification permission.");
+                                show("Also save up to 120 KiB of sealed mail on this phone during checks? "
+                                    + "Wobbegong cannot read or acknowledge messages while locked. Copies expire after eight hours. "
+                                    + "At the next unlock, Wobbegong discards expired copies and processes the rest.\n\n"
+                                    + "This mode is unavailable unless your router supports and enables --allow-mailbox-copies. "
+                                    + "Turning off stops checks but leaves saved copies for the next unlock.",
+                                    "Save sealed mail", () -> enable(currentPage, target, network, true));
                             });
                     });
                 }, "wbg-mailbox-review").start();

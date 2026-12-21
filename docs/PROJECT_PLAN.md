@@ -32,7 +32,6 @@ requests when resolved. Keep device addresses, codes and keys out of this table.
 | MOB-02 MOB-04 MOB-05 MOB-08 | Owner | Connect a real GrapheneOS phone | Connect the test phone by USB or wireless debugging and approve ADB on the phone. Tell me when it appears as an authorized device. Physical checks include reboot, Wi-Fi to cellular handoff, discovery, battery and thermal limits. |
 | MOB-01 MOB-03 MEDIA-13 | Owner | Provide an Android test VM or handset | Start a disposable Android or GrapheneOS guest with ADB access and a graphical session, or use the connected phone. This lets me exercise the file picker, notification permissions and update flow. A VM cannot establish physical power or radio behavior. |
 | MOB-01 | Owner | Select the Android trial signer | Identify the authorized signing environment and the previous signed APK if one exists. Keep the keystore and passwords there. A test device alone cannot authorize a signed release. |
-| v0.1.4-2 | Owner | Decide on the staged Linux release | Approve or defer publishing the signed 0.1.4-2 candidate to GitHub, APT and pacman. The candidate excludes later development changes. |
 | DAY-01 MEDIA-06 | Owner | Two Linux desktops with real screens | Make two Linux test computers available for menu launch, vault reopening and screen capture permission loss. A graphical Ubuntu VM can separately help with Firefox Snap pairing. |
 | NET-07 BETA-03 | Owner | Independent router operators | Arrange willing operators for a private trial and an independent host for setup, backup and upgrade checks. Public recommendations still require the exposure review and load results. |
 | NODE-10 PROD-08 | Owner | Home Assistant and NAS test hosts | Provide a disposable x86-64 Home Assistant OS VM with Supervisor and a test NAS for installation and upgrade checks. State which of Home Assistant and Linux ARM64 should be qualified for release. |
@@ -41,7 +40,7 @@ requests when resolved. Keep device addresses, codes and keys out of this table.
 
 ### Linux v0.1.4 candidate
 
-**Awaiting owner approval.** Signed Linux packages `0.1.4-2` from
+**Publication deferred.** This round targets `dev` only. Signed Linux packages `0.1.4-2` from
 [`ddaabf539f6022071d5e4616296a42e980c44c7e`](https://github.com/bouldinnathan/Wobbegong/commit/ddaabf539f6022071d5e4616296a42e980c44c7e)
 replace the private `0.1.4-1` candidate. Five focused checks covered
 [queued deletions and out-of-order edits](LIMITATIONS.md#product-and-platform-limits).
@@ -560,8 +559,14 @@ inherited pipes and cannot switch the check to the default connection.
 A Linux-hosted Java bridge with the native worker isolated from the
 network distinguished empty from waiting on a private router. Cancelling
 before connection stopped the exchange. Two checks left the queued DM intact. Unlocking collected it
-once and returned a receipt. Physical scheduling, notification delivery,
-Wi-Fi changes, background calls and actual background message collection remain open.
+once and returned a receipt.
+
+With separate permission on the router and phone, the worker can now
+save a batch of sealed mail for up to eight hours. It leaves the originals
+on the router. In a local trial, the recipient unlocked offline and read
+the DM after the router stopped. Reconnecting collected the original
+without adding a duplicate. Background calls, physical scheduling,
+notifications and Wi-Fi changes still need work on an Android device.
 
 On Android 10 and later, switching
 to another app in split-screen stops the session even when both apps
@@ -1011,7 +1016,9 @@ installations remain open.
   record stays fixed through updates. In a paired browser, the first Space
   from a v0.1.3 owner opened after review. The second remained dismissible
   offline. The CLI also warned about the conflict. Existing collisions
-  remain unresolved.
+  remain unresolved. History and media transfers recheck the active vault
+  session and membership during a fetch. Leaving and rejoining at the same
+  epoch cannot authorize an earlier transfer to update the new session.
   Linked-device enforcement and historical backfill policy still need work.
 
 - [ ] COM-05 Record affirmative agreement to versioned rules. Enforce export, retention, erasure, moderation, appeals and audit permissions.

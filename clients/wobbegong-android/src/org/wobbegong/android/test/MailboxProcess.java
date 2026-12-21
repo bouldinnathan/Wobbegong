@@ -24,6 +24,7 @@ import java.util.concurrent.TimeoutException;
 final class MailboxProcess {
     private static final Object PROFILE = new Object();
     private static final int SOCKET_TIMEOUT_MS = 4_000;
+    private final boolean saveSealed;
     private FutureTask<String> task;
     private volatile boolean cancelled;
     private Process running;
@@ -31,6 +32,15 @@ final class MailboxProcess {
 
     interface WifiSocket {
         Socket open() throws IOException;
+    }
+
+    MailboxProcess() { this(false); }
+
+    MailboxProcess(boolean saveSealed) { this.saveSealed = saveSealed; }
+
+    String childMode(boolean targetMode) {
+        if (targetMode) return "--mailbox-target";
+        return saveSealed ? "--mailbox-copy-pipe" : "--mailbox-pipe";
     }
 
     static boolean validTarget(String value) {
@@ -122,7 +132,7 @@ final class MailboxProcess {
                     || cancelled || Thread.currentThread().isInterrupted()) return null;
             child = new ProcessBuilder(new File(library, "libwobbegong.so").getAbsolutePath(),
                 new File(storage, "vault").getAbsolutePath(),
-                targetMode ? "--mailbox-target" : "--mailbox-pipe")
+                childMode(targetMode))
                 .directory(files)
                 .redirectError(new File("/dev/null"))
                 .start();

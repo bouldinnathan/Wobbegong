@@ -641,6 +641,8 @@ pub struct DaemonConfig {
     pub managed_router: bool,
     /// Explicitly permit authenticated mailbox checks on a private managed router.
     pub allow_mailbox_checks: bool,
+    /// Also allow a device to copy sealed mail for offline unlock.
+    pub allow_mailbox_copies: bool,
     /// Restrict a managed router to the signed private directory in its data directory.
     pub private_router_directory: bool,
     /// Print one address-free notice on the first successful directory connection.
@@ -695,6 +697,7 @@ impl DaemonConfig {
             relay_enabled: false,
             managed_router: false,
             allow_mailbox_checks: false,
+            allow_mailbox_copies: false,
             private_router_directory: false,
             notify_first_router: false,
             advertise_on_lan: false,
@@ -1076,7 +1079,7 @@ impl DaemonConfig {
                 "managed routers require explicitly enabled pinned relay mode".into(),
             ));
         }
-        if self.allow_mailbox_checks {
+        if self.allow_mailbox_checks || self.allow_mailbox_copies {
             let private = |addr: SocketAddr| wbg_overlay::node::mailbox_check_ip(addr.ip());
             if !self.managed_router
                 || !private(self.listen_addr)

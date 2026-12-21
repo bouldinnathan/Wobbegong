@@ -254,6 +254,19 @@ or count. No push provider is involved. [Turn off checks](../clients/wobbegong-a
 from Account and Vault. Disabling Android notification permission also
 prevents new checks.
 
+**Save sealed mail** is a separate choice. It allows an additional
+temporary copy of up to 32 sealed envelopes (120 KiB) in the phone's
+private, non-backup storage outside the chat database. The router sees
+the request and can infer how much was returned. A check neither removes
+the originals nor extends their retention on the router. An existing
+notification-only schedule cannot silently start copying.
+
+At unlock the client checks the device and saved router again, rejects
+copies eight hours old or older, and applies the ordinary DM and receipt
+checks. The app removes the temporary file after processing. If you stop
+checks or reboot, an existing file can remain until the next unlock.
+Expired ciphertext may therefore stay on disk past the processing deadline.
+
 ## Development build after v0.1.4 — local passphrase changes
 
 The Linux [passphrase command](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#change-a-vault-passphrase)

@@ -318,6 +318,22 @@ about other routers or mail still on a sender's device. The
 [Android development trial](../clients/wobbegong-android/README.md#try-mailbox-notifications)
 can schedule checks with separate consent. Physical verification is pending.
 
+### Let a phone save encrypted mail
+
+For the Android development trial, a managed private router can use
+`--allow-mailbox-copies` in place of `--allow-mailbox-checks`. The stronger
+permission also supports notifications alone. It is off by default.
+Keep TCP 19410 restricted to trusted peers. Start with the same private
+listen address and approved upstream as before.
+
+With [separate permission on the phone](../clients/wobbegong-android/README.md#open-saved-mail-without-the-router),
+the router can return a copy of the first 32 whole sealed envelopes that
+fit in 120 KiB. It checks the device's permission and applies the shared
+serving limit. The request does not open a tunnel, acknowledge a batch,
+extend its retention or grant contribution credit. A larger first envelope
+can produce a notification without any copy. The original queue remains
+available for ordinary collection.
+
 ### If messages only travel one way
 
 On development builds after v0.1.4, run this on **both** router computers.
