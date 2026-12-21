@@ -167,6 +167,8 @@
   let discordArchiveSource = null;
   let discordArchiveLoad = 0;
   let discordArchiveRead = null;
+  let discordArchiveSave = null;
+  let closeDiscordReply = null;
   let discordSavedChannelsLoad = 0;
   let discordSavedSearch = null;
   let discordArchiveMessageId = null;
@@ -5586,11 +5588,13 @@
     const eventName = parsed.event;
     const data = parsed.data || {};
 
-    if (eventName === "discord_archive_removed") {
+    if (eventName === "discord_archive_changed" || eventName === "discord_archive_removed") {
       const guildId = discordSourceId(data.guild_id);
       const channelId = discordSourceId(data.channel_id);
       if (state.unlocked && guildId && channelId) {
-        void handleSavedDiscordRemoval(guildId + "/" + channelId);
+        const key = guildId + "/" + channelId;
+        if (eventName === "discord_archive_changed") handleSavedDiscordChange(key, data.change_id);
+        else void handleSavedDiscordRemoval(key);
       }
     } else if (eventName === "discord_archive_message_erased") {
       const guildId = discordSourceId(data.guild_id);
@@ -15423,6 +15427,7 @@
   function clearDiscordArchive() {
     discordArchiveLoad += 1;
     discordArchiveRead = null;
+    discordArchiveSave = null;
     setDiscordBundle(null);
     el("discord-archive-file").value = "";
     setDiscordArchive(null);
@@ -15544,21 +15549,62 @@
     const details = makeEl("details");
     details.appendChild(makeEl("summary", "", "Reply in Discord"));
     details.appendChild(makeEl("p", "muted-note",
-      "Discord will receive the server, channel and message IDs and see your connection. Use your own account with permission to post. No message text is sent."));
-    const addAction = (label, action) => {
-      const button = makeEl("button", "btn btn-xs btn-secondary", label);
-      button.type = "button";
-      const current = () => button.isConnected && discordArchiveIsOpen(archive) &&
-        discordArchiveSource === null && !discordSavedSearch;
-      button.addEventListener("click", () => {
-        if (current()) return action(button, current);
-      });
-      details.appendChild(button);
+      "Opening the link shares the server, channel and message IDs and your connection with Discord. Your clipboard may sync. Reply only with your own account and current permission to post."));
+    const status = makeEl("p", "muted-note");
+    status.setAttribute("role", "status");
+    details.appendChild(status);
+    const actions = makeEl("div");
+    details.appendChild(actions);
+    let request;
+    const close = () => {
+      if (closeDiscordReply !== close) return;
+      closeDiscordReply = null;
+      request.abort();
+      if (manualCodeCopy?.button && actions.contains(manualCodeCopy.button)) clearManualCodeCopy();
+      actions.replaceChildren();
+      details.open = false;
     };
-    if (!androidWebView) {
-      addAction("Open in Discord to reply", () => window.open(url, "_blank", "noopener,noreferrer"));
-    }
-    addAction("Copy Discord link", (button, current) => copyCompactCode(button, url, "Discord link", current));
+    details.addEventListener("toggle", async () => {
+      if (!details.open) return close();
+      if (!details.isConnected || !discordArchiveIsOpen(archive) || document.hidden) return;
+      closeDiscordReply?.();
+      closeDiscordReply = close;
+      request = new AbortController();
+      const { signal } = request;
+      const current = () => !signal.aborted && details.isConnected && details.open && !document.hidden &&
+        discordArchiveIsOpen(archive) && discordArchiveSource === null && !discordSavedSearch;
+      status.textContent = "Checking the saved message in this vault…";
+      try {
+        const saved = await apiRequest("POST", DISCORD_ARCHIVE_API + "/open-message", {
+          guild_id: ids[0], channel_id: ids[1], message_id: ids[2], context: 0,
+        }, signal);
+        if (!current()) return;
+        const row = saved?.entries?.[0];
+        if (saved?.guild_id !== ids[0] || saved.channel_id !== ids[1] ||
+            saved.focused_message?.message_id !== ids[2] || !Array.isArray(saved.entries) ||
+            saved.entries.length !== 1 || row?.id !== ids[2] ||
+            (row.source_removed !== undefined && row.source_removed !== false)) {
+          status.textContent = "The saved message changed or a removal was reported. Reopen the channel.";
+          return;
+        }
+      } catch (_err) {
+        if (current()) status.textContent = "Could not confirm the saved message. Reopen the saved channel and try again.";
+        return;
+      }
+      status.textContent = "Checked locally. Only Discord can confirm your access.";
+      const addAction = (label, action) => {
+        const button = makeEl("button", "btn btn-xs btn-secondary", label);
+        button.type = "button";
+        button.addEventListener("click", () => {
+          if (current() && button.isConnected) return action(button);
+        });
+        actions.appendChild(button);
+      };
+      if (!androidWebView) {
+        addAction("Open in Discord to reply", () => window.open(url, "_blank", "noopener,noreferrer"));
+      }
+      addAction("Copy Discord link", (button) => copyCompactCode(button, url, "Discord link", current));
+    });
     return details;
   }
 
@@ -15872,6 +15918,7 @@
   }
 
   function clearDiscordExcerptCopy() {
+    closeDiscordReply?.();
     const button = manualCodeCopy?.button;
     if (button && el("discord-excerpt-actions").contains(button)) {
       clearManualCodeCopy();
@@ -16166,8 +16213,21 @@
     return archive?.guild_id && archive?.channel_id ? archive.guild_id + "/" + archive.channel_id : null;
   }
 
-  function discardRemovedDiscordViews(key) {
-    if (discordArchiveRead?.key === key) {
+  function handleSavedDiscordChange(key, changeId) {
+    const known = Number.isSafeInteger(changeId) && changeId > 0;
+    // Our import event can arrive before or after its HTTP response.
+    const saving = discordArchiveSave;
+    if (saving?.key === key && saving.load === discordArchiveLoad) {
+      saving.latest = known ? Math.max(saving.latest, changeId) : Infinity;
+    }
+    if (known && discordArchiveSource === null && discordArchiveKey(discordArchive) === key &&
+        discordArchive.change_id === changeId) return;
+    discardSavedDiscordViews(key, "A saved channel changed. Reopen the channel or search again.");
+  }
+
+  function discardSavedDiscordViews(key, notice = "A saved channel was removed from this vault.") {
+    const reading = discordArchiveRead?.key === key;
+    if (reading) {
       discordArchiveRead = null;
     }
     if (discordArchiveSource === null && discordArchiveKey(discordArchive) === key) {
@@ -16175,14 +16235,15 @@
     } else if (discordSavedSearch) {
       discordSavedSearch = null;
       renderDiscordArchive();
-    } else {
+    } else if (!reading) {
       return;
     }
-    el("discord-archive-status").textContent = "A saved channel was removed from this vault.";
+    el("discord-archive-status").textContent = notice;
   }
 
   function handleSavedDiscordRemoval(key) {
-    discardRemovedDiscordViews(key);
+    if (discordArchiveSave?.key === key) discordArchiveSave.latest = Infinity;
+    discardSavedDiscordViews(key);
     return refreshSavedDiscordChannels();
   }
 
@@ -16212,6 +16273,7 @@
   }
 
   function clearStaleSavedDiscordView() {
+    if (discordArchiveSave) discordArchiveSave.latest = Infinity;
     const hasSavedView = discordSavedSearch || (discordArchive && discordArchiveSource === null);
     if (!discordArchiveRead && !hasSavedView) {
       return;
@@ -16274,7 +16336,7 @@
         const savedKeys = new Set(channels.map(discordArchiveKey));
         for (const key of previousKeys) {
           if (key && !savedKeys.has(key)) {
-            discardRemovedDiscordViews(key);
+            discardSavedDiscordViews(key);
           }
         }
       }
@@ -16293,6 +16355,8 @@
       return;
     }
     const load = ++discordArchiveLoad;
+    const saving = { key: discordArchiveKey(discordArchive), load, latest: 0 };
+    discordArchiveSave = saving;
     consent.disabled = true;
     button.disabled = true;
     let source;
@@ -16307,9 +16371,12 @@
       const saved = await apiRequest("POST", DISCORD_ARCHIVE_API, {
         ...source,
         authorized_to_retain: true,
+        include_change_id: true,
       });
       if (state.unlocked && load === discordArchiveLoad) {
-        setDiscordArchive(saved, null, { keepQuery: true });
+        const stale = saving.latest && (!Number.isSafeInteger(saved.change_id) || saved.change_id < saving.latest);
+        setDiscordArchive(stale ? null : saved, null, { keepQuery: true });
+        if (stale) el("discord-archive-status").textContent = "Saved. Reopen the channel to see its current contents.";
         await refreshSavedDiscordChannels();
       }
     } catch (err) {
@@ -16321,6 +16388,8 @@
           err.status === 409 ? "Check the saved channel type, thread parent and message version limit before retrying." :
           "Could not save this archive.", "error");
       }
+    } finally {
+      if (discordArchiveSave === saving) discordArchiveSave = null;
     }
   }
 
@@ -20679,6 +20748,7 @@
       if (document.hidden) {
         cancelSignupPreview?.();
         clearRouterInvitationCopy();
+        closeDiscordReply?.();
         clearRecommendationReview();
         window.clearTimeout(state.networkTimer);
         if (offlineSaveView) {

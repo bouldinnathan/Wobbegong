@@ -1013,12 +1013,16 @@ installations remain open.
   remain open.
 
 - [x] COM-11 Preserve permitted server structure, threads and history across authorized imports. Distinguish conflicting observations, source edits and gaps without counting replicas as witnesses.
-- [ ] COM-12 Show private archive, shared migration and ongoing sync separately. Require the actual author’s permission to publish outward and offer a source-app fallback.
+- [x] COM-12 Show private archive, shared migration and ongoing sync separately. Require the actual author’s permission to publish outward and offer a source-app fallback.
 
 Development builds [compare private exports](IMPORTS.md#current-implementation-boundary).
 They preserve a thread's parent across sparse imports, flag text conflicts
 and count missing reply targets in the full local channel. Copies add no
-witnesses. **Reply in Discord** opens the saved message only on request.
+witnesses. **Reply in Discord** checks the exact saved row locally
+before offering to open or copy a source link. A committed reimport
+invalidates the other paired browsers' views. A removed message has
+no reply link. The user signs in and posts through Discord, which
+checks their current permissions.
 Shared migration, live sync and posting from Wobbegong remain unavailable.
 Any future posting connector needs the actual author's current authorization.
 

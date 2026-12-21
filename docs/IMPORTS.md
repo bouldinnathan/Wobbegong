@@ -189,12 +189,19 @@ and cannot establish a gap. A missing target never establishes deletion.
 
 In development builds, expand **Reply in Discord** on a saved message.
 Previews and messages with reported removals have no reply action.
+Opening the controls checks that exact message against the current
+local archive. If another paired browser saves an updated copy of the
+channel, reopen it or repeat your search. A reported removal disables
+the link even if the earlier text remains in the vault. Wobbegong
+cannot verify current Discord access from an export.
 **Open in Discord to reply** opens
 `https://discord.com/channels/<server>/<channel>/<message>` in a new tab.
 Discord sees those IDs and your connection. **Copy Discord link** also
 works in the Android test client, where external navigation is disabled.
 Use your own Discord account with current permission to read and post
-there. Wobbegong sends no message text.
+there. Only Discord can check that permission. Wobbegong sends no
+message text and has no posting connector. Copying a link can expose
+its IDs to other devices if clipboard sync is enabled.
 
 In a desktop browser, open a saved channel and choose **Export saved channel**
 → **Download channel JSON**. The download includes the entire saved channel

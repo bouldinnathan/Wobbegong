@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -35,12 +36,16 @@ pub(crate) struct SaveDiscordArchiveRequest {
     source_parts: Vec<String>,
     snapshot: Option<DiscordArchiveSnapshot>,
     authorized_to_retain: bool,
+    #[serde(default)]
+    include_change_id: bool,
 }
 
 #[derive(Deserialize)]
 pub(crate) struct AppendDiscrubRequest {
     messages: Vec<SourceMessage>,
     authorized_to_retain: bool,
+    #[serde(default)]
+    include_change_id: bool,
 }
 
 #[derive(Deserialize)]
@@ -879,14 +884,26 @@ fn persist_channel(
     Ok(summary)
 }
 
-fn import_view(
+fn committed_import_response(
+    core: &DaemonCore,
     guild_id: &str,
     channel_id: &str,
-    saved: &SavedChannel,
+    mut view: Value,
     summary: ImportSummary,
+    include_change_id: bool,
 ) -> Value {
-    let mut view = channel_view(guild_id, channel_id, saved);
+    // The vault guard orders commits and events. A process-local ID lets a
+    // browser recognize a delayed notification for its own completed save.
+    static NEXT_CHANGE_ID: AtomicU64 = AtomicU64::new(1);
+    let change_id = NEXT_CHANGE_ID.fetch_add(1, Ordering::Relaxed);
+    core.emit_event(
+        "discord_archive_changed",
+        json!({"guild_id": guild_id, "channel_id": channel_id, "change_id": change_id}),
+    );
     view["import_summary"] = json!(summary);
+    if include_change_id {
+        view["change_id"] = json!(change_id);
+    }
     view
 }
 
@@ -935,7 +952,12 @@ fn import_discord_messages(
     import.finish(saved, previous_lengths, erased_in_import.len())
 }
 
-fn save_discord_snapshot(rt: &UnlockedRuntime, snapshot: DiscordArchiveSnapshot) -> Result<Value> {
+fn save_discord_snapshot(
+    core: &DaemonCore,
+    rt: &UnlockedRuntime,
+    snapshot: DiscordArchiveSnapshot,
+    include_change_id: bool,
+) -> Result<Value> {
     if snapshot.format != DISCORD_ARCHIVE_SNAPSHOT_FORMAT
         || snapshot.version != 1
         || !allowed_kind(&snapshot.archive.channel_type)
@@ -1029,7 +1051,14 @@ fn save_discord_snapshot(rt: &UnlockedRuntime, snapshot: DiscordArchiveSnapshot)
         }
     }
     let summary = import.finish(&saved, previous_lengths, erased_in_import)?;
-    Ok(import_view(&guild_id, &channel_id, &saved, summary))
+    Ok(committed_import_response(
+        core,
+        &guild_id,
+        &channel_id,
+        channel_view(&guild_id, &channel_id, &saved),
+        summary,
+        include_change_id,
+    ))
 }
 
 fn calendar_day(stamp: &str) -> bool {
@@ -1458,7 +1487,7 @@ impl DaemonCore {
                     "provide a Wobbegong snapshot on its own".into(),
                 ));
             }
-            return save_discord_snapshot(rt, snapshot);
+            return save_discord_snapshot(self, rt, snapshot, req.include_change_id);
         }
         let parts = match (req.source_json, req.source_parts) {
             (Some(source), parts) if parts.is_empty() => vec![source],
@@ -1532,7 +1561,14 @@ impl DaemonCore {
             .into_iter()
             .map(|(source, digest)| (source.source_format, source.messages, digest));
         let summary = import_discord_messages(rt, &mut saved, (&guild_id, &channel_id), parts)?;
-        Ok(import_view(&guild_id, &channel_id, &saved, summary))
+        Ok(committed_import_response(
+            self,
+            &guild_id,
+            &channel_id,
+            channel_view(&guild_id, &channel_id, &saved),
+            summary,
+            req.include_change_id,
+        ))
     }
 
     pub(crate) async fn append_discrub_archive(
@@ -1577,7 +1613,14 @@ impl DaemonCore {
                 blake3::hash(&transcript),
             )],
         )?;
-        Ok(json!({ "import_summary": summary }))
+        Ok(committed_import_response(
+            self,
+            guild_id,
+            channel_id,
+            json!({}),
+            summary,
+            req.include_change_id,
+        ))
     }
 
     pub(crate) async fn open_discord_archive(
@@ -1838,12 +1881,27 @@ mod tests {
             source_parts: vec![],
             snapshot: None,
             authorized_to_retain,
+            include_change_id: true,
+        };
+        let mut events = daemon.core.subscribe_events();
+        let mut changes = || {
+            std::iter::from_fn(|| events.try_recv().ok())
+                .filter(|event| event.event == "discord_archive_changed")
+                .map(|event| event.data)
+                .collect::<Vec<_>>()
         };
         assert!(matches!(
             daemon.core.save_discord_archive(save(false)).await,
             Err(DaemonError::ConsentRequired)
         ));
+        assert!(changes().is_empty());
         let result = daemon.core.save_discord_archive(save(true)).await.unwrap();
+        let first_id = result["change_id"].as_u64().unwrap();
+        assert!(first_id > 0);
+        assert_eq!(
+            changes(),
+            [json!({"guild_id":"10", "channel_id":"20", "change_id":first_id})]
+        );
         assert_eq!(
             result["import_summary"]["resumed_observations"],
             CHECKPOINT_ROWS
@@ -1852,12 +1910,48 @@ mod tests {
             result["import_summary"]["new_messages"],
             CHECKPOINT_ROWS + 1
         );
-        let repeat = daemon.core.save_discord_archive(save(true)).await.unwrap();
+        let mut legacy = save(true);
+        legacy.include_change_id = false;
+        let repeat = daemon.core.save_discord_archive(legacy).await.unwrap();
+        assert!(repeat.get("change_id").is_none());
+        let repeated = changes();
+        assert_eq!(repeated.len(), 1);
+        let repeat_id = repeated[0]["change_id"].as_u64().unwrap();
+        assert!(repeat_id > first_id);
         assert!(repeat["import_summary"]["resumed_observations"].is_null());
         assert_eq!(
             repeat["import_summary"]["unchanged_messages"],
             CHECKPOINT_ROWS + 1
         );
+
+        let mut removal = save(true);
+        removal.source_json = Some(
+            json!({
+                "guild": {"id":"10"}, "channel":{"id":"20", "type":"GuildTextChat"},
+                "messages":[{"id":"1", "timestamp":"2026-11-26", "content":"Selected",
+                             "wobbegongSourceRemoved":true}]
+            })
+            .to_string(),
+        );
+        let updated = daemon.core.save_discord_archive(removal).await.unwrap();
+        let removed_id = updated["change_id"].as_u64().unwrap();
+        assert!(removed_id > repeat_id);
+        assert_eq!(
+            changes(),
+            [json!({"guild_id":"10", "channel_id":"20", "change_id":removed_id})]
+        );
+        let current = daemon
+            .core
+            .open_discord_message(
+                serde_json::from_value(json!({
+                    "guild_id":"10", "channel_id":"20", "message_id":"1", "context":0
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(current["entries"][0]["id"], "1");
+        assert_eq!(current["entries"][0]["source_removed"], true);
         daemon.shutdown().await;
     }
 

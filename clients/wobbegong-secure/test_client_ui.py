@@ -86,6 +86,7 @@ class MockWbgdState:
         self.offline_media: set[str] = set()
         self.relay_repair_jobs: dict[int, dict[str, object]] = {}
         self.saved_discord_channels: dict[str, dict[str, object]] = {}
+        self.discord_change_id = 0
         self.active_calls: dict[str, list[str]] = {}
         self.call_frames: list[dict[str, object]] = []
         self.typing_events: list[dict[str, str]] = []
@@ -711,7 +712,12 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
             prior = {entry["id"] for entry in st.saved_discord_channels.get(key, {}).get("entries", [])}
             submitted = {entry["id"] for entry in saved["entries"]}
             st.saved_discord_channels[key] = saved
-            self._send_json(200, {**saved, "import_summary": {
+            st.discord_change_id += 1
+            change = {"change_id": st.discord_change_id}
+            st.publish_event("discord_archive_changed", {
+                "guild_id": saved["guild_id"], "channel_id": saved["channel_id"], **change,
+            })
+            self._send_json(200, {**saved, **(change if body.get("include_change_id") else {}), "import_summary": {
                 "new_messages": len(submitted - prior), "new_versions": 0,
                 "unchanged_messages": len(submitted & prior),
                 "resumed_observations": 1,
@@ -2829,6 +2835,7 @@ let archiveStorageFull = false;
 const archiveSearchCalls = [];
 const archiveOpenCalls = [];
 const focusedArchiveRequests = [];
+let replyCheckFixture = null;
 const videoPref = "wbg_ui_pref_save_dm_videos";
 const videoPrefA = videoPref + "." + "a".repeat(32);
 const otherVault = { account_id: "WBG0:another_account", media_preference_scope: "b".repeat(32) };
@@ -3676,6 +3683,7 @@ globalThis.window = {
     }
     if (path === "/api/v1/archives/discord/open-message" && init.method === "POST") {
       focusedArchiveRequests.push(JSON.parse(init.body || "{}"));
+      if (replyCheckFixture) return replyCheckFixture();
     }
     if (path.endsWith("/watch-sync")) {
       const request = JSON.parse(init.body || "{}");
@@ -6483,6 +6491,7 @@ if (!collectText(byId.get("toast-container")).includes("Archive storage is full.
 archiveStorageFull = false;
 await byId.get("btn-save-discord-archive").click();
 if (savedDiscordCalls.length !== 1 || savedDiscordCalls[0].authorized_to_retain !== true ||
+    savedDiscordCalls[0].include_change_id !== true ||
     savedDiscordCalls[0].source_json !== undefined ||
     JSON.stringify(savedDiscordCalls[0].source_parts) !==
       JSON.stringify([firstArchivePart, secondArchivePart].map((part) => JSON.stringify(part)))) {
@@ -6510,12 +6519,54 @@ const savedArchiveText = collectText(byId.get("discord-archive-results"));
 if (!savedArchiveText.includes("Coral forecast") || savedArchiveText.includes("Unrelated text")) {
   throw new Error("Saved server text must remain searchable after clearing and reopening the view");
 }
-const savedDiscordReply = findNodes(byId.get("discord-archive-results"), (node) =>
-  node.tagName === "BUTTON" && node.textContent === "Open in Discord to reply")[0];
-if (archiveOpens.length || !savedDiscordReply) throw new Error("Opening a saved channel must remain local");
+const replyDetails = findNodes(byId.get("discord-archive-results"), (node) =>
+  node.tagName === "SUMMARY" && node.textContent === "Reply in Discord")[0].parentNode;
+const replyActions = () => findNodes(replyDetails, (node) => node.tagName === "BUTTON");
+const toggleReply = (open) => { replyDetails.open = open; return replyDetails.dispatch("toggle"); };
+const replyCheck = (source_removed) => Response.json({
+  guild_id: "100", channel_id: "101", focused_message: { message_id: "102" },
+  entries: [{ id: "102", text: "Coral forecast", source_removed }],
+});
+if (archiveOpens.length || replyActions().length || focusedArchiveRequests.length) {
+  throw new Error("Opening a saved channel must not check messages or offer an unchecked link");
+}
+replyCheckFixture = () => replyCheck(true);
+await toggleReply(true);
+if (replyActions().length || archiveOpens.length) throw new Error("A reported removal must block both link actions");
+await toggleReply(false);
+replyCheckFixture = null;
+const writesBeforeReply = clipboardWrites.length;
+await toggleReply(true);
+const [savedDiscordReply, copyDiscordReply] = replyActions();
+if (savedDiscordReply?.textContent !== "Open in Discord to reply" || copyDiscordReply?.textContent !== "Copy Discord link" ||
+    archiveOpens.length || clipboardWrites.length !== writesBeforeReply ||
+    JSON.stringify(focusedArchiveRequests.at(-1)) !== JSON.stringify({
+      guild_id: "100", channel_id: "101", message_id: "102", context: 0,
+    })) throw new Error("Only the current saved row may enable explicit Open and Copy actions");
 await savedDiscordReply.click();
 if (JSON.stringify(archiveOpens) !== JSON.stringify([["https://discord.com/channels/100/101/102", "_blank", "noopener,noreferrer"]])) {
   throw new Error("Only validated IDs may enter a Discord link, without attachment URLs, text, opener or referrer");
+}
+navigator.clipboard.writeText = async () => { throw new Error("Clipboard denied"); };
+await copyDiscordReply.click();
+navigator.clipboard.writeText = writeToClipboard;
+const manualDiscordLink = findNodes(replyDetails, (node) => node.tagName === "INPUT")[0];
+if (manualDiscordLink?.value !== archiveOpens[0][0]) throw new Error("Clipboard refusal must offer only the checked link");
+await toggleReply(false);
+if (manualDiscordLink.value) throw new Error("Collapsing the reply must clear the manual link");
+let releaseReplyCheck;
+replyCheckFixture = () => new Promise((resolve) => { releaseReplyCheck = () => resolve(replyCheck(false)); });
+const pendingReply = toggleReply(true);
+await waitForUi(() => releaseReplyCheck, "The saved message check should be pending");
+await alertsFixturePost("/api/v1/archives/discord", savedDiscordCalls[0]);
+await waitForUi(() => !replyDetails.isConnected, "Another import must retire pending reply controls");
+releaseReplyCheck();
+await pendingReply;
+replyCheckFixture = null;
+await copyDiscordReply.click();
+if (clipboardWrites.length !== writesBeforeReply || replyActions().length ||
+    byId.get("discord-archive-query").value !== "Harbor coral") {
+  throw new Error("A stale check or button must not expose a link after import, and the search must survive");
 }
 await byId.get("btn-search-saved-discord").click();
 await savedDiscordReply.click();
