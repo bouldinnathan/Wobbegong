@@ -344,6 +344,14 @@ can leave an empty or partial file. Local JVM and Linux-hosted Android
 engine checks cover the stream and file handling. The system picker still
 needs a physical phone check for videos.
 
+To [save your own Space posts](../../docs/PRIVACY.md#save-your-own-space-posts),
+open **Space rules**, acknowledge the warning and tap **Save my posts in
+Android**. Choose a file. Unlock again, repeat the same steps in that
+Space, then confirm **Save my posts**. Keep the app open until it finishes.
+The JSON contains readable text and dates for posts written in this vault.
+Your provider may sync the file. Cancelling can leave an empty or incomplete
+file. The system picker still needs a physical phone check for this export.
+
 To export a saved Discord archive, open it and choose **Export saved
 channel → Save channel JSON in Android**. Choose a destination in Android.
 After returning to Wobbegong, unlock the vault, reopen the same saved

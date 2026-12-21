@@ -4232,6 +4232,7 @@
 
   function clearSpacePostExport() {
     spaceRulesView?.exportRequest?.abort();
+    if (spaceRulesView) spaceRulesView.exportSelection = null;
     el("space-post-export").classList.add("hidden");
     el("space-export-plain").checked = false;
     el("space-export-plain").disabled = false;
@@ -4240,8 +4241,11 @@
   }
 
   function canExportSpacePosts(view) {
-    if (androidWebView || !currentSpaceRules(view) || view.removing) return false;
+    if (!currentSpaceRules(view) || view.removing) return false;
     const space = activeSearchSpace();
+    if (androidWebView && (!/^space-[0-9a-f]{8}$/.test(view.id) ||
+        typeof view.exportSelection !== "string" || !/^[0-9a-f]{64}$/.test(view.exportSelection) ||
+        space.owner_id !== view.owner || space.name !== view.name)) return false;
     return view.rulesLoaded && space.epoch === view.epoch && space.members.includes(view.account);
   }
 
@@ -4262,13 +4266,28 @@
     return { format, version, posts: rows, omitted_unconfirmed };
   }
 
-  async function exportSpacePosts() {
+  async function exportSpacePosts(event) {
     const view = spaceRulesView;
     const consent = el("space-export-plain");
     const button = el("space-export-mine");
     if (!canExportSpacePosts(view) || view.exportRequest || !consent.checked || button.disabled) return;
-    const request = view.exportRequest = new AbortController();
     const status = el("space-export-status");
+    if (androidWebView) {
+      if (event?.currentTarget !== button || !visibleAndroidTap(event) ||
+          !activeModal.contains(button) || consent.disabled) return;
+      // Keep this navigation on the user gesture. The native picker locks
+      // the vault and requires a fresh review before it can write any text.
+      consent.checked = false;
+      consent.disabled = button.disabled = true;
+      status.textContent = "After choosing a file, unlock Wobbegong and repeat these steps in this Space. If Android asks for confirmation, check the destination before saving.";
+      try {
+        window.location.assign("/android/space-post-export/" + view.id + "/" + view.exportSelection);
+      } catch {
+        status.textContent = "Could not open Android’s save dialog. Reopen Space rules and try again.";
+      }
+      return;
+    }
+    const request = view.exportRequest = new AbortController();
     consent.disabled = button.disabled = true;
     status.textContent = "Preparing your posts…";
     try {
@@ -4342,6 +4361,7 @@
     openModal("modal-space-rules");
     const view = spaceRulesView = {
       id: space.space_id, epoch: space.epoch, account: state.account?.account_id, session: state.mediaSession,
+      owner: space.owner_id, name: space.name,
     };
     el("space-rules-name").textContent = space.name;
     const recordWarning = el("space-rules-record-warning");
@@ -4350,7 +4370,7 @@
     const status = el("space-rules-status");
     status.textContent = "Loading rules…";
     try {
-      const { rules_version: version, rules, accepted_at_ms: accepted, local_removal: review, legacy_record } =
+      const { rules_version: version, rules, accepted_at_ms: accepted, local_removal: review, legacy_record, export_selection } =
         await apiRequest("GET", "/api/v1/spaces/" + encodeURIComponent(view.id) + "/rules");
       if (!currentSpaceRules(view)) return;
       if (legacy_record === true && !space.legacy_record) recordWarning.textContent = spaceRecordWarning(true, owner);
@@ -4359,7 +4379,14 @@
       status.textContent = "Rules version " + version + (recorded
         ? " · Accepted on " + new Date(accepted).toLocaleString() : " · No acceptance recorded for this version.");
       view.rulesLoaded = true;
-      if (canExportSpacePosts(view)) el("space-post-export").classList.remove("hidden");
+      if (androidWebView) view.exportSelection = export_selection;
+      if (canExportSpacePosts(view)) {
+        if (androidWebView) {
+          el("space-export-mine").textContent = "Save my posts in Android";
+          el("space-export-status").textContent = "Choose a file first. Wobbegong will lock. Unlock it, reopen this Space’s rules, check the box and tap Save my posts in Android again. Confirm to save a readable copy outside the vault.";
+        }
+        el("space-post-export").classList.remove("hidden");
+      }
       if (!review || (!recorded && accepted !== null)) return;
       view.accepted = accepted;
       view.review = review;
@@ -18838,7 +18865,11 @@
     el("btn-open-space-modal").addEventListener("click", () => openModal("modal-spaces"));
     el("btn-space-invitations").addEventListener("click", () => openModal("modal-spaces"));
     el("btn-space-rules").addEventListener("click", openSpaceRules);
-    el("space-export-plain").addEventListener("change", () => {
+    if (androidWebView) el("space-export-plain").addEventListener("click", event => {
+      if (!event.isTrusted) event.preventDefault();
+    });
+    el("space-export-plain").addEventListener("change", event => {
+      if (androidWebView && !event.isTrusted) el("space-export-plain").checked = false;
       el("space-export-mine").disabled = !canExportSpacePosts(spaceRulesView) ||
         !!spaceRulesView.exportRequest || !el("space-export-plain").checked;
     });

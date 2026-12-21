@@ -827,8 +827,11 @@ revocation across independent installations remain open.
   their roster and grants the wrapped key before local review.
   A separate [personal export](PRIVACY.md#save-your-own-space-posts)
   saves current text written in this vault and counts unconfirmed posts
-  attributed to the account. Owner-defined terms, changes to rules,
-  earlier-post choices and the remaining policy controls are open.
+  attributed to the account. The Linux-hosted Android gateway accepted
+  the same file selection after restart and unlock. It rejected a different
+  account and the old choice after leaving and rejoining. The Android
+  system picker, owner-defined terms, changes to rules, earlier-post
+  choices and the remaining policy controls are open.
 
 - [x] COM-06 Preview selected Discord channels, omissions and duplicate counts. Resume interrupted imports and preserve observed versions and deletions.
 - [ ] COM-07 Verify a permitted ongoing source and each viewer’s eligibility. Pause on uncertainty and revoke stale access. Exclude Discord DMs and private groups.

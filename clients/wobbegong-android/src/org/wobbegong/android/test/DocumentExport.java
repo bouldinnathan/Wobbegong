@@ -31,12 +31,16 @@ final class DocumentExport {
     static final int REQUEST_CODE = 411;
     private static final String ARCHIVE = "/android/archive-export/";
     private static final String VIDEO = "/android/video-export/";
+    private static final String POSTS = "/android/space-post-export/";
     private static final Pattern CHANNEL = Pattern.compile(ARCHIVE + "([1-9][0-9]{0,19}/[1-9][0-9]{0,19})");
+    private static final Pattern SPACE_POSTS = Pattern.compile(POSTS + "(space-[0-9a-f]{8})/([0-9a-f]{64})");
     private static final Pattern CLIP = Pattern.compile(VIDEO
         + "((?:dm|chmsg)-[0-9]{1,20}-[0-9a-f]{8}/(?:0|[1-9][0-9]{0,3}))/"
         + "(mp4|webm|ogg|quicktime|x-m4v|x-matroska|matroska)/([1-9][0-9]{0,7})");
     private static final Pattern SESSION_TOKEN = Pattern.compile("[0-9a-f]{64}");
     private static final int MAX_ARCHIVE_BYTES = 32 * 1024 * 1024;
+    // Up to 8 MiB of text after worst-case JSON escaping, plus row metadata.
+    private static final int MAX_POST_BYTES = 52 * 1024 * 1024;
     private static final int MAX_VIDEO_BYTES = 64 * 1024 * 1024;
     private static final byte[] HEADER = "{\"format\":\"wobbegong.discord-channel\",\"version\":1,\"archive\":"
         .getBytes(StandardCharsets.US_ASCII);
@@ -59,7 +63,7 @@ final class DocumentExport {
     boolean intercept(WebView view, WebResourceRequest request, int port, BooleanSupplier isCurrent) {
         Uri uri = request.getUrl();
         String path = uri.getEncodedPath();
-        if (path == null || !(path.startsWith(ARCHIVE) || path.startsWith(VIDEO))) {
+        if (path == null || !(path.startsWith(ARCHIVE) || path.startsWith(VIDEO) || path.startsWith(POSTS))) {
             return false;
         }
         Source source = Source.parse(path);
@@ -92,9 +96,13 @@ final class DocumentExport {
             return;
         }
         selected = new Destination(source, uri);
-        notifyUser(source.video()
-            ? "Unlock Wobbegong and tap Download original again on the same video."
-            : "Unlock Wobbegong, reopen the same saved channel, then choose export again.");
+        if (source.posts()) {
+            notifyUser("Unlock Wobbegong, reopen the same Space’s rules and repeat the export.");
+        } else {
+            notifyUser(source.video()
+                ? "Unlock Wobbegong and tap Download original again on the same video."
+                : "Unlock Wobbegong, reopen the same saved channel, then choose export again.");
+        }
     }
 
     private void offerExport(Source source, int port, BooleanSupplier isCurrent) {
@@ -106,16 +114,30 @@ final class DocumentExport {
             return;
         }
         Destination target = selected;
-        if (target == null || !target.source.path.equals(source.path)) {
+        if (target == null || !target.source.sameItem(source)) {
             chooseDestination(source);
             return;
         }
+        String title;
+        String warning;
+        String action;
+        if (source.posts()) {
+            title = "Save my posts to the selected file?";
+            warning = "Your post text and dates will be readable outside your encrypted vault. Your file provider may sync this unencrypted file.";
+            action = "Save my posts";
+        } else if (source.video()) {
+            title = "Save this video to the selected file?";
+            warning = "The full video may be fetched from routers. The saved file is unencrypted and your file provider may sync it.";
+            action = "Save video";
+        } else {
+            title = "Save this channel to the selected file?";
+            warning = "The file will contain readable messages and earlier versions outside your encrypted vault.";
+            action = "Save JSON";
+        }
         confirmation = new AlertDialog.Builder(activity)
-            .setTitle(source.video() ? "Save this video to the selected file?" : "Save this channel to the selected file?")
-            .setMessage(source.video()
-                ? "The full video may be fetched from routers. The saved file is unencrypted and your file provider may sync it."
-                : "The file will contain readable messages and earlier versions outside your encrypted vault.")
-            .setPositiveButton(source.video() ? "Save video" : "Save JSON", (dialog, which) -> {
+            .setTitle(title)
+            .setMessage(warning)
+            .setPositiveButton(action, (dialog, which) -> {
                 selected = null;
                 if (isCurrent.getAsBoolean()) {
                     startWrite(target, port, isCurrent);
@@ -197,11 +219,13 @@ final class DocumentExport {
         }
         WriteJob job = new WriteJob();
         writing = job;
-        if (target.source.video()) {
+        if (target.source.video() || target.source.posts()) {
             job.progress = new AlertDialog.Builder(activity)
-                .setTitle("Saving original video…")
-                .setMessage("Keep Wobbegong open until the download finishes.")
-                .setNegativeButton("Cancel download", (dialog, which) -> job.cancelled = true)
+                .setTitle(target.source.posts() ? "Saving my posts…" : "Saving original video…")
+                .setMessage(target.source.posts() ? "Keep Wobbegong open until saving finishes."
+                    : "Keep Wobbegong open until the download finishes.")
+                .setNegativeButton(target.source.posts() ? "Cancel export" : "Cancel download",
+                    (dialog, which) -> job.cancelled = true)
                 .setOnCancelListener(dialog -> job.cancelled = true)
                 .show();
         }
@@ -211,7 +235,10 @@ final class DocumentExport {
                 writing = null;
                 job.dismiss();
                 if (isCurrent.getAsBoolean()) {
-                    if (target.source.video()) {
+                    if (target.source.posts()) {
+                        notifyUser(saved ? "Saved your posts."
+                            : "Could not save your posts. Check the destination for a partial file.");
+                    } else if (target.source.video()) {
                         notifyUser(saved ? "Saved original video."
                             : "Video not saved. Check the destination for a partial file.");
                     } else {
@@ -247,18 +274,7 @@ final class DocumentExport {
             // Only the current local gateway can receive this browser session cookie.
             URL endpoint = new URL(origin + source.endpoint);
             connection = (HttpURLConnection) endpoint.openConnection(Proxy.NO_PROXY);
-            connection.setInstanceFollowRedirects(false);
-            connection.setUseCaches(false);
-            connection.setConnectTimeout(3000);
-            connection.setReadTimeout(source.video() ? 30000 : 10000);
-            connection.setRequestProperty("Accept", source.mime);
-            connection.setRequestProperty("Accept-Encoding", "identity");
-            connection.setRequestProperty("X-Wbg-Ui-Request", "1");
-            if (source.video()) {
-                connection.setRequestProperty("Sec-Fetch-Site", "same-origin");
-                connection.setRequestProperty("Sec-Fetch-Dest", "video");
-            }
-            connection.setRequestProperty("Cookie", cookie);
+            source.prepareRequest(connection, cookie);
             if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) {
                 return false;
             }
@@ -307,21 +323,28 @@ final class DocumentExport {
         final String mime;
         final String filename;
         private final int videoBytes;
+        private final String selection;
 
-        private Source(String path, String endpoint, String mime, String filename, int videoBytes) {
+        private Source(String path, String endpoint, String mime, String filename, int videoBytes, String selection) {
             this.path = path;
             this.endpoint = endpoint;
             this.mime = mime;
             this.filename = filename;
             this.videoBytes = videoBytes;
+            this.selection = selection;
         }
 
         static Source parse(String path) {
+            Matcher posts = SPACE_POSTS.matcher(path);
+            if (posts.matches()) {
+                return new Source(path, "/api/v1/spaces/" + posts.group(1) + "/export-mine",
+                    "application/json", "wobbegong-space-posts.json", 0, posts.group(2));
+            }
             Matcher archive = CHANNEL.matcher(path);
             if (archive.matches()) {
                 String key = archive.group(1);
                 return new Source(path, "/api/v1/archives/discord/" + key, "application/json",
-                    "wobbegong-discord-" + key.replace('/', '-') + ".json", 0);
+                    "wobbegong-discord-" + key.replace('/', '-') + ".json", 0, null);
             }
             Matcher video = CLIP.matcher(path);
             if (!video.matches()) {
@@ -342,18 +365,58 @@ final class DocumentExport {
                 default: extension = type;
             }
             return new Source(path, "/media/video/" + video.group(1), "video/" + type,
-                "video." + extension, bytes);
+                "video." + extension, bytes, null);
+        }
+
+        boolean sameItem(Source other) {
+            // The Space alone is insufficient. The full path binds the reviewed selection too.
+            return path.equals(other.path);
+        }
+
+        boolean posts() {
+            return selection != null;
         }
 
         boolean video() {
             return videoBytes > 0;
         }
 
+        void prepareRequest(HttpURLConnection connection, String cookie) throws IOException {
+            connection.setInstanceFollowRedirects(false);
+            connection.setUseCaches(false);
+            connection.setConnectTimeout(3000);
+            connection.setReadTimeout(video() || posts() ? 30000 : 10000);
+            connection.setRequestProperty("Accept", mime);
+            connection.setRequestProperty("Accept-Encoding", "identity");
+            connection.setRequestProperty("X-Wbg-Ui-Request", "1");
+            connection.setRequestProperty("Cookie", cookie);
+            if (video()) {
+                connection.setRequestProperty("Sec-Fetch-Site", "same-origin");
+                connection.setRequestProperty("Sec-Fetch-Dest", "video");
+            } else if (posts()) {
+                // The parser permits only a fixed-size lowercase hex selection here.
+                byte[] payload = ("{\"user_consented\":true,\"selection\":\"" + selection + "\"}")
+                    .getBytes(StandardCharsets.US_ASCII);
+                connection.setRequestMethod("POST");
+                connection.setDoOutput(true);
+                connection.setRequestProperty("Content-Type", "application/json");
+                connection.setFixedLengthStreamingMode(payload.length);
+                try (OutputStream body = connection.getOutputStream()) {
+                    body.write(payload);
+                } finally {
+                    Arrays.fill(payload, (byte) 0);
+                }
+            }
+        }
+
         boolean accepts(String contentType, long length) {
             if (contentType == null || !mime.equalsIgnoreCase(contentType.split(";", 2)[0].trim())) {
                 return false;
             }
-            return video() ? length == videoBytes : length > 0 && length <= MAX_ARCHIVE_BYTES;
+            if (video()) {
+                return length == videoBytes;
+            }
+            return length > 0 && length <= (posts() ? MAX_POST_BYTES : MAX_ARCHIVE_BYTES);
         }
 
         void copy(InputStream input, OutputStream output, long length, BooleanSupplier cancelled) throws IOException {
@@ -362,7 +425,7 @@ final class DocumentExport {
             }
             byte[] buffer = new byte[16 * 1024];
             try {
-                if (!video()) {
+                if (!video() && !posts()) {
                     output.write(HEADER);
                 }
                 while (length > 0) {
@@ -379,7 +442,7 @@ final class DocumentExport {
                 if (cancelled.getAsBoolean()) {
                     throw new IOException("Export cancelled");
                 }
-                if (!video()) {
+                if (!video() && !posts()) {
                     output.write(FOOTER);
                 }
             } finally {

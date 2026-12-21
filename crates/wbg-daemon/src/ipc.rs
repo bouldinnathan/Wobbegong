@@ -2600,6 +2600,7 @@ impl BufferedResponses {
     fn reserve(&self, method: &str, path: &[&str]) -> Result<Option<SemaphorePermit<'_>>> {
         match (method, path) {
             ("POST", ["api", "v1", "media", "download"])
+            | ("POST", ["api", "v1", "spaces", _, "export-mine"])
             | (
                 "POST",
                 [
@@ -3020,12 +3021,14 @@ async fn dispatch_json_route(
             struct SpaceTextExport {
                 #[serde(default)]
                 user_consented: bool,
+                #[serde(default)]
+                selection: Option<String>,
             }
             let req: SpaceTextExport = parse_json_body(body)?;
             if !req.user_consented {
                 return Err(DaemonError::ConsentRequired);
             }
-            core.export_own_space_posts(space_id).await
+            core.export_own_space_posts(space_id, req.selection).await
         }
         ("POST", ["api", "v1", "spaces", space_id, "remove-local"]) => {
             #[derive(serde::Deserialize)]

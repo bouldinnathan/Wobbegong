@@ -130,6 +130,7 @@ JVM_CHECK = r"""
 package org.wobbegong.android.test;
 import android.content.pm.PackageInstaller;
 import java.io.*;
+import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -190,6 +191,46 @@ public class Check {
         archive.copy(new ByteArrayInputStream("{}".getBytes(StandardCharsets.UTF_8)), out, 2, () -> false);
         String wrapped = "{\"format\":\"wobbegong.discord-channel\",\"version\":1,\"archive\":{}}\n";
         assert Arrays.equals(out.toByteArray(), wrapped.getBytes(StandardCharsets.UTF_8));
+
+        String space = "/android/space-post-export/space-0123abcd/";
+        String selection = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        Source posts = Source.parse(space + selection);
+        assert posts.sameItem(Source.parse(space + selection));
+        assert !posts.sameItem(Source.parse(space + "1" + selection.substring(1)));
+        assert !posts.sameItem(Source.parse(space.replace("0123abcd", "0123abce") + selection));
+        assert !posts.sameItem(archive);
+        for (String bad : new String[] {
+                space.replace("abcd", "ABCd") + selection, space.replace("abcd", "abc") + selection,
+                space.replace("abcd", "../x") + selection, space + selection.substring(1),
+                space + selection + "0", space + selection.toUpperCase(Locale.ROOT),
+                space + selection + "/more", space + selection + "?other", space + "%30" + selection.substring(1)}) {
+            assert Source.parse(bad) == null;
+        }
+        assert posts.endpoint.equals("/api/v1/spaces/space-0123abcd/export-mine");
+        assert posts.filename.equals("wobbegong-space-posts.json") && posts.mime.equals("application/json");
+        assert posts.accepts("application/json; charset=utf-8", 52L * 1024 * 1024);
+        assert !posts.accepts("application/json", 52L * 1024 * 1024 + 1);
+        assert !archive.accepts("application/json", 32L * 1024 * 1024 + 1);
+        assert !posts.accepts("text/html", 8) && !posts.accepts("application/json", -1);
+        ByteArrayOutputStream request = new ByteArrayOutputStream();
+        HttpURLConnection local = new HttpURLConnection(new URL("http://127.0.0.1" + posts.endpoint)) {
+            public void connect() { throw new AssertionError("No network in this fixture"); }
+            public void disconnect() {}
+            public boolean usingProxy() { return false; }
+            public OutputStream getOutputStream() { return request; }
+        };
+        posts.prepareRequest(local, "fixture-cookie");
+        assert !local.getInstanceFollowRedirects() && !local.getUseCaches();
+        assert local.getRequestMethod().equals("POST") && local.getDoOutput();
+        assert "application/json".equals(local.getRequestProperty("Content-Type"));
+        assert "1".equals(local.getRequestProperty("X-Wbg-Ui-Request"));
+        assert "fixture-cookie".equals(local.getRequestProperty("Cookie"));
+        String consent = "{\"user_consented\":true,\"selection\":\"" + selection + "\"}";
+        assert Arrays.equals(request.toByteArray(), consent.getBytes(StandardCharsets.US_ASCII));
+        byte[] plain = "{\"format\":\"wobbegong-space-posts\",\"posts\":[]}".getBytes(StandardCharsets.UTF_8);
+        out.reset();
+        posts.copy(new ByteArrayInputStream(plain), out, plain.length, () -> false);
+        assert Arrays.equals(out.toByteArray(), plain);
     }
 
     private static void wifiReplies() throws Exception {

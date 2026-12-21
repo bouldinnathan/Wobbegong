@@ -724,7 +724,31 @@ impl DaemonCore {
         let guard = self.unlocked.lock().await;
         let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
         let space = Self::active_space(rt, id)?;
-        Self::rules_snapshot(rt, &space)
+        let mut rules = Self::rules_snapshot(rt, &space)?;
+        if self.config.mobile_media_controls {
+            rules["export_selection"] = json!(Self::space_export_selection(rt, &space)?);
+        }
+        Ok(rules)
+    }
+
+    // Compare the two sides of Android's file picker across a vault lock.
+    // This value grants no access. A local exit invalidates the old choice
+    // even when a later invitation restores the exact same membership epoch.
+    fn space_export_selection(rt: &UnlockedRuntime, space: &SpaceRecord) -> Result<String> {
+        let scope = serde_json::to_vec(&(
+            "wobbegong-space-posts-v1",
+            &rt.account_id_str,
+            &space.space_id,
+            &space.owner_id,
+            &space.name,
+            space.created_at_ms,
+            space.epoch,
+            &space.member_ids_json,
+            rt.vault.space_access_revision(&space.space_id)?,
+            SPACE_RULES_VERSION,
+        ))
+        .map_err(|_| DaemonError::Io)?;
+        Ok(blake3::hash(&scope).to_hex().to_string())
     }
 
     /// Export current locally authored text only. Full message records
@@ -732,6 +756,7 @@ impl DaemonCore {
     pub(crate) async fn export_own_space_posts(
         self: &Arc<Self>,
         id: &str,
+        selection: Option<String>,
     ) -> Result<serde_json::Value> {
         const MAX_POSTS: usize = 10_000;
         const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
@@ -744,7 +769,14 @@ impl DaemonCore {
             if locks.has_changed().unwrap_or(true) {
                 return Err(DaemonError::VaultLocked);
             }
-            Self::active_space(rt, &id)?;
+            let space = Self::active_space(rt, &id)?;
+            if (core.config.mobile_media_controls || selection.is_some())
+                && selection.as_deref() != Some(Self::space_export_selection(rt, &space)?.as_str())
+            {
+                return Err(DaemonError::Conflict(
+                    "Reopen Space rules and choose the export again.".into(),
+                ));
+            }
             let mut posts = Vec::new();
             let mut remaining = MAX_TEXT_BYTES;
             let mut too_large = false;

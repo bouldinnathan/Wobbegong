@@ -345,8 +345,16 @@ This cannot recover updates that never reached the device.
 In development builds, open **Space rules**, acknowledge the plaintext
 warning and select **Download my posts** on the desktop or in a paired
 browser. Your browser saves `wobbegong-space-posts.json` on the device
-you are using. The native Android app does not yet offer this export.
+you are using.
 You can also [save from the terminal](../crates/wbg-daemon/README.md#export-your-space-posts).
+
+On Android, choose **Save my posts in Android**. The system file picker
+locks the vault. Unlock it, reopen the same Space’s rules, check the
+warning again and choose **Save my posts in Android → Save my posts**.
+The app checks the account and Space again before writing. Leaving and
+rejoining requires choosing a file again. Keep the app open until the
+save finishes. Your file provider may sync the readable copy or retain an
+empty or incomplete file if you cancel.
 
 **Keep the file private.** It includes the current text you wrote and
 creation and edit times. That text can contain personal information, links

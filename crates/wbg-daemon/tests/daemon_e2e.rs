@@ -16122,6 +16122,8 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
     let mine = format!("/api/v1/spaces/{}/export-mine", pct_seg(&space_id));
     let consent = json!({"user_consented": true});
     assert_eq!(alice_c.post(&mine, json!({})).await.0, 403);
+    let stale = json!({"user_consented": true, "selection": "0".repeat(64)});
+    assert_eq!(alice_c.post(&mine, stale).await.0, 409);
     assert_eq!(charlie_c.post(&mine, consent.clone()).await.0, 404);
 
     // Ephemeral Channel Typing Indicator (Bob -> Alice).
