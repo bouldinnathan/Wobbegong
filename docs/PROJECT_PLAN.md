@@ -578,8 +578,11 @@ no credit. Keep payouts, markets and outside compute disabled.
 
   Development builds let each DM [choose destinations for new attachments](MEDIA.md#choose-where-new-dm-files-go).
   With a one-copy limit, a preferred standby stored both test uploads
-  after restart. Blocking it left the unselected primary unused. Distinct
-  keys alone cannot prove independent storage or separate operators.
+  after restart. Blocking it left the unselected primary unused. A browser
+  can compare the last detailed check with the current selection without
+  contacting routers. It distinguishes complete copies elsewhere from
+  selected routers with no report. Distinct keys alone cannot prove
+  independent storage or separate operators.
 
 - [ ] STORE-14 Start repair on confirmed removal or critical loss. Handle temporary outages, grace, sponsorship and export before expiry without resurrecting erased data.
 

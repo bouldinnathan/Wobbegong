@@ -299,9 +299,18 @@ Choose **Check relay copies** on a file to compare the reports with your
 goal. If one of three requested copies is reported complete and another
 router is unreachable, the card shows **1 of 3** and **1 unchecked**.
 The count excludes this device, incomplete copies and repeated addresses
-for the same router key. Different keys can belong to one operator.
+for the same router key. Different keys can share an operator or disk.
 The timestamp is the last check. Check again after a repair or network
 change. Use **Relay copy** to choose another destination.
+
+In development builds, the browser also compares the last detailed DM
+attachment report by router key with your [current choices for new
+uploads](#choose-where-new-dm-files-go). Suppose you select A and B with
+a goal of two. If A and C report complete copies, you have **2 of 2**
+overall and **1 of 2** on selected routers. C counts toward the goal even
+though it’s outside your selection. If B has no report, its copy may
+still exist. The comparison cannot verify independent storage and has no
+effect on billing.
 
 In development builds after v0.1.4, expand **Estimate relay storage** on
 the checked DM attachment. A 19-byte encrypted file with a three-copy goal
@@ -333,15 +342,14 @@ settings** before attaching a file.
   may be unable to retrieve the file.
 
 The encrypted vault remembers the keys across restarts. Device limits,
-mobile restrictions and per-router upload blocks still apply. Two keys
-may share an operator, computer or disk. **Check relay copies** reports
-availability across connected routers, including previous destinations.
-The separate copy goal only changes how to read those reports.
+mobile restrictions and per-router upload blocks still apply. Changing
+the selection updates the comparison without contacting routers.
 
 Placement applies when you prepare a new attachment, including a new
-copy from a different DM or an imported file. It leaves earlier drafts,
-existing copies and same-chat references alone. Changing a choice can
-interrupt an upload between chunks. A chunk already sent can still arrive.
+copy from a different DM or an imported file. Even **This device only**
+leaves earlier drafts, existing router copies and same-chat references
+alone. Changing a choice can interrupt an upload between chunks. A chunk
+already sent can still arrive.
 Manual copies, scheduled repairs and temporary sharing have their own
 permissions. Other people may keep or share files they have received.
 

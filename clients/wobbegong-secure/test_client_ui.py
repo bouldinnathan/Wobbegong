@@ -2487,6 +2487,9 @@ globalThis.document = {
     if (sel === "details.relay-copy-picker[open]") {
       return findNodes(byId.get("message-timeline"), node => node.open && node.classList?.contains("relay-copy-picker"));
     }
+    if (sel === ".relay-placement-report") {
+      return findNodes(byId.get("message-timeline"), node => node.classList?.contains("relay-placement-report"));
+    }
     return [];
   },
   addEventListener(type, fn) {
@@ -7305,6 +7308,13 @@ if (videoRequests().length !== 2) {
 const goalInput = byId.get("dm-relay-copy-goal");
 const goalForm = byId.get("dm-relay-copy-form");
 const downloadsBeforeGoal = mediaDownloads.length;
+nextRelayCheck = { complete: 1, earliest_relay_expiry_ms: relayDeadline };
+await findNodes(attachmentCard("offline.webm"), node =>
+  node.tagName === "BUTTON" && node.textContent === "Check relay copies")[0].click();
+if (!collectText(attachmentCard("offline.webm")).includes("Earliest reported expiry " + statedDate) ||
+    mediaDownloads.length !== downloadsBeforeGoal || relayRestoreCalls.length || relayScheduleCalls.length) {
+  throw new Error("A summary-only expiry must be visible on the attachment without fetching or renewing it");
+}
 const checksBeforeGoal = attachmentRelayChecks.length + videoRelayChecks.length;
 goalInput.value = "3";
 await goalForm.dispatch("submit");
@@ -7353,13 +7363,6 @@ if (relayGoalChanges.length !== 2 || relayGoalChanges[1].contact_id !== bobAlert
     mediaDownloads.length !== downloadsBeforeGoal || relayRestoreCalls.length || relayScheduleCalls.length) {
   throw new Error("Clearing the DM copy goal must drop its estimate without another check or transfer");
 }
-nextRelayCheck = { complete: 1, earliest_relay_expiry_ms: relayDeadline };
-await findNodes(attachmentCard("offline.webm"), node =>
-  node.tagName === "BUTTON" && node.textContent === "Check relay copies")[0].click();
-if (!collectText(attachmentCard("offline.webm")).includes("Earliest reported expiry " + statedDate) ||
-    mediaDownloads.length !== downloadsBeforeGoal || relayRestoreCalls.length || relayScheduleCalls.length) {
-  throw new Error("A summary-only expiry must be visible on the attachment without fetching or renewing it");
-}
 const restoreRelay = findNodes(attachmentCard("offline.webm"), (node) =>
   node.tagName === "BUTTON" && node.textContent === "Restore relay copy")[0];
 const restoreDetails = restoreRelay?.parentNode;
@@ -7404,7 +7407,10 @@ if (!relayDestination.children.some((option) => option.value === chosenSpec)) {
   };
   const placementUploads = mediaUploads.length;
   const placementChecks = attachmentRelayChecks.length + videoRelayChecks.length;
-  if (placement.classList.contains("hidden") || placementMode.value !== "default") {
+  const placementReport = () => findNodes(attachmentCard("offline.webm"), node =>
+    node.classList?.contains("relay-placement-report") && !node.classList.contains("hidden"))
+    .map(collectText).join(" ").trim();
+  if (placement.classList.contains("hidden") || placementMode.value !== "default" || placementReport()) {
     throw new Error("A DM without a saved router selection must use device defaults");
   }
   placement.open = true;
@@ -7416,12 +7422,17 @@ if (!relayDestination.children.some((option) => option.value === chosenSpec)) {
   }
   await toggleRouter(backupKey);
   await toggleRouter(primaryKey);
+  if (placementReport()) throw new Error("Unsaved choices must not change the last relay report");
   await placementForm.dispatch("submit");
   const selection = placementChanges.at(-1);
   if (selection?.contact_id !== bobAlertsContact || selection.mode !== "selected" ||
       selection.keys.join() !== [backupKey, primaryKey].join() || !choice(primaryKey)?.checked ||
       !byId.get("dm-placement-save").disabled) {
     throw new Error("Per-DM router order must follow the user's selections, not connection order");
+  }
+  if (!placementReport().includes("1 of 2") || !placementReport().includes("No report from 1") ||
+      placementReport().includes("other router")) {
+    throw new Error("Only the primary reported a complete copy across the two selected router keys");
   }
   await openMesh();
   relayDestination.value = chosenSpec;
@@ -7441,13 +7452,15 @@ if (!relayDestination.children.some((option) => option.value === chosenSpec)) {
   }
   await toggleRouter(backupKey);
   await placementForm.dispatch("submit");
-  if (placementChanges.at(-1).keys.join() !== primaryKey || choice(backupKey).checked) {
+  if (placementChanges.at(-1).keys.join() !== primaryKey || choice(backupKey).checked ||
+      !placementReport().includes("1 of 1")) {
     throw new Error("Keeping only an unavailable key must not substitute a connected router");
   }
   await selectPlacement("local");
   await placementForm.dispatch("submit");
   if (placementChanges.at(-1).mode !== "selected" || placementChanges.at(-1).keys.length ||
-      byId.get("dm-placement-local").classList.contains("hidden") || choice(primaryKey)) {
+      byId.get("dm-placement-local").classList.contains("hidden") || choice(primaryKey) ||
+      !placementReport().includes("Automatic router uploads are off")) {
     throw new Error("Local only must save an explicit empty list and exclude denied keys from new choices");
   }
   const otherPlacement = await globalThis.fetch(baseUrl + "/api/v1/contacts/relay-placement", {
@@ -7457,9 +7470,13 @@ if (!relayDestination.children.some((option) => option.value === chosenSpec)) {
   if (!otherPlacement.ok) throw new Error("Paired browser could not update its selection");
   await waitForUi(() => placementMode.value === "selected" && choice(backupKey)?.checked,
     "A change from another browser must update the active DM's selected routers");
+  if (!placementReport().includes("0 of 1") || !placementReport().includes("1 other router") ||
+      placementReport().includes("Automatic router uploads are off")) {
+    throw new Error("A paired change to the unchecked backup must keep the primary's reported copy separate");
+  }
   await selectPlacement("default");
   await placementForm.dispatch("submit");
-  if (placementChanges.length !== 4 || placementChanges.at(-1).mode !== "default" ||
+  if (placementReport() || placementChanges.length !== 4 || placementChanges.at(-1).mode !== "default" ||
       "keys" in placementChanges.at(-1) || placementChanges.some(change => change.contact_id !== bobAlertsContact) ||
       mediaUploads.length !== placementUploads || attachmentRelayChecks.length + videoRelayChecks.length !== placementChecks ||
       mediaDownloads.length !== downloadsBeforeGoal || relayGoalChanges.length !== 2) {

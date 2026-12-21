@@ -3659,6 +3659,13 @@
         !snapshot.placements || typeof snapshot.placements !== "object") return;
     state.relayPlacements = { revision: snapshot.revision, placements: new Map(Object.entries(snapshot.placements)) };
     renderRelayPlacement();
+    // Leave open copy pickers, storage estimates and playback intact. The
+    // selected destinations can change in another browser after a check.
+    for (const note of document.querySelectorAll(".relay-placement-report")) {
+      const report = relayPlacementReports.get(note);
+      if (report) renderPlacementReport(note, report.contactId, report.relays);
+    }
+    if (state.watchSession?.relayDetails) renderWatchCopyStatus(state.watchSession);
   }
 
   function placementTargets() {
@@ -8009,7 +8016,8 @@
     checkRelays.disabled = watch.checkingRelays;
     const relayNote = el("watch-relay-status");
     relayNote.classList.toggle("hidden", !showRelays || !watch.relayStatus);
-    relayNote.textContent = showRelays ? watch.relayStatus : "";
+    const placement = watch.allowSync ? describePlacement(watch.contactId, watch.relayDetails) : "";
+    relayNote.textContent = showRelays ? [watch.relayStatus, placement].filter(Boolean).join(" ") : "";
     renderRelayProbeDetails(el("watch-relay-details"), showRelays ? watch.relayDetails : null);
     note.classList.toggle("hidden", !attachment);
     const saveOffline = el("btn-watch-save-offline");
@@ -8049,6 +8057,41 @@
   function relayCopyGoal(status, contactId) {
     return contactId && state.relayCopyGoals
       ? state.relayCopyGoals.goals.get(contactId) : status.copy_goal;
+  }
+
+  // A report describes existing copies. Saved placement only selects where
+  // future automatic uploads may go. Match by key across address changes.
+  function describePlacement(contactId, relays) {
+    if (!contactId || !Array.isArray(relays)) return "";
+    const selection = state.relayPlacements?.placements.get(contactId);
+    if (!Array.isArray(selection)) return "";
+    if (!selection.length) return "Automatic router uploads are off for new attachments. Earlier copies can remain on routers.";
+    const selected = new Set(selection);
+    const observed = new Set();
+    const complete = new Set();
+    for (const relay of relays) {
+      const key = relay.relay_spec?.split("#")[1];
+      if (!/^[A-Za-z0-9_-]{43}$/.test(key)) continue;
+      if (relay.status === "complete") complete.add(key);
+      if (selected.has(key) && ["complete", "partial", "missing", "expired"].includes(relay.status)) {
+        observed.add(key);
+      }
+    }
+    const matched = [...complete].filter(key => selected.has(key)).length;
+    const other = complete.size - matched;
+    const unknown = selected.size - observed.size;
+    const notes = [`Selected routers · ${matched} of ${selected.size} reported a complete copy.`];
+    if (unknown) notes.push(`No report from ${unknown} selected ${unknown === 1 ? "router" : "routers"}.`);
+    if (other) notes.push(`${other} other ${other === 1 ? "router" : "routers"} reported a complete copy.`);
+    return notes.join(" ");
+  }
+
+  const relayPlacementReports = new WeakMap();
+  function renderPlacementReport(note, contactId, relays) {
+    note.textContent = describePlacement(contactId, relays);
+    note.classList.toggle("hidden", !note.textContent);
+    if (contactId && Array.isArray(relays)) relayPlacementReports.set(note, { contactId, relays });
+    else relayPlacementReports.delete(note);
   }
 
   function describeRelayCopies(status, contactId = null) {
@@ -9103,12 +9146,14 @@
     const report = makeEl("div", "attachment-local-copy");
     const summary = makeEl("p", "muted-note");
     summary.setAttribute("role", "status");
+    const placement = makeEl("p", "muted-note relay-placement-report");
     const list = makeEl("ul", "relay-copy-details muted-note");
     list.setAttribute("aria-label", "Last relay check");
     const estimate = makeEl("div");
     const renderCheck = (last) => {
       summary.classList.toggle("hidden", !last);
       summary.textContent = last ? "Last check " + last.checkedAt + " · " + describeRelayCopies(last, contactId) : "";
+      renderPlacementReport(placement, contactId, last?.relays);
       renderRelayProbeDetails(list, last?.relays);
       renderRelayStorageEstimate(estimate, last, contactId);
     };
@@ -9116,6 +9161,7 @@
     renderCheck(state.relayCopyReports.get(attachment));
     report.appendChild(button);
     report.appendChild(summary);
+    report.appendChild(placement);
     report.appendChild(list);
     report.appendChild(estimate);
     button.type = "button";
