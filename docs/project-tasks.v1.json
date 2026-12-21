@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T01:13:42Z",
+  "updated_at": "2026-12-21T01:15:15Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -85,7 +85,7 @@
       "milestone": "PRODUCTION",
       "title": "Complete independent security review and production hardening",
       "status": "in_progress",
-      "note": "Dev immediate and scheduled restarts check installed APT or pacman packages. Local fixtures passed for missing executables, failed configuration, changed revisions and headless consent. Live restart during a package failure and vault migration recovery remain unverified."
+      "note": "Dev wbg updates separates APT refresh from upgrade and advises on failed APT or pacman jobs. Two CLI checks passed with simulated service states, including failed refresh plus successful upgrade. Live package failure and proactive notification remain open."
     },
     {
       "id": "P-02",

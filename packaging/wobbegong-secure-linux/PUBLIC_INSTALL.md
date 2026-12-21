@@ -755,6 +755,16 @@ Run `wbg updates` to check automatic updates, the last scheduled run when
 available, and installed and running versions. This command only reads
 status. A successful system update can leave an older process running.
 
+In development builds after v0.1.4, Ubuntu and Debian show separate
+results for refreshing package lists and installing updates. A schedule
+can be on even when the last job failed. If the refresh failed, inspect
+`systemctl status apt-daily.service` locally and resolve any errors from
+`sudo apt-get update` before upgrading. If installation failed, check
+`systemctl status apt-daily-upgrade.service` on Ubuntu or Debian, or
+`systemctl status wobbegong-arch-updates.service` on Arch or Manjaro.
+These jobs cover the system. Their results alone cannot confirm that
+Wobbegong changed. A missing run record after reboot is inconclusive.
+
 If switching from the old package repository, use the current install
 command for the same role. A failed refresh or rejected package restores
 the previous feed settings. Setup preserves your router identity and vault.

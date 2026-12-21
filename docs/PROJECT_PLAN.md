@@ -853,7 +853,9 @@ executable was missing. Newly [scheduled restarts](../packaging/wobbegong-secure
 recheck the installed revision and executable versions before requesting
 a restart. Existing timers need cancellation and rescheduling to gain this
 check. Immediate restarts use the same package checks. The CLI withholds
-restart instructions if it cannot confirm the installation.
+restart instructions if it cannot confirm the installation. Development
+`wbg updates` shows APT refresh and installation results separately and
+suggests local recovery steps for a failed APT or pacman job.
 Recovery after a vault migration or interrupted package transaction,
 wider withdrawal and user notification remain open under PROD-04.
 

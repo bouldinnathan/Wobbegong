@@ -110,6 +110,9 @@ fn apt_policy(dump: Option<&str>) -> (Option<bool>, Option<bool>) {
 }
 
 fn last_result(service: &str) -> &'static str {
+    if service.is_empty() || loaded(service) == Some(false) {
+        return "unavailable";
+    }
     // systemd initializes Result=success even for services that have never run.
     if matches!(
         field(service, "ActiveState="),
@@ -120,11 +123,10 @@ fn last_result(service: &str) -> &'static str {
     if field(service, "ActiveState=") == Some("failed") {
         return "failed";
     }
-    if field(service, "ExecMainExitTimestampMonotonic=")
-        .and_then(|s| s.parse::<u64>().ok())
-        .is_none_or(|n| n == 0)
-    {
-        return "unavailable";
+    match field(service, "ExecMainExitTimestampMonotonic=").and_then(|s| s.parse::<u64>().ok()) {
+        Some(0) => return "no completed run recorded this boot",
+        None => return "unknown",
+        Some(_) => {}
     }
     match field(service, "Result=") {
         Some("success") => "succeeded",
@@ -133,9 +135,39 @@ fn last_result(service: &str) -> &'static str {
     }
 }
 
+fn updater_runs(updater: &str, service: &str, refresh: Option<&str>) -> (Option<bool>, String) {
+    let mut available = loaded(service);
+    let mut lines = Vec::new();
+    if let Some(refresh) = refresh {
+        available = all(&[available, loaded(refresh)]);
+        let result = last_result(refresh);
+        lines.push(format!(
+            "Last APT list refresh (apt-daily.service) — {result}."
+        ));
+        if result == "failed" {
+            lines.push(
+                "Package lists may be stale even if the upgrade ran successfully. \
+                 Check systemctl status apt-daily.service and retry sudo apt-get update \
+                 before upgrading."
+                    .to_owned(),
+            );
+        }
+    }
+    let result = last_result(service);
+    lines.push(format!("Last system upgrade ({updater}) — {result}."));
+    if result == "failed" {
+        lines.push(format!(
+            "System updates may be missing. Check systemctl status {updater} and \
+             confirm the package upgrade succeeded before restarting Wobbegong."
+        ));
+    }
+    (available, lines.join("\n"))
+}
+
 fn schedule() {
     let os = fs::read_to_string("/etc/os-release").unwrap_or_default();
-    let (updater, setting, details) = match field(&os, "ID=").map(|id| id.trim_matches(['"', '\'']))
+    let (updater, setting, details, refresh_service) = match field(&os, "ID=")
+        .map(|id| id.trim_matches(['"', '\'']))
     {
         Some("ubuntu" | "debian") => {
             let config = query(
@@ -165,6 +197,7 @@ fn schedule() {
                 "apt-daily-upgrade.service",
                 all(&[origin, host, tool, refresh, upgrade]),
                 details,
+                Some(unit("apt-daily.service")),
             )
         }
         Some("arch" | "manjaro") => {
@@ -173,6 +206,7 @@ fn schedule() {
                 "wobbegong-arch-updates.service",
                 active,
                 format!("Pacman timer {description}. This upgrades the entire host."),
+                None,
             )
         }
         _ => {
@@ -180,16 +214,12 @@ fn schedule() {
             return;
         }
     };
-    let service = unit(updater);
+    let (available, runs) = updater_runs(updater, &unit(updater), refresh_service.as_deref());
     println!(
-        "Automatic updates are {} now (Wobbegong installer settings).",
-        label(all(&[setting, loaded(&service)]))
+        "Automatic update schedule is {} now (Wobbegong installer settings).",
+        label(all(&[setting, available]))
     );
-    println!("{details}");
-    println!(
-        "Last system updater run ({updater}) — {}.",
-        last_result(&service)
-    );
+    println!("{details}\n{runs}");
 }
 
 fn running_version(status: &Value) -> String {
@@ -629,12 +659,36 @@ APT::Periodic::Update-Package-Lists "1";"#;
         assert_eq!(timer("").0, None);
         assert_eq!(
             last_result("Result=success\nExecMainExitTimestampMonotonic=0"),
-            "unavailable"
+            "no completed run recorded this boot"
         );
         assert_eq!(
             last_result("Result=exit-code\nExecMainExitTimestampMonotonic=123"),
             "failed"
         );
+        assert_eq!(last_result("ActiveState=activating"), "in progress");
+        assert_eq!(last_result("Result=success"), "unknown");
+        let ok = "LoadState=loaded\nResult=success\nExecMainExitTimestampMonotonic=123";
+        let failed = "LoadState=loaded\nActiveState=failed\nStatusText=private";
+        let apt = "apt-daily-upgrade.service";
+        let (available, runs) = updater_runs(apt, ok, Some(failed));
+        assert_eq!(available, Some(true));
+        assert!(runs.contains("apt-daily.service) — failed"));
+        assert!(runs.contains("apt-daily-upgrade.service) — succeeded"));
+        assert!(runs.contains("sudo apt-get update"));
+        assert!(!runs.contains("private"));
+        let (available, runs) = updater_runs(apt, ok, Some(""));
+        assert_eq!(available, None);
+        assert!(runs.contains("apt-daily.service) — unavailable"));
+        assert_eq!(
+            updater_runs(apt, ok, Some("LoadState=masked")).0,
+            Some(false)
+        );
+        let (_, runs) = updater_runs(apt, failed, Some(ok));
+        assert!(runs.contains("apt-daily.service) — succeeded"));
+        assert!(runs.contains("systemctl status apt-daily-upgrade.service"));
+        let (_, runs) = updater_runs("wobbegong-arch-updates.service", failed, None);
+        assert!(!runs.contains("apt-daily"));
+        assert!(runs.contains("systemctl status wobbegong-arch-updates.service"));
         let status = serde_json::json!({"build_version": "0.1.2\nprivate"});
         assert_eq!(running_version(&status), "running, version unavailable");
         let status = serde_json::json!({"build_version": BUILD_VERSION});
