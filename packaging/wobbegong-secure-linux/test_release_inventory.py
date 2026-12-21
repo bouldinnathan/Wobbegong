@@ -1,6 +1,7 @@
 """Exercise the release boundary with build.py's real archive and SBOM writers."""
 
 import copy
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
@@ -12,7 +13,7 @@ from unittest.mock import patch
 
 from build import archive_entry, write_archive
 from package_manifest import LINUX_ARCHIVE_FILES
-from package_sbom import CRATES_IO, render_third_party_notices, write_sbom
+from package_sbom import CRATES_IO, LinuxAbi, render_third_party_notices, write_sbom
 from packaged_ui import UI_FILES
 from release_inventory import PROGRAMS, SCOPE, TARGET, read_build
 
@@ -55,8 +56,18 @@ class ReleaseInventoryTests(unittest.TestCase):
         }
         self.files = {name: name.encode() for name in LINUX_ARCHIVE_FILES}
         self.files["THIRD_PARTY_NOTICES.txt"] = self.notices()
+        header = bytearray(64)
+        header[:7] = b"\x7fELF\x02\x01\x01"
+        header[16:20] = b"\x03\0\x3e\0"
+        self.abis = {}
         for name in PROGRAMS:
-            self.files[name] += COMMIT.encode()
+            self.files[name] = bytes(header) + self.files[name] + COMMIT.encode()
+            self.abis[name] = LinuxAbi(
+                "/lib64/ld-linux-x86-64.so.2",
+                ["libc.so.6", "libm.so.6"] if name == "bin/wbgd" else ["libc.so.6"],
+                {"libc.so.6": ["GLIBC_2.39" if name == "bin/wbgd" else "GLIBC_2.34"]},
+                uses_relr=name == "bin/wbg",
+            )
         self.assets = {name: name.encode() + (b"\0\xff" if name.endswith(".gif") else b"\r\n")
                        for name in UI_FILES}
         self.source = {f"{COMMIT}:clients/wobbegong-secure/ui/{name}": data
@@ -79,7 +90,8 @@ class ReleaseInventoryTests(unittest.TestCase):
         self.sbom.unlink(missing_ok=True)
         write_sbom(self.archive, self.archive.name, COMMIT, self.builds,
                    root=self.root, ui_assets=self.assets, payload=self.files,
-                   native_imports={name: (TARGET, ["libc.so.6"]) for name in PROGRAMS})
+                   native_imports={name: (TARGET, abi.imports) for name, abi in self.abis.items()},
+                   linux_abis=self.abis)
 
     def read(self):
         def blob(command, **kwargs):
@@ -90,9 +102,16 @@ class ReleaseInventoryTests(unittest.TestCase):
                 raise subprocess.CalledProcessError(128, command)
             return self.source[command[-1]]
 
-        with patch("release_inventory.subprocess.check_output", side_effect=blob) as source:
+        def inspect(binary, reader):
+            self.assertEqual(reader, "/usr/bin/readelf")
+            return next(abi for name, abi in self.abis.items() if self.files[name] == binary)
+
+        with patch("release_inventory.subprocess.check_output", side_effect=blob) as source, \
+                patch("release_inventory.read_linux_abi", side_effect=inspect) as reader:
             build = read_build(self.archive, self.sbom, COMMIT)
             self.assertCountEqual([call.args[0][-1] for call in source.call_args_list], self.source)
+            self.assertCountEqual([call.args[0] for call in reader.call_args_list],
+                                  [self.files[name] for name in PROGRAMS])
             return build
 
     def test_consistent_inputs_are_staged_from_the_verified_snapshots(self):
@@ -131,6 +150,45 @@ class ReleaseInventoryTests(unittest.TestCase):
     def test_missing_committed_asset_stops_staging(self):
         del self.source[f"{COMMIT}:clients/wobbegong-secure/ui/index.html"]
         with self.assertRaisesRegex(ValueError, "Cannot read .*index.html"):
+            self.read()
+
+    def test_each_program_must_match_its_own_elf_inventory(self):
+        original = json.loads(self.sbom.read_bytes())
+        for case in ("swapped imports", "interpreter", "dt-relr", "symbol-versions:libc.so.6"):
+            with self.subTest(case=case):
+                doc = copy.deepcopy(original)
+                if case == "swapped imports":
+                    # The union of all loader names still matches.
+                    deps = {row["ref"]: row for row in doc["dependencies"]}
+                    a, b = deps["payload:bin/wbg"], deps["payload:bin/wbgd"]
+                    a["dependsOn"], b["dependsOn"] = b["dependsOn"], a["dependsOn"]
+                else:
+                    entries = doc["metadata"]["component"]["components"]
+                    program = next(item for item in entries if item["name"] == "bin/wbg")
+                    program["properties"].remove(next(p for p in program["properties"]
+                                                      if p["name"] == "wobbegong:elf-" + case))
+                self.sbom.write_text(json.dumps(doc))
+                with self.assertRaisesRegex(ValueError, "differ.*bin/wbg"):
+                    self.read()
+
+    def test_matching_sbom_cannot_hide_incompatible_executables(self):
+        original = self.abis["bin/wbgd"]
+        for change, reason in (
+            ({"symbol_versions": {"libc.so.6": ["GLIBC_2.40"]}}, "glibc requirement"),
+            ({"symbol_versions": {"libc.so.6": ["GLIBC_2.38"]}}, "glibc requirement"),
+            ({"interpreter": "/tmp/ld-linux-x86-64.so.2"}, "Linux ABI"),
+        ):
+            with self.subTest(change=change):
+                self.abis["bin/wbgd"] = replace(original, **change)
+                self.write_fixture()
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.read()
+        self.abis["bin/wbgd"] = original
+        binary = bytearray(self.files["bin/wbgd"])
+        binary[18:20] = (183).to_bytes(2, "little")  # EM_AARCH64
+        self.files["bin/wbgd"] = bytes(binary)
+        self.write_fixture()
+        with self.assertRaisesRegex(ValueError, "x86-64"):
             self.read()
 
     def test_registry_components_must_match_bundled_notices(self):

@@ -852,13 +852,15 @@ and the invited Beta review remain separate checks.
 The development [Linux release tools](../packaging/wobbegong-secure-linux/RELEASE.md#verify-a-complete-linux-release)
 check the inventory before signing and bind the final assets to a specific
 source commit and package revision. Staging checks the inventory and the
-launcher's ten embedded UI assets against that commit. The existing
-`5ead7d1` archive passed this check. Using a disposable key and the same
+launcher's ten embedded UI assets against that commit. It also compares each
+program's Linux loader, dependencies, symbol versions and relocation flags
+with its inventory. All three programs in `ddaabf5` matched, with a combined
+glibc requirement of 2.39. Using a disposable key and the earlier
 `5ead7d1` archive, two staging runs produced byte-identical Debian and Arch
 packages and fresh feed metadata. [Linux staging](../packaging/wobbegong-secure-linux/RELEASE.md#prepare-a-release)
 matched 220 registry entries to the source lockfile and notice index.
-The older archive lacks notice text for `rc-zip` and `rc-zip-sync`, and
-its header mentions private testing. The development notice generator
+Both `5ead7d1` and `ddaabf5` lack notice text for `rc-zip` and
+`rc-zip-sync`, and their headers mention private testing. The development notice generator
 now includes both [upstream license texts](../licensing/rc-zip/README.md)
 for these exact versions. Regenerating the index for the same 220 registry
 entries left no missing third-party text. Seven workspace crates still

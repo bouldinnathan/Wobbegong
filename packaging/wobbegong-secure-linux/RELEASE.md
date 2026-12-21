@@ -12,8 +12,9 @@ upstream or starts independently.
 Use the existing Linux archive and SBOM for the intended source commit. The
 archive must target glibc 2.39 or older to cover Ubuntu 24.04. Build it with
 source path remapping so the executables carry generic diagnostic paths.
-Use Python 3.11 or later, `dpkg-deb`, `repo-add`, and the release signing key
-in GnuPG. Provide a clean Arch root with `makepkg`, `fakeroot`, and empty
+Use Python 3.11 or later, GNU binutils with `/usr/bin/readelf`, `dpkg-deb`,
+`repo-add`, and the release signing key in GnuPG. Provide a clean Arch root
+with `makepkg`, `fakeroot`, and empty
 `/build` and `/out` directories. Bubblewrap uses that isolated root for the Arch
 package so its build metadata records the package environment.
 
@@ -45,7 +46,13 @@ Staging uses its timestamp to assemble both packages. The portable index
 gets a fresh issue date and 30-day validity window on every publication.
 Before signing, staging checks the archive and its matching CycloneDX
 inventory, including the clean-source declaration, executable digests,
-packaged files and declared UI hashes. It reads the ten UI assets directly
+packaged files and declared UI hashes. Staging inspects each x86-64
+executable with `readelf` without running it. Each program's loader, direct
+dependencies, versioned symbols and packed relocation flag must match its
+inventory. The highest glibc requirement must match the manifest and stay
+at or below 2.39, even if all the declared library names look correct.
+
+Staging reads the ten UI assets directly
 from the recorded Git commit, compares them with the inventory and checks
 that the launcher contains their exact bytes, including the bundled GIFs.
 Missing source files and mismatches stop staging. This establishes the

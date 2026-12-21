@@ -14,12 +14,13 @@ import tomllib
 import zlib
 
 from build import BINARIES, ROOT
+from debian import check_abi
 from package_manifest import (
     LINUX_ARCHIVE_FILES, MAX_INSTALL_ARCHIVE_BYTES, MAX_INSTALL_UNPACKED_BYTES,
     MAX_INVENTORY_BYTES, read_bounded, unique_fields,
 )
 from packaged_ui import UI_FILES, ui_digest, verify_embedded_ui
-from package_sbom import CRATES_IO, normalize_spdx_expression
+from package_sbom import CRATES_IO, normalize_spdx_expression, read_linux_abi
 
 
 SCOPE = "Cargo build packages, shipped files, embedded UI, and direct native imports"
@@ -173,7 +174,40 @@ def _source_blob(commit, path):
         raise ValueError(f"Cannot read {path} from the local source commit") from error
 
 
-def _check_inventory(document, identity, commit, files):
+def _check_linux_abis(files, properties, imports, declared_glibc):
+    floors = []
+    for name in sorted(PROGRAMS):
+        binary = files[name]
+        # ELF64, little-endian, executable or PIE, EM_X86_64.
+        _check(binary.startswith(b"\x7fELF\x02\x01\x01") and len(binary) >= 64
+               and int.from_bytes(binary[16:18], "little") in (2, 3)
+               and int.from_bytes(binary[18:20], "little") == 62,
+               f"Expected an x86-64 Linux executable in {name}")
+        # Inspect bytes under a fixed temporary name. Never run the payload
+        # or resolve a loader or library named by the archive.
+        try:
+            abi = read_linux_abi(binary, "/usr/bin/readelf")
+            minimum = abi.minimum_glibc()
+            check_abi(name, abi, minimum)
+        except (OSError, subprocess.CalledProcessError, SystemExit) as error:
+            raise ValueError(f"Cannot verify the Linux ABI of {name} with binutils readelf") from error
+        _check(minimum is not None, f"Missing glibc requirement for {name}")
+        floors.append(minimum)
+        expected = {f"loader:{TARGET}:{library}" for library in abi.imports}
+        _check(set(imports["payload:" + name]) == expected, f"Native imports differ for {name}")
+        metadata = {"wobbegong:elf-interpreter": Path(abi.interpreter).name}
+        if abi.uses_relr:
+            metadata["wobbegong:elf-dt-relr"] = "true"
+        for library, labels in abi.symbol_versions.items():
+            metadata[f"wobbegong:elf-symbol-versions:{library}"] = ",".join(labels)
+        _check(properties[name] == metadata, f"ELF inventory differs for {name}")
+    floor = max(floors)
+    declared = tuple(map(int, declared_glibc.split(".")))
+    _check(floor <= (2, 39, 0) and floor == (declared + (0,))[:3],
+           "Executable glibc requirement exceeds 2.39 or differs from the build manifest")
+
+
+def _check_inventory(document, identity, commit, files, manifest):
     meta = document["metadata"]
     root = meta["component"]
     ref = "artifact:" + identity["name"]
@@ -191,11 +225,15 @@ def _check_inventory(document, identity, commit, files):
 
     packaged = {}
     embedded = {}
+    elf_properties = {}
     for entry in root["components"]:
         name = entry["name"]
-        role = _properties(entry)["wobbegong:file-role"]
+        properties = _properties(entry)
+        role = properties["wobbegong:file-role"]
         if role == "packaged-file":
             target, prefix = packaged, "payload:"
+            if name in PROGRAMS:
+                elf_properties[name] = {k: v for k, v in properties.items() if k.startswith("wobbegong:elf-")}
         elif role == "embedded-ui":
             target, prefix = embedded, "ui:"
         else:
@@ -241,13 +279,16 @@ def _check_inventory(document, identity, commit, files):
             else:
                 _check(key in local, "Local dependency differs from Cargo.lock")
         else:
-            _check(key == f"loader:{TARGET}:{item['name']}", "Unexpected native import")
+            _check(key == f"loader:{TARGET}:{item['name']}" and _properties(item) == {
+                "wobbegong:rust-target": TARGET, "wobbegong:library-evidence": "external loader import name",
+            }, "Unexpected native import")
             loaders.add(key)
     _check(any(key.startswith("cargo:wbg-daemon@") for key in libraries), "Missing daemon component")
     imports = unique_fields((row["ref"], row["dependsOn"]) for row in document["dependencies"])
     _check(imports.keys() == {"payload:" + name for name in PROGRAMS}
            and all(isinstance(refs, list) and len(refs) == len(set(refs)) for refs in imports.values())
            and set().union(*imports.values()) == loaders, "Inconsistent native import inventory")
+    _check_linux_abis(files, elf_properties, imports, manifest["elf_glibc_minimum"])
     return _check_notices(files["THIRD_PARTY_NOTICES.txt"], identity, commit, libraries)
 
 
@@ -264,7 +305,7 @@ def read_build(archive: Path, sbom: Path, commit: str) -> BuildInventory:
     try:
         files = _unpack(snapshot, prefix)
         manifest = _manifest(files, commit)
-        warnings = _check_inventory(_json(inventory), identity, commit, files)
+        warnings = _check_inventory(_json(inventory), identity, commit, files, manifest)
     except (KeyError, TypeError, AttributeError, RecursionError, tarfile.TarError,
             EOFError, gzip.BadGzipFile, zlib.error) as error:
         raise ValueError("Malformed Linux build archive or inventory") from error

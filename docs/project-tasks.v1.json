@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T01:56:00Z",
+  "updated_at": "2026-12-21T02:00:29Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -85,7 +85,7 @@
       "milestone": "PRODUCTION",
       "title": "Complete independent security review and production hardening",
       "status": "in_progress",
-      "note": "Dev staging compares the inventory and embedded UI with the source commit. Ten focused checks passed, including a self-consistent substituted UI. The 5ead7d1 candidate matched in a read-only check. Independent binary reproduction, license review and public notification remain open."
+      "note": "Dev staging checks each Linux executable against its inventory and the glibc ceiling. Twelve focused checks passed. All three programs in ddaabf5 matched glibc 2.39 or older. Resolve older notice text and review licensing and independent reproduction before production."
     },
     {
       "id": "P-02",
