@@ -45,7 +45,12 @@ Staging uses its timestamp to assemble both packages. The portable index
 gets a fresh issue date and 30-day validity window on every publication.
 Before signing, staging checks the archive and its matching CycloneDX
 inventory, including the clean-source declaration, executable digests,
-packaged files and declared UI hashes. Staging compares the observed Cargo
+packaged files and declared UI hashes. It reads the ten UI assets directly
+from the recorded Git commit, compares them with the inventory and checks
+that the launcher contains their exact bytes, including the bundled GIFs.
+Missing source files and mismatches stop staging. This establishes the
+presence of the assets. Independent builds are still needed to compare
+the compiled programs. Staging compares the observed Cargo
 components and registry checksums to that commit’s `Cargo.lock`. It checks
 the registry packages against the crate index in `THIRD_PARTY_NOTICES.txt`,
 including names, versions, sources, license expressions and text references.

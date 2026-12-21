@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -56,6 +57,12 @@ class ReleaseInventoryTests(unittest.TestCase):
         self.files["THIRD_PARTY_NOTICES.txt"] = self.notices()
         for name in PROGRAMS:
             self.files[name] += COMMIT.encode()
+        self.assets = {name: name.encode() + (b"\0\xff" if name.endswith(".gif") else b"\r\n")
+                       for name in UI_FILES}
+        self.source = {f"{COMMIT}:clients/wobbegong-secure/ui/{name}": data
+                       for name, data in self.assets.items()}
+        self.source[f"{COMMIT}:Cargo.lock"] = (self.root / "Cargo.lock").read_bytes()
+        self.files["bin/wobbegong"] += b"\0".join(self.assets.values())
         self.write_fixture()
 
     def notices(self):
@@ -71,13 +78,21 @@ class ReleaseInventoryTests(unittest.TestCase):
                                             for name, data in self.files.items()}, False)
         self.sbom.unlink(missing_ok=True)
         write_sbom(self.archive, self.archive.name, COMMIT, self.builds,
-                   root=self.root, ui_assets={name: name.encode() for name in UI_FILES}, payload=self.files,
+                   root=self.root, ui_assets=self.assets, payload=self.files,
                    native_imports={name: (TARGET, ["libc.so.6"]) for name in PROGRAMS})
 
     def read(self):
-        with patch("release_inventory.git", return_value=(self.root / "Cargo.lock").read_text()) as source:
+        def blob(command, **kwargs):
+            self.assertEqual(command[:-1], ["git", "--no-replace-objects", "cat-file", "blob"])
+            self.assertEqual(kwargs["env"]["GIT_NO_LAZY_FETCH"], "1")
+            self.assertFalse(kwargs.get("text"))
+            if command[-1] not in self.source:
+                raise subprocess.CalledProcessError(128, command)
+            return self.source[command[-1]]
+
+        with patch("release_inventory.subprocess.check_output", side_effect=blob) as source:
             build = read_build(self.archive, self.sbom, COMMIT)
-            source.assert_called_once_with("--no-replace-objects", "show", f"{COMMIT}:Cargo.lock")
+            self.assertCountEqual([call.args[0][-1] for call in source.call_args_list], self.source)
             return build
 
     def test_consistent_inputs_are_staged_from_the_verified_snapshots(self):
@@ -94,6 +109,29 @@ class ReleaseInventoryTests(unittest.TestCase):
         self.assertEqual(build.notices, self.files["THIRD_PARTY_NOTICES.txt"])
         self.assertEqual(build.scope, SCOPE)
         self.assertFalse(any("fixture" in warning for warning in build.notice_warnings))
+
+    def test_launcher_and_inventory_must_match_the_committed_ui(self):
+        launcher = self.files["bin/wobbegong"]
+        for name in ("app.js", "gif-coffee.gif"):
+            with self.subTest(asset=name):
+                original = self.assets[name]
+                # Rebuild all payload and inventory hashes after changing one byte.
+                altered = original[:-1] + b"!"
+                self.files["bin/wobbegong"] = launcher.replace(original, altered)
+                self.assets[name] = altered
+                self.write_fixture()
+                with self.assertRaisesRegex(ValueError, "UI inventory differs"):
+                    self.read()
+                # Declaring the right UI digest cannot fix a missing embedded asset.
+                self.assets[name] = original
+                self.write_fixture()
+                with self.assertRaisesRegex(ValueError, "Launcher is missing"):
+                    self.read()
+
+    def test_missing_committed_asset_stops_staging(self):
+        del self.source[f"{COMMIT}:clients/wobbegong-secure/ui/index.html"]
+        with self.assertRaisesRegex(ValueError, "Cannot read .*index.html"):
+            self.read()
 
     def test_registry_components_must_match_bundled_notices(self):
         original = json.loads(self.sbom.read_bytes())

@@ -829,7 +829,9 @@ and the invited Beta review remain separate checks.
 
 The development [Linux release tools](../packaging/wobbegong-secure-linux/RELEASE.md#verify-a-complete-linux-release)
 check the inventory before signing and bind the final assets to a specific
-source commit and package revision. Using a disposable key and the same
+source commit and package revision. Staging checks the inventory and the
+launcher's ten embedded UI assets against that commit. The existing
+`5ead7d1` archive passed this check. Using a disposable key and the same
 `5ead7d1` archive, two staging runs produced byte-identical Debian and Arch
 packages and fresh feed metadata. [Linux staging](../packaging/wobbegong-secure-linux/RELEASE.md#prepare-a-release)
 matched 220 registry entries to the source lockfile and notice index.

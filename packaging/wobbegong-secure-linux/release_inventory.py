@@ -5,18 +5,20 @@ import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 import tarfile
 import tomllib
 import zlib
 
-from build import BINARIES, git
+from build import BINARIES, ROOT
 from package_manifest import (
     LINUX_ARCHIVE_FILES, MAX_INSTALL_ARCHIVE_BYTES, MAX_INSTALL_UNPACKED_BYTES,
     MAX_INVENTORY_BYTES, read_bounded, unique_fields,
 )
-from packaged_ui import UI_FILES
+from packaged_ui import UI_FILES, ui_digest, verify_embedded_ui
 from package_sbom import CRATES_IO, normalize_spdx_expression
 
 
@@ -160,7 +162,18 @@ def _check_notices(raw, identity, commit, libraries):
     return tuple(warnings)
 
 
-def _check_inventory(document, identity, commit, files, lock):
+def _source_blob(commit, path):
+    # Git's raw blob preserves binary assets, line endings and final whitespace.
+    try:
+        return subprocess.check_output(
+            ["git", "--no-replace-objects", "cat-file", "blob", f"{commit}:{path}"],
+            cwd=ROOT, stderr=subprocess.DEVNULL, env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        )
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f"Cannot read {path} from the local source commit") from error
+
+
+def _check_inventory(document, identity, commit, files):
     meta = document["metadata"]
     root = meta["component"]
     ref = "artifact:" + identity["name"]
@@ -192,18 +205,19 @@ def _check_inventory(document, identity, commit, files, lock):
         target[name] = _digest(entry)
     _check(packaged == {name: hashlib.sha256(data).hexdigest() for name, data in files.items()},
            "Inventory differs from the packaged files")
-    # Mirror packaged_ui.ui_digest using the recorded hashes. The builder
-    # independently checks the embedded bytes before producing the archive.
-    _check(embedded.keys() == set(UI_FILES), "Unexpected embedded UI inventory")
-    ui = hashlib.sha256()
-    for name in UI_FILES:
-        ui.update(name.encode("ascii") + b"\0" + bytes.fromhex(embedded[name]))
-    _check(ui.hexdigest() == props["wobbegong:embedded-ui-sha256"], "Inconsistent embedded UI digest")
+    assets = {name: _source_blob(commit, f"clients/wobbegong-secure/ui/{name}") for name in UI_FILES}
+    _check(embedded == {name: hashlib.sha256(data).hexdigest() for name, data in assets.items()},
+           "Embedded UI inventory differs from the source commit")
+    _check(ui_digest(assets) == props["wobbegong:embedded-ui-sha256"], "Inconsistent embedded UI digest")
+    try:
+        verify_embedded_ui("bin/wobbegong", files["bin/wobbegong"], assets)
+    except SystemExit as error:
+        raise ValueError("Launcher is missing a UI asset from the source commit") from error
 
     libraries = unique_fields((item["bom-ref"], item) for item in document["components"])
     # Cargo.lock covers other targets as well. Check each observed component
     # against the source commit without claiming every locked crate was used.
-    locked = tomllib.loads(lock)["package"]
+    locked = tomllib.loads(_source_blob(commit, "Cargo.lock").decode("utf-8"))["package"]
     registry = unique_fields((f"cargo:{p['name']}@{p['version']}", p["checksum"])
                              for p in locked if p.get("source") == CRATES_IO.removesuffix("#"))
     local = {f"cargo:{p['name']}@{p['version']}" for p in locked if "source" not in p}
@@ -250,8 +264,7 @@ def read_build(archive: Path, sbom: Path, commit: str) -> BuildInventory:
     try:
         files = _unpack(snapshot, prefix)
         manifest = _manifest(files, commit)
-        source_lock = git("--no-replace-objects", "show", f"{commit}:Cargo.lock")
-        warnings = _check_inventory(_json(inventory), identity, commit, files, source_lock)
+        warnings = _check_inventory(_json(inventory), identity, commit, files)
     except (KeyError, TypeError, AttributeError, RecursionError, tarfile.TarError,
             EOFError, gzip.BadGzipFile, zlib.error) as error:
         raise ValueError("Malformed Linux build archive or inventory") from error
