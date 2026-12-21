@@ -23,21 +23,25 @@ result with `./watch_coverage --check DAY-01`. See the
 
 ### Linux v0.1.4 candidate
 
-Packages signed from `5ead7d1a7922` upgraded a disposable Manjaro
-installation from v0.1.3. The four isolated networks used the same
-forwarded port and outbound-only helper as the v0.1.3 trial below.
-Both routers kept their keys. Both clients saw the six original trial
-DMs in order, including the queued messages after an outage and a key
-mismatch. The recipient then disconnected. The sender saw a seventh DM
-marked **Stored remotely** and locked its vault. After the mailbox router
-restarted, the recipient reopened the vault and received that DM once.
-Unlocking the sender cleared the pending entry with a recipient receipt.
+**Awaiting owner approval.** Signed Linux packages `0.1.4-2` from
+[`ddaabf539f6022071d5e4616296a42e980c44c7e`](https://github.com/bouldinnathan/Wobbegong/commit/ddaabf539f6022071d5e4616296a42e980c44c7e)
+replace the private `0.1.4-1` candidate. Five focused checks covered
+[queued deletions and out-of-order edits](LIMITATIONS.md#product-and-platform-limits).
+The APT signature and package digest matched. The installed trial used
+pacman on disposable x86-64 Manjaro with four isolated networks.
 
-**Release hold recommended.** The trial covered original messages.
-Source review found [two DM edit problems](LIMITATIONS.md#product-and-platform-limits)
-in this candidate and public v0.1.3. Include the queued deletion and
-out-of-order edit fixes before publishing a replacement. The earlier
-package checks apply to `5ead7d1a7922` only.
+Both routers upgraded from v0.1.3 and retained their identities. The
+clients exchanged messages and read receipts on `0.1.4-1`, restarted
+locked on `0.1.4-2` and reopened the same conversations. After a router
+outage, the recipient saw the latest of two edits to a queued DM. Both
+clients saw six messages in order across an outage, a rejected router key
+change and a restart. The recipient then disconnected. The sender saw
+**Stored remotely** for a seventh DM and locked the vault. The recipient
+received it once after the mailbox router restarted. The sender unlocked
+and the recipient receipt cleared the pending entry.
+
+The public release and package feeds remain on v0.1.3. This trial did
+not exercise a live public network or an installed Debian package.
 
 ### Linux v0.1.3 release check
 

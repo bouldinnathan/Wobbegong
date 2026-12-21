@@ -25,19 +25,19 @@ elsewhere.
 | Build | What has been checked |
 | --- | --- |
 | [Public Linux v0.1.3](PROJECT_PLAN.md#linux-v013-release-check) · `0d8c678fa27c` | Signed APT and pacman packages, nearby router suggestions, approved two-router delivery and diagnostics. An isolated Manjaro trial delivered six DMs in order across an outage and a rejected key change. Delivery and read receipts worked both ways. |
-| [Signed, staged Linux v0.1.4](PROJECT_PLAN.md#linux-v014-candidate) · `5ead7d1a7922` | A disposable Manjaro upgrade preserved both router identities. A seventh DM marked **Stored remotely** arrived once after the mailbox router restarted and the recipient returned. Only the recipient receipt cleared the sender's pending entry. The public installer still targets v0.1.3. |
+| [Signed, staged Linux 0.1.4-2](PROJECT_PLAN.md#linux-v014-candidate) · `ddaabf539f60` | A disposable Manjaro upgrade preserved router identities and client history. The latest edit arrived after an outage. A DM marked **Stored remotely** arrived once after the mailbox router restarted and the recipient returned. The public installer still targets v0.1.3. |
 | [Development after the candidate](PROJECT_PLAN.md) | Features including restricted device profiles, linking your own router, local `wbg doctor` checks and contact blocking are outside both builds. Development instructions may require newer binaries. |
 
 ## Product and platform limits
 
-- **DM edits during an outage** — Public Linux v0.1.3 and the staged
-  v0.1.4 build `5ead7d1a7922` can still send a queued edit after its
+- **DM edits during an outage** — Public Linux v0.1.3 and the superseded
+  private build `0.1.4-1` can still send a queued edit after its
   original was deleted. If an edit arrives first, the recipient can
   see only the original text when it arrives later. On these builds,
   wait for recipient delivery before editing and send important corrections
-  as a new message. Deletion cannot recall content already sent. The
-  [development fixes](PRIVACY.md#edited-and-deleted-messages) are in
-  `5c5d094` and `54f7cb7`.
+  as a new message. Deletion cannot recall content already sent.
+  The replacement `0.1.4-2` includes both
+  [DM edit fixes](PRIVACY.md#edited-and-deleted-messages).
 
 - [Headless clients](../README.md#headless-client) use the same locked
   vault model. Keep the browser on loopback. Use an SSH tunnel for remote
