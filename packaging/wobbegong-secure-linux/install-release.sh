@@ -58,7 +58,7 @@ from pathlib import Path
 
 folder, channel, phase, publisher, directory, requested, destination, prefix = sys.argv[1:]
 folder = Path(folder)
-system = phase == "system"
+system = phase in ("system", "system-floor")
 kind = "native" if system else "portable"
 scope = "native-stable" if system else (channel or "stable")
 record = f"{scope}-x86_64-{publisher}.through"
@@ -184,6 +184,12 @@ except (ValueError, OSError):
     sys.exit(f"Cannot read {kind} update restrictions. Check the private installer state directory.")
 
 try:
+    if phase == "system-floor":
+        if floor and requested and version(requested) <= version(floor):
+            sys.exit(f"The publisher has withdrawn system packages through {floor}. "
+                     "Keep your data and choose a newer signed revision.")
+        print(floor or "")
+        sys.exit(0)
     if phase == "exact":
         if floor and version(requested) <= version(floor):
             stop(floor)
@@ -238,6 +244,20 @@ try:
 except (TypeError, ValueError, RecursionError, OSError):
     sys.exit(f"Invalid {kind} channel index. Check the selected channel and its publisher.")
 INDEX
+}
+
+# Reuse this login's verified native notice without contacting a server.
+# A first installation has no installer state and needs no extra tools.
+native_floor=
+native_state_locked=no
+check_native_offer() {
+    pause_dir=${XDG_STATE_HOME:-$HOME/.local/state}/wobbegong-installer
+    case "$pause_dir" in /*) ;; *) die 'Use an absolute state directory for update notices.' ;; esac
+    if [ -e "$pause_dir" ] || [ -L "$pause_dir" ]; then
+        lock_update_state
+        native_state_locked=yes
+        native_floor=$(work=. channel=stable index_signer="$publisher" version="${1-}" check_release_index system-floor)
+    fi
 }
 
 download_portable() {
@@ -642,6 +662,7 @@ case "${1:-}" in
         transfer=$3
         package_version "$version"
         [ -n "$transfer" ] || die 'Choose a transfer directory.'
+        check_native_offer "$version"
         deb=wobbegong_${version}_amd64.deb
         if [ "$1" = --prepare-offline ]; then
             mkdir -m 0700 -- "$transfer" || die 'Choose a new directory for this transfer.'
@@ -896,8 +917,12 @@ verify_installed_revision() {
         apt)
             [ "$current" = "$candidate" ] || die "APT did not install the requested version. $advice" ;;
         pacman)
-            if [ "$mode" != repair ]; then
+            if [ "$mode" != repair ] || [ -n "$native_floor" ]; then
                 valid_package_revision "$current" || die "Unrecognized installed Wobbegong revision. $advice"
+            fi
+            if [ -n "$native_floor" ]; then
+                order=$(vercmp "$current" "$native_floor") || die "Could not compare pacman versions. $advice"
+                [ "$order" = 1 ] || die "The installed revision is in the withdrawn range through $native_floor. $advice"
             fi
             [ -n "$installed" ] || return 0
             order=$(vercmp "$current" "$installed") || die "Could not compare pacman versions. $advice"
@@ -1331,6 +1356,7 @@ if [ "$manager" = apt ]; then
     candidate=$(printf '%s\n' "$available" | awk '$1 == "wobbegong" && $2 == "|" && $4 == "|" { print $3; exit }')
     valid_package_revision "$candidate" ||
         die 'No valid Wobbegong offer in the signed feed. Keep your data and check the publisher’s security advisory.'
+    check_native_offer "$candidate"
     if [ -n "$installed" ]; then
         dpkg --compare-versions "$candidate" ge "$installed" ||
             die 'The signed feed has no current or newer Wobbegong package. Keep the installed version and check the publisher’s security advisory.'
@@ -1374,11 +1400,30 @@ else
         printf '\nInclude = /etc/pacman.d/wobbegong.conf\n' | run_privileged tee -a /etc/pacman.conf >/dev/null
     fi
     # --needed skips an equal version but an explicit target can downgrade.
-    set -- wobbegong/wobbegong
-    if [ -n "$installed" ]; then set -- "$1>=$installed"; fi
+    # Keep the stronger of the installed version and the signed withdrawal
+    # in the same full-system transaction that refreshes the databases.
+    check_native_offer
+    constraint=
+    if [ -n "$installed" ]; then constraint=">=$installed"; fi
+    if [ -n "$native_floor" ]; then
+        order=-1
+        if [ -n "$installed" ]; then
+            order=$(vercmp "$installed" "$native_floor") || die 'Could not compare pacman versions.'
+        fi
+        case "$order" in
+            1) ;;
+            0|-1) constraint=">$native_floor" ;;
+            *) die 'Could not compare pacman versions.' ;;
+        esac
+        printf 'The publisher has withdrawn system packages through %s. A newer revision is required.\n' "$native_floor"
+    fi
+    set -- "wobbegong/wobbegong$constraint"
     if [ "$mode" != repair ]; then set -- --needed "$@"; fi
     if [ "$unattended" = yes ]; then set -- --noconfirm "$@"; fi
     if ! run_privileged pacman -Syu "$@"; then
+        if [ -n "$native_floor" ]; then
+            die "Full upgrade did not complete. Confirm the signed feed offers a revision above $native_floor and retry setup."
+        fi
         die 'Upgrade interrupted. Finish a full system upgrade before installing packages.'
     fi
     if [ "$mode" != repair ]; then verify_installed_revision; fi
@@ -1412,6 +1457,8 @@ EOF
     fi
 fi
 
+# Do not let the desktop or a long-running service inherit the notice lock.
+if [ "$native_state_locked" = yes ]; then exec 9<&-; fi
 if [ "$keep_service" = yes ]; then
     systemctl --user daemon-reload
     printf 'Package installed. Kept the existing stopped or disabled state of %s.\n' "$unit"

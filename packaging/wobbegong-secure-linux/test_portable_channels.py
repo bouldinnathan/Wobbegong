@@ -347,6 +347,10 @@ class PortableChannels(unittest.TestCase):
             stage["_write_index"](native, "stable", stable, now, fields)
             result = invoke("--check-system", expected=3, mounts=mounts)
             self.assertIn("installed version is affected (0.1.4-1)", result.stderr)
+        for action in ("--prepare-offline", "--offline-update"):
+            result = invoke(action, "0.1.4-1", "/home/user/transfer", expected=1)
+            self.assertIn("withdrawn system packages through 0.1.4-1", result.stderr)
+            self.assertFalse((home / "transfer").exists())
         self.assertFalse(fetched.exists())
         check(0, "matches the signed offer")
         check(1, "channel or publisher mismatch",

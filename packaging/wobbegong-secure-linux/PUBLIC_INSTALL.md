@@ -971,9 +971,21 @@ The check remembers the highest withdrawn revision seen by this login
 under `$XDG_STATE_HOME/wobbegong-installer` (default
 `~/.local/state/wobbegong-installer`). The system and portable records
 are separate. A corrected notice can warn you even if you missed the
-pause. This is advisory. It cannot verify the files on disk, stop
-automatic updates or tell you what a mirror currently serves. After a
-failed refresh your package manager may still list a withdrawn version.
+pause.
+
+Once this login has seen a system withdrawal, the development installer
+requires a package **newer than the last withdrawn revision**. This
+applies to setup, unattended setup, repair, preparing an offline transfer
+and installing one. Each machine uses its own saved notices. Run the check
+on the connected computer before making an offline transfer. If a mirror
+is behind, wait for the corrected package. Keep your profile and the
+saved restriction.
+
+The installer does not check online for notices during setup. A fresh
+login may have no record. Direct package manager commands, system update
+timers and other logins do not read this login’s restriction. A failed
+refresh can leave a withdrawn version in the package listings. The
+notice cannot verify files already on disk.
 
 ### Offline APT update
 

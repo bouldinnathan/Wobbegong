@@ -209,8 +209,12 @@ python3 -B packaging/wobbegong-secure-linux/stage-release.py \
 ```
 
 Verify the signed result. With approval, update only those two files in
-one commit. Renew the portable notice separately. A system notice neither
-refreshes the package listings nor controls a package manager.
+one commit. Renew the portable notice separately. A login that has checked
+the signed system notice retains its highest withdrawn revision. The
+development installer enforces that restriction for native setup, repair
+and offline transfers by that login. Continue to withdraw affected packages
+from both native indexes. Automatic update jobs and direct package manager
+commands use the system feeds independently.
 
 ## Signed portable channels
 

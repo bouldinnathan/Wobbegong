@@ -1147,7 +1147,11 @@ isolated APT and pacman simulations it rejected a portable-only notice,
 a different signer, tampering and expiry. A corrected offer warned a
 login that missed the pause. Replaying an older signed offer did not
 clear the warning. No package, privilege request or service change was
-needed. The check is manual and the public feed has no system notices.
+needed. This login’s development installer now rejects affected packages
+during setup, repair and offline transfers. An isolated Manjaro pacman
+transaction refused a withdrawn upgrade and a same-version repair while
+accepting a corrected revision. The check is manual and the public feed
+has no system notices. System update timers still depend on fresh feeds.
 
 Development [APT setup](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#updates)
 requires a current or newer revision in the refreshed Wobbegong feed.

@@ -45,7 +45,7 @@ if [ -f "$HOME/migration" ]; then
             exit 0 ;;
         'pacman -Q wobbegong')
             case "$failure" in missing|database) exit 1 ;; esac
-            if grep -q '^sudo pacman -Syu ' "$HOME/calls"; then
+            if grep -q '^sudo .*pacman -Syu ' "$HOME/calls"; then
                 case "$failure" in
                     missing-record) exit 1 ;;
                     downgrade) echo 'wobbegong 0.1.2-1'; exit 0 ;;
@@ -55,7 +55,7 @@ if [ -f "$HOME/migration" ]; then
             echo 'wobbegong 0.1.3-1'; exit 0 ;;
         'vercmp 0.1.2-1 0.1.3-1') echo -1; exit 0 ;;
         'vercmp 0.1.3-1 0.1.3-1') echo 0; exit 0 ;;
-        'vercmp 0.1.4-1 0.1.3-1') echo 1; exit 0 ;;
+        'vercmp 0.1.4-1 0.1.3-1'|'vercmp 0.1.3-1 0.1.2-1'|'vercmp 0.1.4-1 0.1.2-1') echo 1; exit 0 ;;
         'curl '*) for target do :; done; echo public-key > "$target"; exit 0 ;;
         'gpg '*)
             if [ "$failure" = key ]; then echo pub:; echo fpr:::::::::WRONG:; exit 0; fi ;;
@@ -82,6 +82,7 @@ case "${0##*/} $*" in
         esac
         echo "wobbegong | $version | source" ;;
     'dpkg --compare-versions 0.1.3-1 ge 0.1.3-1') exit 0 ;;
+    'dpkg --compare-versions 0.1.4-1 gt 0.1.3-1') exit 0 ;;
     'dpkg --compare-versions 0.1.2-1 ge 0.1.3-1') exit 1 ;;
     'dpkg-query -W -f=${db:Status-Status} ${db:Status-Eflag} ${Version} wobbegong')
         grep -q '^sudo .*install -y wobbegong=0\.1\.3-1$' "$HOME/calls" || exit 1
@@ -341,6 +342,69 @@ class RouterInstallerTests(unittest.TestCase):
 
     def test_repair_only_reinstalls_an_existing_package_from_the_signed_feed(self):
         self.exercise_feed_migration(repair=True)
+
+    def test_saved_system_withdrawal_covers_setup_repair_and_offline_updates(self):
+        self.base = self.base.copy()
+        for tool in ("python3", "flock"):
+            path = Path("/usr/bin") / tool
+            if not path.is_file():
+                self.skipTest(f"Missing system notice prerequisite: {tool}")
+            self.base.extend(["--ro-bind", path.resolve(), path])
+        # Simulate the private record already saved by a successful --check-system.
+        publisher = next(line.split("'")[1] for line in INSTALLER.read_text().splitlines()
+                         if line.startswith("publisher="))
+        state = self.home / ".local/state/wobbegong-installer"
+        state.mkdir(mode=0o700, parents=True)
+        portable = state / f"stable-x86_64-{publisher}.through"
+        native = state / f"native-stable-x86_64-{publisher}.through"
+        portable.write_text("0.1.9-1")
+        portable.chmod(0o600)
+        etc = self.home / "etc"
+        (etc / "apt/sources.list.d").mkdir(parents=True)
+        (etc / "pacman.d").mkdir()
+        (etc / "pacman.conf").write_text("[options]\n")
+        system = self.home / "os-release"
+        system.write_text("ID=debian\nVERSION_ID=13\n")
+        log = self.home / "calls"
+
+        def invoke(*args, outcome="success", expected=1):
+            log.write_text("")
+            (self.home / "migration").write_text(outcome)
+            self.sandbox("/installer", *args, answers="y\n", expected=expected)
+            return log.read_text()
+
+        setup = ("--unattended", "--desktop")
+        self.assertIn("install -y wobbegong=0.1.3-1", invoke(*setup, expected=0))
+        native.write_text("0.1.3-1")
+        native.chmod(0o600)
+        for args in (setup, ("--repair",)):
+            with self.subTest(args=args):
+                calls = invoke(*args)
+                self.assertIn("withdrawn", self.output.lower())
+                self.assertNotRegex(calls, r"apt-get .*install |enable --now|daemon-reload")
+        native.write_text("0.1.4-1")
+        for action, destination in (("--offline-update", "."), ("--prepare-offline", "transfer")):
+            with self.subTest(action=action):
+                calls = invoke(action, "0.1.4-1", destination)
+                self.assertIn("withdrawn", self.output.lower())
+                self.assertNotRegex(calls, r"sudo |curl ")
+        self.assertFalse((self.home / "transfer").exists())
+
+        system.write_text("ID=manjaro\n")
+        native.write_text("0.1.3-1")
+        calls = invoke(*setup, "--accept-system-upgrade", outcome="stale")
+        self.assertIn("wobbegong/wobbegong>0.1.3-1", calls)
+        after_upgrade = calls.split("pacman -Syu", 1)[1]
+        self.assertIn("vercmp 0.1.3-1 0.1.3-1", after_upgrade)
+        self.assertIn("in the withdrawn range", self.output.lower())
+        self.assertNotIn("Desktop installed", self.output)
+        calls = invoke("--repair", expected=0)
+        self.assertIn("sudo pacman -Syu wobbegong/wobbegong>0.1.3-1", calls)
+        self.assertIn("vercmp 0.1.4-1 0.1.3-1", calls)
+        native.write_text("0.1.2-1")
+        calls = invoke("--repair", expected=0)
+        self.assertIn("sudo pacman -Syu wobbegong/wobbegong>=0.1.3-1", calls)
+        self.assertIn("vercmp 0.1.4-1 0.1.2-1", calls)
 
     def test_interrupted_debian_install_stops_before_package_or_service_changes(self):
         (self.home / "os-release").write_text("ID=debian\nVERSION_ID=13\n")
