@@ -308,6 +308,10 @@ goal. If one of three requested copies is reported complete and another
 router is unreachable, the card shows **1 of 3** and **1 unchecked**.
 The count excludes this device, incomplete copies and repeated addresses
 for the same router key. Different keys can share an operator or disk.
+Development builds warn when two complete copies use the same host
+address, even on different ports. Losing that host or its network can
+make both copies unreachable. Check with the operators before relying on
+them for recovery. Different addresses can also share a disk or a network.
 The timestamp is the last check. Check again after a repair or network
 change. Use **Relay copy** to choose another destination.
 
@@ -381,9 +385,17 @@ Security → Where new files go**. Choose a setting and select **Save upload
 settings** before attaching a file.
 
 - **Use device defaults** starts with the primary router when eligible.
+  If a device limit leaves room for only some routers, Wobbegong tries
+  one port per host address before choosing a second port on the same
+  host. For example, with two attempts and three eligible routers, it
+  prefers one at `office.example:19410` and one at `home.example:19410`
+  over two ports at `office.example`. This comparison uses the existing
+  addresses without extra network lookups.
 - **Only selected routers** lets you choose up to 32 connected routers
   in priority order. Uncheck and recheck one to put it last. With a
   device limit of one, the first eligible choice gets the single attempt.
+  You can still choose two routers at one address. The app warns about
+  the shared host and keeps the order you picked.
   If none is eligible, the upload stays local. A router with a new key
   at the same address needs a new selection.
 - **This device only** skips automatic uploads for this DM. Your contact

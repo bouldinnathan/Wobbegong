@@ -97,13 +97,31 @@ impl UploadPlacement {
         self.selected.as_ref().map(|keys| keys.len() as u8)
     }
 
-    pub(super) fn restrict(&self, relays: &mut Vec<RouteHop>) {
+    pub(super) fn select(&self, relays: &mut Vec<RouteHop>, limit: Option<u8>) {
         if let Some(keys) = &self.selected {
+            // A saved order is an explicit choice, even on a shared host.
             let mut allowed: BTreeMap<_, _> = relays
                 .drain(..)
                 .map(|hop| (URL_SAFE_NO_PAD.encode(hop.hop_pk), hop))
                 .collect();
             relays.extend(keys.iter().filter_map(|key| allowed.remove(key)));
+        } else if limit.is_some_and(|n| n > 1 && usize::from(n) < relays.len()) {
+            // Keep the eligible primary first. Prefer another advertised host
+            // before a second port on the same one. Never resolve names or
+            // infer that two addresses prove independent storage.
+            let mut hosts = BTreeSet::new();
+            let (mut first, others): (Vec<_>, Vec<_>) = relays.drain(..).partition(|hop| {
+                let endpoint = relay_pin_address(&hop.addr);
+                let host = endpoint
+                    .rsplit_once(':')
+                    .map_or(endpoint.as_str(), |(host, _)| host);
+                hosts.insert(host.trim_end_matches('.').to_owned())
+            });
+            first.extend(others);
+            *relays = first;
+        }
+        if let Some(n) = limit {
+            relays.truncate(usize::from(n));
         }
     }
 

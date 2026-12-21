@@ -3855,7 +3855,7 @@
     const targets = new Map();
     for (const spec of relayUploadTargets()) {
       const key = spec.split("#")[1];
-      if (/^[A-Za-z0-9_-]{43}$/.test(key) && !targets.has(key)) targets.set(key, relayDisplayName(spec));
+      if (/^[A-Za-z0-9_-]{43}$/.test(key) && !targets.has(key)) targets.set(key, spec);
     }
     return targets;
   }
@@ -3910,7 +3910,7 @@
     if (!keys.size) choices.appendChild(makeEl("p", "muted-note", "Connect a router that allows media uploads to choose it here."));
     for (const key of keys) {
       const rank = draft.keys.indexOf(key);
-      const name = targets.get(key) || "Unavailable · " + shortId(key);
+      const name = targets.has(key) ? relayDisplayName(targets.get(key)) : "Unavailable · " + shortId(key);
       const row = makeEl("label", "checkbox-row");
       const box = makeEl("input");
       box.type = "checkbox";
@@ -3932,6 +3932,11 @@
     }
     if (!request && draft.keys.length) {
       choices.appendChild(makeEl("p", "muted-note", "A new selection is unavailable. Remove it or reconnect before saving."));
+    }
+    if (draft.mode === "selected" && sharedRelayHost(draft.keys.map(key => targets.get(key)))) {
+      const warning = makeEl("p", "muted-note", SHARED_RELAY_WARNING);
+      warning.setAttribute("role", "status");
+      choices.appendChild(warning);
     }
   }
 
@@ -8674,10 +8679,35 @@
     else relayPlacementReports.delete(note);
   }
 
+  const SHARED_RELAY_WARNING = "Some routers share a host address. Copies there can fail together. Choose separate hosts and operators.";
+
+  // Compare only the supplied addresses. Parsing IP literals makes no DNS
+  // requests. Different addresses cannot establish independent storage.
+  function sharedRelayHost(specs) {
+    const seen = new Map();
+    for (const spec of specs) {
+      if (typeof spec !== "string") continue;
+      const parts = /^(\[[a-f0-9:.]+\]|[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.?)(?::(\d{1,5}))?#([a-z0-9_-]{43})$/i.exec(spec);
+      if (!parts || (parts[2] && (Number(parts[2]) < 1 || Number(parts[2]) > 65535))) continue;
+      let host = parts[1].toLowerCase().replace(/\.$/, "");
+      const key = parts[3];
+      if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) host = "[::ffff:" + host + "]";
+      if (host.startsWith("[")) {
+        try { host = new URL("http://" + host).hostname; } catch { continue; }
+      }
+      if (seen.has(host) && seen.get(host) !== key) return true;
+      seen.set(host, key);
+    }
+    return false;
+  }
+
   function describeRelayCopies(status, contactId = null) {
     const goal = relayCopyGoal(status, contactId);
     const complete = status.complete || 0;
     const retention = complete > 0 ? relayRetentionAdvice(status, Boolean(contactId)) : "";
+    const warning = complete > 1 && Array.isArray(status.relays) &&
+      sharedRelayHost(status.relays.filter(relay => relay.status === "complete").map(relay => relay.relay_spec))
+      ? " " + SHARED_RELAY_WARNING : "";
     if (goal > 0) {
       const totals = [complete + " of " + goal + " requested relay copies reported complete"];
       if (status.unchecked) totals.push(status.unchecked + " unchecked");
@@ -8685,10 +8715,10 @@
       if (status.expired) totals.push(status.expired + " expired");
       if (status.missing) totals.push(status.missing + " missing");
       const next = retention || " Use Relay copy to place another copy.";
-      return totals.join(" · ") + ". Independent storage is unverified." + next;
+      return totals.join(" · ") + ". Independent storage is unverified." + warning + next;
     }
     if (complete > 1) {
-      return complete + " relays report complete copies." + retention;
+      return complete + " relays report complete copies." + warning + retention;
     }
     if (complete) {
       return "A connected relay reports a complete copy." + retention;

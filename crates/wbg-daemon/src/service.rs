@@ -7339,10 +7339,7 @@ impl DaemonCore {
             relays.sort_by_key(|hop| hop.addr != primary);
         }
         let mut relays = self.eligible_media_destinations(relays);
-        placement.restrict(&mut relays);
-        if let Some(limit) = relay_limit {
-            relays.truncate(usize::from(limit));
-        }
+        placement.select(&mut relays, relay_limit);
         let mut report = self
             .transfer_replica_chunks(handle, chunks, &relays, None, Some(placement))
             .await?;

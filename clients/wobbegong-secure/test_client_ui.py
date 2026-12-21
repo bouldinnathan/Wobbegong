@@ -7467,6 +7467,27 @@ if (videoRelayChecks[0]?.path !== "/api/v1/messages/seed-read-msg-1/attachments/
 }
 const relayDeadline = Date.now() + 86400000;
 const statedDate = new Date(relayDeadline).toLocaleString();
+const sharedHostText = "Copies there can fail together";
+const reportedCopy = (address, key) => ({ relay_spec: address + "#" + key.repeat(43), status: "complete" });
+for (const [first, second, key, shared] of [
+  ["ROUTER.test.:8080", "router.test:19410", "b", true],
+  ["[2001:0db8:0:0:0:0:0:1]:8080", "[2001:db8::1]:19410", "b", true],
+  ["192.0.2.4:8080", "[::ffff:c000:204]:19410", "b", true],
+  ["router.test:8080", "router.test:19410", "a", false],
+  ["router.test:8080", "other.router.test:8080", "b", false],
+  ["192.0.2.4:8080", "[::ffff:192.0.2.5]:19410", "b", false],
+]) {
+  nextRelayCheck = { complete: 2, unchecked: 1, relays: [
+    reportedCopy(first, "a"), reportedCopy(second, key), { ...reportedCopy(first, "c"), status: "unchecked" },
+  ] };
+  await checkVideoRelays.click();
+  if (relayCopyNote.textContent.includes(sharedHostText) !== shared ||
+      !relayCopyNote.textContent.includes("2 relays report complete copies") ||
+      !relayCopyNote.textContent.includes("Expiry unknown") || relayCopyNote.textContent.includes(first) ||
+      relayCopyNote.textContent.includes("a".repeat(43)) || videoRequests().length || relayRestoreCalls.length) {
+    throw new Error("Shared-host advice must require complete reports from distinct keys and preserve counts and privacy");
+  }
+}
 nextRelayCheck = { complete: 1, unchecked: 1, earliest_relay_expiry_ms: relayDeadline, relays: [
   { relay_spec: restoreRelaySpec, status: "complete", expires_at_ms: relayDeadline },
   { relay_spec: handoffDestinationSpec, status: "unchecked", expires_at_ms: relayDeadline - 3600000 },
@@ -7718,11 +7739,20 @@ if (dmEstimate() || relayGoalChanges.length !== 1 || relayGoalChanges[0].contact
 }
 const checkOfflineRelays = findNodes(attachmentCard("offline.webm"), (node) =>
   node.tagName === "BUTTON" && node.textContent === "Check relay copies")[0];
+nextRelayCheck = { complete: 2, relays: [
+  reportedCopy("router.test:8080", "a"), reportedCopy("router.test:19410", "b"),
+] };
+await checkOfflineRelays.click();
+const sharedGoalReport = collectText(attachmentCard("offline.webm"));
+if (!["2 of 3", "Independent storage is unverified", sharedHostText, "separate hosts and operators"]
+    .every(note => sharedGoalReport.includes(note))) {
+  throw new Error("A shared host must prompt a warning without reducing the reported copy count");
+}
 await checkOfflineRelays.click();
 const goalReport = collectText(attachmentCard("offline.webm"));
-if (!goalReport.includes("1 of 3") || !goalReport.includes("1 unchecked") ||
+if (!goalReport.includes("1 of 3") || !goalReport.includes("1 unchecked") || goalReport.includes(sharedHostText) ||
     !goalReport.includes("Expiry unknown. Copies can disappear.") ||
-    attachmentRelayChecks.length + videoRelayChecks.length !== checksBeforeGoal + 1 ||
+    attachmentRelayChecks.length + videoRelayChecks.length !== checksBeforeGoal + 2 ||
     !attachmentRelayChecks.at(-1).body.include_details || mediaDownloads.length !== downloadsBeforeGoal) {
   throw new Error("Only complete relay copies count toward the goal, even when a copy is available offline");
 }
@@ -7751,7 +7781,7 @@ if (!goalReport.includes("1 of 3") || !goalReport.includes("1 unchecked") ||
 goalInput.value = "0";
 await goalForm.dispatch("submit");
 if (relayGoalChanges.length !== 2 || relayGoalChanges[1].contact_id !== bobAlertsContact ||
-    relayGoalChanges[1].copies !== 0 || attachmentRelayChecks.length + videoRelayChecks.length !== checksBeforeGoal + 1 ||
+    relayGoalChanges[1].copies !== 0 || attachmentRelayChecks.length + videoRelayChecks.length !== checksBeforeGoal + 2 ||
     collectText(attachmentCard("offline.webm")).includes("57 B for 3 copies") ||
     mediaDownloads.length !== downloadsBeforeGoal || relayRestoreCalls.length || relayScheduleCalls.length) {
   throw new Error("Clearing the DM copy goal must drop its estimate without another check or transfer");
@@ -7773,8 +7803,9 @@ if (!relayDestination.children.some((option) => option.value === chosenSpec)) {
   const alias = "other-address.test:19410#" + chosenSpec.split("#")[1];
   const primary = { address: chosenSpec.split("#")[0], role: "primary", saved: true, saved_spec: chosenSpec };
   const backup = { address: handoffDestinationSpec.split("#")[0], role: "standby", saved: false };
+  const sameHostBackup = "RELAY.THEDEAD.DOG.:19410#" + handoffDestinationSpec.split("#")[1];
   mediaRouterFixture = { entries: [primary, backup], media_denied_specs: [],
-    restore_targets: [chosenSpec, alias, handoffDestinationSpec] };
+    restore_targets: [chosenSpec, alias, sameHostBackup] };
   const mesh = byId.get("mesh-peers-list");
   const openMesh = () => byId.get("mesh-status-pill").click();
   const mediaButton = label => findNodes(mesh, node => node.tagName === "BUTTON" && node.textContent === label)[0];
@@ -7814,8 +7845,11 @@ if (!relayDestination.children.some((option) => option.value === chosenSpec)) {
     throw new Error("Empty selection must not mean local only. Show one compact choice per router key");
   }
   await toggleRouter(backupKey);
+  if (collectText(routers).includes(sharedHostText)) throw new Error("No warning for a single selected key");
   await toggleRouter(primaryKey);
-  if (placementReport()) throw new Error("Unsaved choices must not change the last relay report");
+  if (placementReport() || !collectText(routers).includes(sharedHostText) || byId.get("dm-placement-save").disabled) {
+    throw new Error("Warn in the placement draft without disabling Save or changing the last relay report");
+  }
   await placementForm.dispatch("submit");
   const selection = placementChanges.at(-1);
   if (selection?.contact_id !== bobAlertsContact || selection.mode !== "selected" ||
@@ -7827,7 +7861,9 @@ if (!relayDestination.children.some((option) => option.value === chosenSpec)) {
       placementReport().includes("other router")) {
     throw new Error("Only the primary reported a complete copy across the two selected router keys");
   }
+  mediaRouterFixture.restore_targets[2] = handoffDestinationSpec;
   await openMesh();
+  if (collectText(routers).includes(sharedHostText)) throw new Error("Refresh the warning when a selected host changes");
   relayDestination.value = chosenSpec;
   await relayDestination.dispatch("change");
   await mediaButton("Stop media uploads").click();

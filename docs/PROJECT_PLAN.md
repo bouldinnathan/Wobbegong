@@ -647,6 +647,10 @@ no credit. Keep payouts, markets and outside compute disabled.
   contacting routers. It distinguishes complete copies elsewhere from
   selected routers with no report. Distinct keys alone cannot prove
   independent storage or separate operators.
+  Under a copy limit, automatic uploads now try different host addresses
+  first. Explicit DM selections retain their order. The browser warns
+  about two complete copies on one address and still reports both copies.
+  Losing a whole operator across several addresses remains a separate risk.
 
 - [ ] STORE-14 Start repair on confirmed removal or critical loss. Handle temporary outages, grace, sponsorship and export before expiry without resurrecting erased data.
 

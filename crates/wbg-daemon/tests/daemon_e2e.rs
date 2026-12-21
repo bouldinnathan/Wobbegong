@@ -6024,8 +6024,14 @@ async fn attachment_upload_reports_a_paused_primary_and_places_a_spare_copy() {
     let primary = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("primary"), true))
         .await
         .unwrap();
+    let mut other_config = fast_daemon_config(&tmp.path().join("other-host"), true);
+    other_config.listen_addr = ([127, 0, 0, 2], 0).into();
+    other_config.allow_pinned_remote_relays = true;
+    let other = DaemonHandle::spawn(other_config).await.unwrap();
     let mut config = fast_daemon_config(&tmp.path().join("sender"), false);
     config.media_relay_limit = Some(2);
+    config.allow_pinned_remote_relays = true;
+    config.automatic_relay_discovery = false;
     let sender = DaemonHandle::spawn(config).await.unwrap();
     let sender_api = IpcTestClient::from_handle(&sender);
     let primary_api = IpcTestClient::from_handle(&primary);
@@ -6047,7 +6053,9 @@ async fn attachment_upload_reports_a_paused_primary_and_places_a_spare_copy() {
             .0,
         200
     );
-    for relay in [&spare, &primary] {
+    // Primary and spare share an IP. The other host should get the second
+    // attempt despite the spare appearing earlier in the peer list.
+    for relay in [&spare, &other, &primary] {
         assert_eq!(
             sender_api
                 .post(
@@ -6074,6 +6082,38 @@ async fn attachment_upload_reports_a_paused_primary_and_places_a_spare_copy() {
     assert_eq!(
         primary_api.get(status).await.1["media_storage"]["used_bytes"],
         0
+    );
+    let other_api = IpcTestClient::from_handle(&other);
+    assert_eq!(
+        other_api.get(status).await.1["media_storage"]["used_bytes"],
+        17
+    );
+    assert_eq!(
+        spare_api.get(status).await.1["media_storage"]["used_bytes"],
+        0
+    );
+
+    // A host preference never bypasses a media block. With no other host
+    // eligible, a different approved port still gets the second attempt.
+    assert_eq!(
+        sender_api
+            .post(
+                "/api/v1/peers/deny-media",
+                json!({"peer_spec": other.peer_spec()})
+            )
+            .await
+            .0,
+        200
+    );
+    let (code, fallback) = sender_api.post("/api/v1/media/upload",
+        json!({ "filename": "fallback.bin", "mime": "application/octet-stream", "data_b64": "AQ==" })).await;
+    assert_eq!(code, 200);
+    assert_eq!(fallback["relays_attempted"], 2);
+    assert_eq!(fallback["relays_paused"], 1);
+    assert_eq!(fallback["replicas_stored"], 1);
+    assert_eq!(
+        other_api.get(status).await.1["media_storage"]["used_bytes"],
+        17
     );
     assert_eq!(
         spare_api.get(status).await.1["media_storage"]["used_bytes"],
