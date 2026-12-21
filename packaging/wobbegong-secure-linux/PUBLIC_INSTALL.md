@@ -280,21 +280,32 @@ In Linux development builds after v0.1.4, first [check your passphrase](#check-b
 while your last working session is open. Use `wbg vault list` to find the
 profile. **Found** only means the basic files look present.
 
+To check which account the backup belongs to, open **Inspector → Security
+→ Account identity and public key** on the original client. Click
+**Account ID** to copy the full ID. Keep it privately for the check.
+Taking the ID from the backup itself would miss a mix-up.
+
 Close Wobbegong and stop the headless service for that vault before
 copying it. Keep the whole profile together on encrypted storage. Include
 `vault.db`, `vault.salt` and the original private `daemon.lock`. Preserve
 ownership and permissions. Exclude temporary IPC credentials such as
 `daemon-ipc.json`. Keep the original safe.
 
-Run this as the account owner. At the first prompt enter the path to the
-**backup folder** itself, such as `/media/secure/backup/wobbegong`. Enter
-the passphrase used when that copy was made at the hidden prompt.
+Run this as the account owner. Enter the **backup folder** itself, such
+as `/media/secure/backup/wobbegong`. At the two hidden prompts, paste
+the original account ID, then enter the passphrase used when the backup
+was made. Neither belongs on the command line.
 
 ```sh
-printf 'Backup folder: ' && IFS= read -r backup && [ -n "$backup" ] && wbg vault verify "$backup"
+printf 'Backup folder: ' && IFS= read -r backup && [ -n "$backup" ] && wbg vault verify "$backup" --match-account
 ```
 
-The check reads the encrypted database and looks for the account record.
+If you have no independent record of the ID, omit `--match-account`.
+That checks database integrity and the presence of an account record.
+Any intact account using that passphrase could pass. If the ID does
+not match, keep both copies and check which profile you backed up.
+
+The check reads the encrypted database without opening a live session.
 It leaves the backup untouched and keeps your usual vault selected. It
 cannot confirm that the backup is current, recover a lost device or check
 the separate attachment store. Never start a second live copy of a profile.

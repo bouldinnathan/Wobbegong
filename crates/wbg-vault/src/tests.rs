@@ -329,6 +329,9 @@ fn offline_verification_checks_all_pages_without_changing_the_vault() {
     let vault = VaultDb::open_existing(path, passphrase).unwrap();
     populate_canary_vault(&vault);
     drop(vault);
+    // Bare verification still accepts a legacy nonempty account record.
+    verify().unwrap();
+    let expected = wbg_crypto::AccountId([17; 32]);
     let salt: [u8; VAULT_SALT_LEN] = fs::read(&salt_path).unwrap().try_into().unwrap();
     // Simulate an older schema. A normal unlock would create the missing
     // table, delete the leftover setup marker and reset permissions.
@@ -337,11 +340,23 @@ fn offline_verification_checks_all_pages_without_changing_the_vault() {
         let key = derive_vault_key(passphrase, &salt).unwrap();
         let raw_key = crate::kdf::format_sqlcipher_raw_key(&key);
         conn.pragma_update(None, "key", raw_key.as_str()).unwrap();
+        conn.execute(
+            "UPDATE local_account SET account_id = ?1 WHERE singleton_id = 1",
+            [expected.to_wbg0_string()],
+        )
+        .unwrap();
         conn.execute_batch("DROP TABLE linked_routers;").unwrap();
     }
     fs::write(path.join(".vault-setup-salt"), salt).unwrap();
     fs::set_permissions(&db, fs::Permissions::from_mode(0o400)).unwrap();
     verify().unwrap();
+    let before = snapshot();
+    VaultDb::verify_offline_with_account(path, passphrase, Some(&expected)).unwrap();
+    assert!(matches!(
+        VaultDb::verify_offline_with_account(path, passphrase, Some(&wbg_crypto::AccountId([18; 32]))),
+        Err(VaultError::InvalidInput(reason)) if reason == "vault account mismatch"
+    ));
+    assert!(snapshot() == before, "account matching changed the profile");
     for suffix in ["-journal", "-wal", "-shm"] {
         let journal = path.join(format!("{VAULT_DB_FILENAME}{suffix}"));
         fs::write(&journal, b"pending").unwrap();

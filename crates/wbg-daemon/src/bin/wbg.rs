@@ -861,25 +861,45 @@ fn read_hidden_passphrase(prompt: &str) -> Result<Zeroizing<String>, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn verify_vault_command(dir: &Path) -> Result<ExitCode, String> {
+fn verify_vault_command(dir: &Path, match_account: bool) -> Result<ExitCode, String> {
     if !io::stdin().is_terminal() {
         return Err("Use a private interactive terminal. Piped passphrases are disabled.".into());
     }
     if wbg_vault::VaultDb::inspect_files(dir) != wbg_vault::VaultFiles::Found {
         return Err("No complete vault found. Choose the folder containing the matching vault.db and vault.salt files.".into());
     }
+    let expected = if match_account {
+        let input = rpassword::prompt_password(
+            "Expected full WBG0 account ID from your original account (hidden) ",
+        )
+        .map(Zeroizing::new)
+        .map_err(|_| "Could not read the account ID from the private terminal.")?;
+        let id = input
+            .parse::<wbg_crypto::AccountId>()
+            .ok()
+            .filter(|id| id.to_wbg0_string() == input.as_str())
+            .ok_or("Enter the complete WBG0 account ID without spaces.")?;
+        Some(id)
+    } else {
+        None
+    };
     let passphrase = read_hidden_passphrase("Backup passphrase (hidden) ")?;
     if !valid_passphrase_input(&passphrase) {
         return Err("Enter a nonempty passphrase of at most 4096 bytes.".into());
     }
-    wbg_daemon::verify_vault_copy(dir, passphrase.as_bytes()).map_err(|error| match error {
+    wbg_daemon::config::verify_vault_copy_with_account(dir, passphrase.as_bytes(), expected.as_ref()).map_err(|error| match error {
         DaemonError::DataDirInUse => "This vault is in use. Choose a separate copy made while Wobbegong was stopped.",
         DaemonError::InvalidVaultLock => "Cannot lock this backup. Check that it includes the original private daemon.lock file and belongs to this Linux user.",
         DaemonError::InvalidInput(reason) if reason == "pending vault journal" =>
             "A vault journal is present. Keep the files together. Make a new copy after a clean shutdown. Do not remove the journal.",
+        DaemonError::InvalidInput(reason) if reason == "vault account mismatch" =>
+            "This backup does not match the expected account ID. Keep all copies and check the ID and backup folder.",
         DaemonError::InvalidPassphrase => "Could not unlock this copy. Check the backup passphrase and matching vault.db and vault.salt. Keep the original files.",
         _ => "Could not verify the encrypted database and account. Keep all copies and check the backup source and app version.",
     })?;
+    if match_account {
+        println!("The backup matches the expected account ID.");
+    }
     println!(
         "Encrypted database integrity and account check passed. This does not check attachments, backup age or device recovery."
     );
@@ -3680,7 +3700,8 @@ fn usage_text() -> &'static str {
         "  vault list                List local vault files without starting the daemon\n",
         "  vault list --selected     Inspect the vault selected by the launcher\n",
         "  vault list --under <DIR>  Search a chosen folder and nearby subfolders\n",
-        "  vault verify <DIR>        Check a stopped vault backup without modifying it (Linux)\n",
+        "  vault verify <DIR> [--match-account]  Check a stopped vault backup without modifying it (Linux)\n",
+        "    --match-account         Privately enter the original WBG0 account ID to confirm the backup matches\n",
         "  vault remember <DIR>     Use an existing vault folder by default\n",
         "  vault forget             Resume automatic discovery on the next start\n",
         "  account create --alias <ALIAS> [--passphrase-stdin]\n",
@@ -4160,14 +4181,17 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
     }
     if args.first().is_some_and(|arg| arg == "vault") {
         let (inventory, scan_complete) = match args.as_slice() {
-            [_, action, dir] if action == "verify" && !dir.is_empty() && explicit.is_none() && profile.is_none() => {
+            [_, action, dir, options @ ..] if action == "verify"
+                && !dir.is_empty() && dir != "--match-account"
+                && (options.is_empty() || matches!(options, [flag] if flag == "--match-account"))
+                && explicit.is_none() && profile.is_none() => {
                 #[cfg(target_os = "linux")]
-                return verify_vault_command(Path::new(dir));
+                return verify_vault_command(Path::new(dir), !options.is_empty());
                 #[cfg(not(target_os = "linux"))]
                 return Err("Offline vault verification is available on Linux.".into());
             }
             [_, action, ..] if action == "verify" => {
-                return Err("Usage: wbg vault verify DIR. Choose the backup directory explicitly. Enter the passphrase only at the hidden prompt.".into());
+                return Err("Usage: wbg vault verify DIR [--match-account]. Choose the backup directory explicitly. Enter the account ID and passphrase only at hidden prompts.".into());
             }
             [_, list] if list == "list" => {
                 (DaemonConfig::list_local_vaults(explicit, profile.as_deref()), None)
@@ -4200,7 +4224,7 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
                 return Ok(ExitCode::SUCCESS);
             }
             _ => return Err(
-                "usage: wbg vault list [--selected | --under DIR], wbg vault verify DIR, wbg vault remember DIR, or wbg vault forget (see wbg --help)"
+                "usage: wbg vault list [--selected | --under DIR], wbg vault verify DIR [--match-account], wbg vault remember DIR, or wbg vault forget (see wbg --help)"
                     .into(),
             ),
         };

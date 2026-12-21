@@ -831,6 +831,20 @@ impl VaultDb {
     /// a missing account or a failed database integrity check.
     #[cfg(target_os = "linux")]
     pub fn verify_offline(dir: &Path, passphrase: &[u8]) -> Result<()> {
+        Self::verify_offline_with_account(dir, passphrase, None)
+    }
+
+    /// Performs [`Self::verify_offline`] under the same exclusive lease and
+    /// optionally checks the exact canonical account ID on that connection.
+    ///
+    /// # Errors
+    /// Also fails if the account record does not match the expected account.
+    #[cfg(target_os = "linux")]
+    pub fn verify_offline_with_account(
+        dir: &Path,
+        passphrase: &[u8],
+        expected: Option<&wbg_crypto::AccountId>,
+    ) -> Result<()> {
         Self::require_existing_files(dir)?;
         let dir = fs::canonicalize(dir)?;
         require_no_sidecars(&dir)?;
@@ -841,11 +855,15 @@ impl VaultDb {
             &key,
             OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?;
-        if offline_account_id(&conn)?.trim().is_empty() {
+        let account = offline_account_id(&conn)?;
+        if account.trim().is_empty() {
             return Err(VaultError::NoLocalAccount);
         }
         verify_offline_pages(&conn)?;
         conn.close().map_err(|(_, err)| err)?;
+        if expected.is_some_and(|id| id.to_wbg0_string() != account) {
+            return Err(VaultError::InvalidInput("vault account mismatch".into()));
+        }
         Ok(())
     }
 

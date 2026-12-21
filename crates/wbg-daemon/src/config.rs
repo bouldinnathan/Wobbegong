@@ -1814,13 +1814,29 @@ pub(crate) fn open_profile_blockstore(
 /// unreadable account data or failed database integrity checks.
 #[cfg(target_os = "linux")]
 pub fn verify_vault_copy(dir: &Path, passphrase: &[u8]) -> Result<()> {
+    verify_vault_copy_with_account(dir, passphrase, None)
+}
+
+/// Checks a stopped vault copy and optionally matches its account record
+/// against an independently supplied ID without returning the stored ID.
+///
+/// # Errors
+/// Fails for the same reasons as [`verify_vault_copy`] or on an account mismatch.
+#[cfg(target_os = "linux")]
+pub fn verify_vault_copy_with_account(
+    dir: &Path,
+    passphrase: &[u8],
+    expected: Option<&wbg_crypto::AccountId>,
+) -> Result<()> {
     let dir = fs::canonicalize(dir)?;
     // A complete cold copy has a daemon lock. Never create it or request
     // write access to a backup, including on read-only media.
     let file = open_local_file_for_read(&dir.join(DAEMON_LOCK_FILENAME))
         .map_err(|_| DaemonError::InvalidVaultLock)?;
     let _lease = lock_profile_file(file)?;
-    Ok(VaultDb::verify_offline(&dir, passphrase)?)
+    Ok(VaultDb::verify_offline_with_account(
+        &dir, passphrase, expected,
+    )?)
 }
 
 /// Changes the local vault passphrase while the daemon is stopped.

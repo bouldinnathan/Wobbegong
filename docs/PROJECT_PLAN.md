@@ -842,8 +842,10 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
   receiving browser previews each change and can skip any of them.
   Leave layout unchecked when copying to older builds. Linux development
   builds can [check a stopped vault copy](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-a-stopped-vault-backup)
-  without selecting or migrating it. A readable account record and intact
-  database cannot establish freshness, attachment recovery or authority
+  without selecting or migrating it. The optional `--match-account` check
+  rejected another account’s backup with the same passphrase. Neither
+  ID appeared in the output. A match cannot establish freshness,
+  attachment recovery or authority
   to enroll another device. Safe transfer and recovery remain open.
 
 - [x] EXT-04 Expose a versioned carrier API and manual encrypted import and export. Support fragments, one-way delivery, delayed acknowledgments and duplicate rejection.

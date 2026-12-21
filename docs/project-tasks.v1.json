@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T05:25:50Z",
+  "updated_at": "2026-12-21T05:30:56Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -85,7 +85,7 @@
       "milestone": "PRODUCTION",
       "title": "Complete independent security review and production hardening",
       "status": "in_progress",
-      "note": "Dev refuses damaged backups and checks read-only copies with wbg vault verify DIR. The CLI rejected a busy profile, wrong password and leftover journal without changing the copy. Incomplete router mailbox recovery is reported. Independent review, reproducible builds and safe post-migration recovery remain open."
+      "note": "Linux dev checks stopped backups with wbg vault verify DIR --match-account. It rejected a different account with the same passphrase and left both copies intact. Independent review, reproducible builds, attachment recovery and safe post-migration recovery remain open."
     },
     {
       "id": "P-02",
