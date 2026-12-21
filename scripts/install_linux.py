@@ -132,15 +132,34 @@ def build_programs(target_dir, program_names, private_recovery_quic):
     return programs
 
 
-def recovery_menu(action):
-    """Manage only the exact shortcut for this native source installation."""
+def native_menu(action, native_tools):
+    shortcuts = [
+        ("Recovery", "wobbegong-device-recovery", "desktop-select",
+         "Recover a device-bound Linux profile. Browser accounts use a separate vault."),
+    ]
+    if native_tools == "--native-profile-tools":
+        shortcuts.append(("Setup", "wobbegong-native-profile-launcher", "setup-first-device",
+                          "Create the first device for a new native Linux account. Browser accounts use a separate vault."))
+        shortcuts.append(("Open", "wobbegong-native-profile-launcher", "open-profile",
+                          "Open an existing first or recovered native Linux device and unlock it locally."))
+    for title, program, command, comment in shortcuts:
+        try:
+            native_shortcut(action, title, program, command, comment)
+        except (OSError, ValueError):
+            if action != "remove":
+                raise
+            print(f"Left an unrecognized or inaccessible {title.lower()} menu entry unchanged.", file=sys.stderr)
+
+
+def native_shortcut(action, title, program_name, argument, comment):
+    """Manage only an exact shortcut for this native source installation."""
     home = Path(os.environ.get("HOME") or Path.home())
     prefix = Path(os.environ.get("WBG_NATIVE_RECOVERY_PREFIX") or home / ".local/wobbegong-native-recovery")
     data = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
     if not data.is_absolute():
         data = home / ".local/share"
     folder = data / "applications"
-    program = prefix / "bin/wobbegong-device-recovery"
+    program = prefix / "bin" / program_name
     if (not program.is_absolute() or not folder.is_absolute() or folder.is_relative_to(prefix)
             or ".." in program.parts or ".." in folder.parts
             or "=" in str(program) or not str(program).isprintable()):
@@ -150,19 +169,20 @@ def recovery_menu(action):
     # Quote one executable argument without a shell and escape literal field codes.
     executable = str(program).replace("\\", "\\\\")
     command = re.sub(r'(["$`])', r'\\\1', executable).replace("\\", "\\\\").replace("%", "%%")
+    name = "Wobbegong Native Profile" if title == "Open" else f"Wobbegong Native Profile {title}"
     entry = (
-        "[Desktop Entry]\nType=Application\nName=Wobbegong Native Profile Recovery\n"
-        "Comment=Recover a device-bound Linux profile. Browser accounts use a separate vault.\n"
-        f'TryExec={executable}\nExec="{command}" desktop-select\n'
+        f"[Desktop Entry]\nType=Application\nName={name}\n"
+        f"Comment={comment}\n"
+        f'TryExec={executable}\nExec="{command}" {argument}\n'
         "Terminal=true\nCategories=Utility;\n"
     ).encode("utf-8")
-    target = folder / "org.wobbegong.NativeProfileRecovery.desktop"
+    target = folder / f"org.wobbegong.NativeProfile{title}.desktop"
     if action == "install":
         for path in (prefix, program.parent, program):
             meta = path.lstat()
             expected = stat.S_ISREG if path == program else stat.S_ISDIR
             if not expected(meta.st_mode) or meta.st_uid != os.geteuid() or meta.st_mode & 0o022:
-                raise ValueError("The installed native recovery program path is unsafe.")
+                raise ValueError("The installed native program path is unsafe.")
         folder.mkdir(parents=True, exist_ok=True)
     if folder.is_symlink():
         raise ValueError("The application menu directory is a link.")
@@ -187,7 +207,7 @@ def recovery_menu(action):
         if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid() or meta.st_nlink != 1
                 or meta.st_mode & 0o022 or current.read(len(entry) + 1) != entry
                 or not os.path.samestat(meta, target.lstat())):
-            raise ValueError("An existing recovery menu entry differs. Keep it or move it before installing.")
+            raise ValueError(f"An existing {title.lower()} menu entry differs. Keep it or move it before installing.")
         if action == "remove":
             target.unlink()
 
@@ -217,7 +237,7 @@ def main():
         help="build the manually paired private QUIC commands into the native recovery tools",
     )
     parser.add_argument("--recovery-menu", action="store_true",
-                        help="add a user menu shortcut for native profile recovery with either native tools install")
+                        help="add recovery to the user menu, plus setup and opening existing profiles with --native-profile-tools")
     parser.add_argument("--data-dir", type=Path, help="existing absolute vault path for the service")
     args = parser.parse_args()
     if sys.platform != "linux":
@@ -236,14 +256,11 @@ def main():
         mode = "--uninstall" if args.uninstall else "--uninstall-service"
         result = subprocess.run(["/bin/sh", PACKAGE / "install.sh", *options, mode], check=False).returncode
         if args.native_tools and not result:
-            try:
-                recovery_menu("remove")
-            except (OSError, ValueError):
-                print("Left an unrecognized or inaccessible recovery menu entry unchanged.", file=sys.stderr)
+            native_menu("remove", args.native_tools)
         return result
 
     if args.recovery_menu:
-        recovery_menu("check")
+        native_menu("check", args.native_tools)
 
     if args.desktop:
         options.append("--desktop")
@@ -279,9 +296,12 @@ def main():
         result = subprocess.run(["/bin/sh", stage / "install.sh", *options], check=False).returncode
         if args.recovery_menu and not result:
             try:
-                recovery_menu("install")
+                native_menu("install", args.native_tools)
             except (OSError, ValueError) as error:
-                raise ValueError("Native tools installed, but the recovery shortcut was not added.") from error
+                raise ValueError("Native tools installed, but the application menu could not be fully updated.") from error
+            if args.native_tools == "--native-profile-tools":
+                print("For a new account, open Wobbegong Native Profile Setup.")
+                print("For an existing native account, open Wobbegong Native Profile.")
             print("Open Wobbegong Native Profile Recovery from your applications menu.")
         return result
 

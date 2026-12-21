@@ -164,4 +164,43 @@ mod tests {
             assert!(parse(values).is_err());
         }
     }
+
+    #[cfg(all(
+        feature = "native-linux-authentication-attempt-service-evidence",
+        feature = "native-device-recovery-desktop",
+        feature = "native-linux-core-unlock-composition-evidence"
+    ))]
+    #[test]
+    fn guided_first_device_requires_separate_authorizations_and_a_fresh_folder() {
+        use crate::first_device::{approvals, create_directory};
+        use std::{fs, io, os::unix::fs::DirBuilderExt};
+
+        let reviewed = format!(
+            "yes\nyes\n{}create\n",
+            format!("{}\n", "ab".repeat(32)).repeat(7)
+        );
+        let accepts = |text: &str| approvals(text.as_bytes(), io::sink()).is_ok();
+        assert!(accepts(&reviewed));
+        for line in 0..10 {
+            let mut input: Vec<_> = reviewed.lines().collect();
+            input[line] = "";
+            assert!(!accepts(&(input.join("\n") + "\n")));
+        }
+        assert!(!accepts(&reviewed.replacen("yes", "y", 1)));
+        assert!(!accepts(&reviewed.replacen("ab", "ab0", 1)));
+        assert!(!accepts(&reviewed.replace("ab", "00")));
+        assert!(!accepts(&reviewed.replace("create", "yes")));
+
+        let home = PathBuf::from(format!("/tmp/wbg-first-device-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
+        create_directory(&home).unwrap();
+        let folder = home.join(".wobbegong-native-profile");
+        let path = folder.join("profile.conf");
+        fs::write(&path, b"keep").unwrap();
+        assert!(create_directory(&home).is_err());
+        assert!(fs::read(&path).unwrap() == b"keep");
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(folder).unwrap();
+        fs::remove_dir(home).unwrap();
+    }
 }

@@ -208,8 +208,15 @@ fn report_cleanup_failure(
 }
 
 pub(super) fn run(args: &arguments::Arguments) -> Result<(), FailureStage> {
+    run_with_setup(args, || Ok(None))
+}
+
+pub(super) fn run_with_setup(
+    args: &arguments::Arguments,
+    setup: impl FnOnce() -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, ()>,
+) -> Result<(), FailureStage> {
     let stage = Cell::new(FailureStage::Configuration);
-    run_inner(args, &stage).map_err(|()| stage.get())
+    run_inner(args, &stage, setup).map_err(|()| stage.get())
 }
 
 pub(super) fn invoke(
@@ -232,7 +239,11 @@ pub(super) fn invoke(
     std::process::ExitCode::FAILURE
 }
 
-fn run_inner(args: &arguments::Arguments, phase: &Cell<FailureStage>) -> Result<(), ()> {
+fn run_inner(
+    args: &arguments::Arguments,
+    phase: &Cell<FailureStage>,
+    setup: impl FnOnce() -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, ()>,
+) -> Result<(), ()> {
     use rustix::process::{getegid, geteuid, getgid, getuid};
     use tokio::{
         signal::unix::{SignalKind, signal},
@@ -241,8 +252,6 @@ fn run_inner(args: &arguments::Arguments, phase: &Cell<FailureStage>) -> Result<
     if getuid().is_root() || getuid() != geteuid() || getgid() != getegid() {
         return Err(());
     }
-    let configuration = config::read_configuration(&args.configuration)?;
-    let desktop = TrustedDesktopWaylandV1::new(&configuration.desktop).map_err(|_| ())?;
     phase.set(FailureStage::Programs);
     let (host, prompt, worker, exec) = (
         stage(args, 0)?,
@@ -257,7 +266,23 @@ fn run_inner(args: &arguments::Arguments, phase: &Cell<FailureStage>) -> Result<
     )
     .map_err(|_| ())?;
     phase.set(FailureStage::Configuration);
+    // A guided first device publishes only after all helper binaries and
+    // the attempt service socket have passed the same checks as manual setup.
+    let prepared = setup()?;
+    let configuration = match &prepared {
+        Some(bytes) => config::parse(bytes)?,
+        None => config::read_configuration(&args.configuration)?,
+    };
+    let desktop = TrustedDesktopWaylandV1::new(&configuration.desktop).map_err(|_| ())?;
     let owner = NativeProfileConfigurationV1::open(&args.configuration).map_err(|_| ())?;
+    if let Some(expected) = prepared {
+        // The owner holds the writer lock and rechecks its own snapshot on
+        // every transition. Refuse a different document before spawning.
+        let mut file = config::open_regular(&args.configuration)?;
+        if config::format::read_document(&mut file)? != expected {
+            return Err(());
+        }
+    }
     phase.set(FailureStage::Runtime);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

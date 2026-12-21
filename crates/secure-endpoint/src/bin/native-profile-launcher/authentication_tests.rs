@@ -97,9 +97,8 @@ fn explicit_authenticated_arguments_require_all_authority_fields_in_order() {
     assert_eq!(value.config, Path::new("/synthetic/profiles"));
     assert_eq!(value.authorized_digest, config::hex32(DIGEST).unwrap());
     let authorization = value.authentication.unwrap();
-    assert_eq!(
-        authorization.configuration,
-        Path::new("/synthetic/authentication")
+    assert!(
+        matches!(authorization.configuration, Source::File(path) if path == Path::new("/synthetic/authentication"))
     );
     for digest in [
         authorization.prompt,
@@ -139,6 +138,64 @@ fn explicit_authenticated_arguments_require_all_authority_fields_in_order() {
             invalid[index] = digest.into();
             assert!(arguments(invalid).is_err());
         }
+    }
+}
+
+#[cfg(all(
+    feature = "native-linux-profile-creation-ceremony-evidence",
+    feature = "native-linux-authentication-attempt-service-evidence",
+    feature = "native-device-recovery-desktop"
+))]
+#[test]
+fn guided_open_profile_keeps_the_selected_device_display_and_explicit_authority() {
+    use crate::first_device::{check_selection, unlock_approvals};
+    use config::format::ConfiguredRole::{FirstDevice, RecoveredDevice};
+
+    let bin = Path::new("/synthetic");
+    let display = Path::new("/synthetic/wayland-0");
+    for (intent, role) in [
+        ("open-existing", FirstDevice),
+        ("open-recovered", RecoveredDevice),
+    ] {
+        let mut selected = profiles(intent);
+        selected.client = bin.join("wobbegong-encrypted-profile-client");
+        assert!(check_selection(&selected, Some(role), display, bin).is_ok());
+        let other = if role == FirstDevice {
+            RecoveredDevice
+        } else {
+            FirstDevice
+        };
+        assert!(check_selection(&selected, Some(other), display, bin).is_err());
+        assert!(check_selection(&selected, None, Path::new("/other"), bin).is_err());
+        assert!(check_selection(&selected, None, display, Path::new("/other")).is_err());
+        selected.profiles.swap(0, 1);
+        selected.roles.swap(0, 1);
+        assert!(check_selection(&selected, Some(role), display, bin).is_err());
+        assert!(check_selection(&selected, None, display, bin).is_ok());
+    }
+    for intent in ["create-new", "resume-initialization"] {
+        let mut pending = profiles(intent);
+        pending.client = bin.join("wobbegong-encrypted-profile-client");
+        assert!(check_selection(&pending, None, display, bin).is_err());
+    }
+
+    let reviewed = format!("yes\nyes\n{}open\n", format!("{DIGEST}\n").repeat(6));
+    let approve = |answers: &str| unlock_approvals(answers.as_bytes(), std::io::sink());
+    for i in 0..9 {
+        let mut lines: Vec<_> = reviewed.lines().collect();
+        lines[i] = "";
+        assert!(approve(&(lines.join("\n") + "\n")).is_err());
+    }
+    assert!(approve(&reviewed.replace("open", "create")).is_err());
+    let values = approve(&reviewed).unwrap();
+    let args = installed("/synthetic/profiles".into(), bin.into(), values.clone()).unwrap();
+    assert!(
+        matches!(args.authentication.unwrap().configuration, Source::Installed(dir) if dir == bin)
+    );
+    for i in 0..6 {
+        let mut invalid = values.clone();
+        invalid[i] = "0".repeat(64);
+        assert!(installed("/synthetic/profiles".into(), bin.into(), invalid).is_err());
     }
 }
 

@@ -930,6 +930,8 @@ class PackageSignatureTests(unittest.TestCase):
             env = {**os.environ, "HOME": str(root), "WBG_NATIVE_RECOVERY_PREFIX": str(prefix),
                    "XDG_DATA_HOME": str(root / "data"), "CARGO_TARGET_DIR": str(root)}
             menu = root / "data/applications/org.wobbegong.NativeProfileRecovery.desktop"
+            setup = menu.with_name("org.wobbegong.NativeProfileSetup.desktop")
+            opening = menu.with_name("org.wobbegong.NativeProfileOpen.desktop")
 
             def installer(label, names):
                 stage = root / label
@@ -959,6 +961,8 @@ class PackageSignatureTests(unittest.TestCase):
             self.assertEqual(run(recovery_install).returncode, 0)
             self.assertFalse(menu.exists())
             self.assertEqual(source_install("recovery", "--recovery-menu"), 0)
+            self.assertFalse(setup.exists())
+            self.assertFalse(opening.exists())
             original = menu.read_text()
             self.assertIn("Terminal=true\n", original)
             self.assertEqual([line for line in original.splitlines() if line.startswith("Exec=")], [
@@ -974,14 +978,45 @@ class PackageSignatureTests(unittest.TestCase):
             self.assertIn(b"# recovery", renderer.read_bytes())
             unrelated.unlink()
 
+            setup.write_text("unrelated shortcut")
+            with self.assertRaisesRegex(ValueError, "existing setup menu"):
+                source_install("profile", "--recovery-menu")
+            self.assertEqual(setup.read_text(), "unrelated shortcut")
+            self.assertIn(b"# recovery", renderer.read_bytes())
+            setup.unlink()
             self.assertEqual(source_install("profile", "--recovery-menu"), 0)
             self.assertEqual(menu.read_text(), original)
+            entry = setup.read_text()
+            self.assertIn("Name=Wobbegong Native Profile Setup\n", entry)
+            self.assertIn("Terminal=true\n", entry)
+            self.assertEqual([line for line in entry.splitlines() if line.startswith("Exec=")], [
+                rf'Exec="{root}/installed \\"\\$profile\\" %%f \\\\ programs/bin/wobbegong-native-profile-launcher" setup-first-device',
+            ])
+            self.assertNotIn("--trust", entry)
+            launch = opening.read_text()
+            self.assertIn("Name=Wobbegong Native Profile\n", launch)
+            self.assertIn("Terminal=true\n", launch)
+            self.assertEqual([line for line in launch.splitlines() if line.startswith("Exec=")], [
+                line.replace(" setup-first-device", " open-profile")
+                for line in entry.splitlines() if line.startswith("Exec=")
+            ])
+            self.assertNotIn("--trust", launch)
             self.assertEqual({path.name for path in (prefix / "bin").iterdir()}, set(profile))
             self.assertIn(b"# profile", renderer.read_bytes())
             self.assertNotEqual(run(recovery_install).returncode, 0)
             self.assertIn(b"# profile", renderer.read_bytes())
             self.assertEqual(source_install("profile", "--uninstall"), 0)
             self.assertFalse(menu.exists())
+            self.assertFalse(setup.exists())
+            self.assertFalse(opening.exists())
+            self.assertEqual(source_install("profile", "--recovery-menu"), 0)
+            setup.write_text("modified setup")
+            opening.write_text("modified open")
+            self.assertEqual(source_install("profile", "--uninstall"), 0)
+            self.assertFalse(menu.exists())
+            self.assertEqual(setup.read_text(), "modified setup")
+            self.assertEqual(opening.read_text(), "modified open")
+            setup.unlink()
             menu.write_text("custom shortcut")
             with self.assertRaisesRegex(ValueError, "existing recovery menu"):
                 source_install("recovery", "--recovery-menu")

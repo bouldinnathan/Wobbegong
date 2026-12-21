@@ -11,8 +11,18 @@ use wobbegong_secure_repository_linux::ProfileSlotIntentV1;
 type Result<T> = std::result::Result<T, ()>;
 const HEADER: &str = "wobbegong.native-profile-authentication.v1";
 
+enum Source {
+    File(PathBuf),
+    #[cfg(all(
+        feature = "native-linux-profile-creation-ceremony-evidence",
+        feature = "native-linux-authentication-attempt-service-evidence",
+        feature = "native-device-recovery-desktop"
+    ))]
+    Installed(PathBuf),
+}
+
 pub(super) struct Authorization {
-    configuration: PathBuf,
+    configuration: Source,
     prompt: [u8; 32],
     worker: [u8; 32],
     exec: [u8; 32],
@@ -38,16 +48,60 @@ pub(super) const USAGE: &str = "Authenticated evidence mode (existing profiles o
 
 pub(super) fn arguments(values: impl IntoIterator<Item = OsString>) -> Result<config::Arguments> {
     let mut values = values.into_iter();
-    let mut field = |flag: &str| -> Result<String> {
-        if values.next().as_deref() != Some(std::ffi::OsStr::new(flag)) {
-            return Err(());
-        }
-        values.next().ok_or(())?.into_string().map_err(|_| ())
-    };
-    let config = config::absolute_path(&field("--authenticated-config")?)?;
-    let configuration = config::absolute_path(&field("--authentication-config")?)?;
+    let config = config::absolute_path(&field(&mut values, "--authenticated-config")?)?;
+    let path = config::absolute_path(&field(&mut values, "--authentication-config")?)?;
+    admission(config, Source::File(path), values)
+}
+
+fn field(values: &mut impl Iterator<Item = OsString>, flag: &str) -> Result<String> {
+    if values.next().as_deref() != Some(std::ffi::OsStr::new(flag)) {
+        return Err(());
+    }
+    values.next().ok_or(())?.into_string().map_err(|_| ())
+}
+
+#[cfg(all(
+    feature = "native-linux-profile-creation-ceremony-evidence",
+    feature = "native-linux-authentication-attempt-service-evidence",
+    feature = "native-device-recovery-desktop"
+))]
+pub(super) fn installed(
+    config: PathBuf,
+    bin: PathBuf,
+    [client, prompt, worker, exec, module, helper]: [String; 6],
+) -> Result<config::Arguments> {
+    // The guided caller already obtained both explicit trust decisions.
+    // Keep the same digest admission and never inherit private network flags.
+    admission(
+        config,
+        Source::Installed(bin),
+        [
+            "--authorize-client-sha256".into(),
+            client.into(),
+            "--authorize-prompt-sha256".into(),
+            prompt.into(),
+            "--authorize-worker-sha256".into(),
+            worker.into(),
+            "--authorize-exec-sha256".into(),
+            exec.into(),
+            "--authorize-pam-module-sha256".into(),
+            module.into(),
+            "--authorize-pam-helper-sha256".into(),
+            helper.into(),
+            "--trust-configured-wayland-desktop".into(),
+            "--trust-configured-authentication-service".into(),
+        ]
+        .into_iter(),
+    )
+}
+
+fn admission(
+    config: PathBuf,
+    configuration: Source,
+    mut values: impl Iterator<Item = OsString>,
+) -> Result<config::Arguments> {
     let mut digest = |flag: &str| -> Result<[u8; 32]> {
-        let digest = config::hex32(&field(flag)?)?;
+        let digest = config::hex32(&field(&mut values, flag)?)?;
         if digest == [0; 32] {
             return Err(());
         }
@@ -67,7 +121,6 @@ pub(super) fn arguments(values: impl IntoIterator<Item = OsString>) -> Result<co
             return Err(());
         }
     }
-    #[cfg(feature = "native-linux-live-private-revocation-evidence")]
     #[cfg(feature = "native-linux-live-private-revocation-evidence")]
     let mut next = values.next();
     #[cfg(feature = "native-linux-live-private-revocation-evidence")]
@@ -282,7 +335,7 @@ fn parse(bytes: &[u8]) -> Result<Configuration> {
     })
 }
 
-fn existing_profiles(configuration: &config::Configuration) -> Result<()> {
+pub(super) fn existing_profiles(configuration: &config::Configuration) -> Result<()> {
     if configuration.profiles.iter().all(Option::is_none)
         || configuration
             .profiles
@@ -364,8 +417,24 @@ impl Prepared {
         // Refuse unsupported creation/recovery before reading authentication
         // files or touching any service, repository, desktop or bus.
         existing_profiles(profiles)?;
-        let mut file = config::open_regular(&authorization.configuration)?;
-        let configuration = parse(&config::read_document(&mut file)?)?;
+        let configuration = match &authorization.configuration {
+            Source::File(path) => {
+                let mut file = config::open_regular(path)?;
+                parse(&config::read_document(&mut file)?)?
+            }
+            #[cfg(all(
+                feature = "native-linux-profile-creation-ceremony-evidence",
+                feature = "native-linux-authentication-attempt-service-evidence",
+                feature = "native-device-recovery-desktop"
+            ))]
+            Source::Installed(bin) => {
+                let dir = config::absolute_path(bin.to_str().ok_or(())?)?;
+                let dir = dir.to_str().ok_or(())?;
+                parse(format!(
+                    "{HEADER}\nprompt={dir}/wobbegong-authentication-prompt\nworker={dir}/wobbegong-native-authentication-worker\nexec_helper={dir}/wobbegong-client-exec-evidence\ncounter_directory=/run/wobbegong-attempts-v1\ncounter_socket=attempt.sock\n"
+                ).as_bytes())?
+            }
+        };
         let prompt = stage(&configuration.prompt, authorization.prompt)?;
         let worker = stage(&configuration.worker, authorization.worker)?;
         let exec = stage(&configuration.exec, authorization.exec)?;

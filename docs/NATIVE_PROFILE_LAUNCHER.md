@@ -197,9 +197,11 @@ Install the creation, unlock, and recovery programs from the trusted checkout.
 python3 -B scripts/install_linux.py --native-profile-tools --recovery-menu
 ```
 
-The optional `--recovery-menu` flag adds
+With the full tools, `--recovery-menu` adds **Wobbegong Native Profile Setup**
+for a new account, **Wobbegong Native Profile** to open an existing account and
 [Wobbegong Native Profile Recovery](NATIVE_DEVICE_RECOVERY.md#start-from-the-applications-menu)
-to your applications. It can prepare a replacement after first-device setup.
+for a replacement device. The recovery-only install adds just the recovery
+shortcut. Uninstall removes matching shortcuts and leaves edited ones intact.
 
 The installer upgrades a recovery-only installation in the same program
 directory. Stop the launcher before updating. Repeat the command from an
@@ -210,11 +212,52 @@ Use the separately reviewed PAM module, helper and policy, and have the
 administrator provision your UID in the running protected attempt service.
 The administrator must independently authorize a root-owned copy of the
 attempt service executable before running it with root privileges.
-The command below uses its standard directory and socket. Have the seven
-independently authorized executable digests ready. Run it as the desktop
-user from a terminal opened in the Wayland login. Python 3 closes inherited
-file descriptors at launch, and `setpriv` from util-linux drops inheritable
-Linux capabilities. [Attempt service and PAM boundary](SECURE_CLIENT_LAUNCHER_DESIGN.md#standalone-attempt-service-ownership-2026-09-17)
+See the [attempt service and PAM boundary](SECURE_CLIENT_LAUNCHER_DESIGN.md#standalone-attempt-service-ownership-2026-09-17).
+
+### Guided first-device setup
+
+Use this for a **new native account**. Browser vaults remain separate.
+For another device on an existing account, use
+[replacement enrollment](NATIVE_DEVICE_RECOVERY.md#start-from-the-applications-menu).
+Keep at least one recovery-capable device and its keyring. Losing all such
+devices means losing access. This candidate leaves production sending off.
+
+Use the full installation above and the standard protected attempt service
+at `/run/wobbegong-attempts-v1/attempt.sock`. In your Wayland login, open
+**Wobbegong Native Profile Setup** from your applications or run this
+command in a private terminal as your desktop user.
+
+```sh
+"${WBG_NATIVE_RECOVERY_PREFIX:-$HOME/.local/wobbegong-native-recovery}/bin/wobbegong-native-profile-launcher" setup-first-device
+```
+
+1. Confirm that you trust this desktop to show private details, then confirm
+   that you trust the configured authentication service and PAM policy.
+2. Enter the seven independently authorized SHA-256 values in order for
+   the renderer, credential host, prompt, worker, exec helper, `pam_unix`
+   module and `unix_chkpwd` helper. Each needs 64 lowercase hexadecimal
+   digits. If you lack an authorization, press Enter to cancel. Hashing
+   the installed files yourself cannot establish trust.
+3. Type `create` to start preparation. Until then, Enter at any question
+   cancels without writing a profile. Enter your local login password only
+   in the graphical prompt. Review slot 1 and choose **Create account**.
+4. Success leaves slot 1 locked and unselected. Keep
+   `~/.wobbegong-native-profile/profile.conf` and the adjacent database.
+   Use that configuration for [unlock](#open-an-existing-native-profile)
+   and recovery. Use the full path when a command asks for it.
+
+Setup finds the helpers beside the running launcher. It refuses elevated
+privileges, extra inherited descriptors and a pre-existing setup folder.
+It clears inheritable Linux capabilities. If interrupted after `create`,
+inspect the existing folder before retrying. Keep any files, even if you
+did not see a success message. Setup never resumes or replaces them.
+
+### Manual setup with a separate directory
+
+The command below uses the same standard service and seven independent
+authorizations. Run from the same type of Wayland login. Python 3 closes
+inherited file descriptors at launch, and `setpriv` from util-linux drops
+inheritable Linux capabilities.
 
 ```sh
 (
@@ -264,6 +307,35 @@ On a disposable Arch Wayland login, the creation prompt checked the test
 account's PAM password and waited for separate consent before creating its
 vault. The same account reopened through the recovery command and the desktop
 launcher. The verified setup used the explicit attempt service and PAM policy.
+
+## Open an existing native profile
+
+Use the full native tools on the device holding the profile and its keyring.
+Open **Wobbegong Native Profile** from the applications menu in the configured
+Wayland login, or run this in a private terminal.
+
+```sh
+"${WBG_NATIVE_RECOVERY_PREFIX:-$HOME/.local/wobbegong-native-recovery}/bin/wobbegong-native-profile-launcher" open-profile
+```
+
+1. Type `first` for the account made by guided setup, or `recovered` for a
+   replacement restored using the recovery menu. Each choice requires its
+   own device type in slot 1. For a different or multi-slot configuration,
+   enter its full native `profile.conf` path. Press Enter to cancel.
+2. Confirm your trust in this Wayland desktop and the local authentication
+   service. Supply the six independently authorized SHA-256 values for the
+   renderer, graphical prompt, worker, exec helper, `pam_unix` module and
+   `unix_chkpwd` helper. Type `open` to start the locked client.
+3. Choose **Refresh profiles**, select the slot, then choose **Unlock
+   selected profile**. Enter your local password only in the graphical
+   prompt. To enroll a replacement, select **Open account recovery** after
+   unlocking. The client closes before the recovery window opens.
+
+The guided command uses the installed programs and standard protected
+attempt service. It creates no extra configuration and saves no approvals.
+If the profile is unfinished, complete creation or recovery first. For a
+custom authentication configuration or private revocation delivery, use
+the explicit mode below. Browser accounts remain separate.
 
 ## Explicit authenticated existing-profile mode
 

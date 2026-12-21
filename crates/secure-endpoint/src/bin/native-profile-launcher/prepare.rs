@@ -85,7 +85,23 @@ fn document(arguments: &Arguments, handle: &[u8; 32]) -> Result<Zeroizing<Vec<u8
 }
 
 pub(super) fn run(arguments: &Arguments) -> Result<config::Configuration> {
+    config::parse(&publish_document(arguments, || Ok(()))?)
+}
+
+/// A guided setup can create a fresh private directory after authorization
+/// and retain the exact published bytes until the creation owner is pinned.
+pub(super) fn publish_document(
+    arguments: &Arguments,
+    initialize: impl FnOnce() -> Result<()>,
+) -> Result<Zeroizing<Vec<u8>>> {
     credentials()?;
+    // This checks/stages independently authorized bytes; it never executes them.
+    let _executable = LinuxClientExecutableV1::stage_authorized_local_build(
+        config::open_regular(&arguments.client)?,
+        arguments.authorized_digest,
+    )
+    .map_err(|_| ())?;
+    initialize()?;
     let directory = Directory::open(arguments.output.parent().ok_or(())?)?;
     let database = Directory::open(arguments.database.parent().ok_or(())?)?;
     let name = arguments.output.file_name().ok_or(())?;
@@ -93,12 +109,6 @@ pub(super) fn run(arguments: &Arguments) -> Result<config::Configuration> {
     disjoint(&directory, name, &database, db_name)?;
     directory.absent(name)?;
     empty_profile(&database, db_name)?;
-    // This checks/stages independently authorized bytes; it never executes them.
-    let _executable = LinuxClientExecutableV1::stage_authorized_local_build(
-        config::open_regular(&arguments.client)?,
-        arguments.authorized_digest,
-    )
-    .map_err(|_| ())?;
     let mut handle = Zeroizing::new([0_u8; 32]);
     getrandom::fill(&mut *handle).map_err(|_| ())?;
     let bytes = document(arguments, &handle)?;
@@ -124,7 +134,7 @@ pub(super) fn run(arguments: &Arguments) -> Result<config::Configuration> {
     })?;
     // A caller opening recovery immediately must use the exact document we
     // published. Do not reopen the path and select an unreviewed profile.
-    config::parse(&bytes)
+    Ok(bytes)
 }
 
 #[cfg(test)]

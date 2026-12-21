@@ -206,6 +206,11 @@ records the recovery and publication history.
   dismiss its notification while the dialog is open.
 
 - [ ] DAY-06 [blocked] Restart locked and reopen the same history. Recover a disposable account from a trusted device and show what cannot be recovered without one.
+  The [optional Linux tools](NATIVE_PROFILE_LAUNCHER.md#guided-first-device-setup)
+  can set up a new native profile and reopen an original or recovered one
+  with fresh authentication. Keep the original device and its keyring.
+  Browser vaults still use a separate account format. This route cannot
+  recover a browser account onto a different device.
 - [x] DAY-07 [released] Send a picture, GIF and small file. Preview, reopen and download the original bytes. Show a clear error if a copy is unavailable.
 - [x] DAY-08 [released] Collapse long encoded values to one line. Copy the full value deliberately and keep private codes out of logs and notifications.
 - [x] DAY-09 [released] Match browser pairing to Wobbegong’s saved theme from the first frame. Fall back to the system light or dark setting. Use the app’s typography, spacing and controls. Check automatic and manual pairing in both modes, including the transition into the app, for any bright flash.
@@ -1174,8 +1179,9 @@ separate native v1 carrier still needs production integration and review.
   per browser address. **Account and Vault** accepts a theme and a separate
   named accent. The pairing page reads both before the app loads. Chromium
   checked Inspector access at desktop, tablet and phone widths, and the
-  three accents across all four themes. A native desktop and more flexible
-  custom themes remain open.
+  three accents across all four themes. The full native tools now include
+  separate Setup, Open and Recovery menu entries. A daily native chat
+  client and more flexible custom themes remain open.
 
 - [ ] EXT-09 Measure idle CPU, memory and battery use. Reduce background work under load. Verify keyboard, screen-reader, touch, contrast, motion and localization support.
 

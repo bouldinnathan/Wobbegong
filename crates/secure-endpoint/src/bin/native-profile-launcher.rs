@@ -53,6 +53,16 @@ mod creation;
 
 #[cfg(all(
     target_os = "linux",
+    feature = "native-linux-profile-creation-ceremony-evidence",
+    feature = "native-linux-authentication-attempt-service-evidence",
+    feature = "native-device-recovery-desktop",
+    feature = "native-linux-core-unlock-composition-evidence"
+))]
+#[path = "native-profile-launcher/first_device.rs"]
+mod first_device;
+
+#[cfg(all(
+    target_os = "linux",
     feature = "native-linux-core-unlock-composition-evidence"
 ))]
 #[path = "native-profile-launcher/authentication.rs"]
@@ -136,10 +146,19 @@ async fn drive_supervisor(
 }
 
 #[cfg(target_os = "linux")]
-#[allow(clippy::too_many_lines)] // Keep source readiness, child transfer and borrowed owner lifetimes together.
 fn run(
     arguments: &config::Arguments,
     presentation: Option<&closure_feedback::Authorization>,
+) -> Result<(), ()> {
+    run_checked(arguments, presentation, None)
+}
+
+#[cfg(target_os = "linux")]
+#[allow(clippy::too_many_lines)] // Keep source readiness, child transfer and borrowed owner lifetimes together.
+fn run_checked(
+    arguments: &config::Arguments,
+    presentation: Option<&closure_feedback::Authorization>,
+    reviewed: Option<zeroize::Zeroizing<Vec<u8>>>,
 ) -> Result<(), ()> {
     use rustix::process::{getegid, geteuid, getgid, getuid};
     use tokio::{
@@ -156,7 +175,18 @@ fn run(
     if getuid().is_root() || getuid() != geteuid() || getgid() != getegid() {
         return Err(());
     }
-    let configuration = config::read_configuration(&arguments.config)?;
+    let configuration = if let Some(expected) = reviewed {
+        // Only the exact profile reviewed before the interactive prompts
+        // may reach this session. Never fall back to a different profile.
+        let mut file = config::open_regular(&arguments.config)?;
+        let current = config::format::read_document(&mut file)?;
+        if current != expected {
+            return Err(());
+        }
+        config::parse(&current)?
+    } else {
+        config::read_configuration(&arguments.config)?
+    };
     let roles = config::native_roles(&configuration);
     #[cfg(feature = "native-linux-live-private-revocation-evidence")]
     let private_revocation = arguments
@@ -388,6 +418,15 @@ fn help() {
         "Opt-in encrypted profile client; ordinary mode stays locked and production remains disabled.\nUsage: wobbegong-native-profile-launcher --config ABSOLUTE_FILE --authorize-client-sha256 INDEPENDENTLY_AUTHORIZED_HEX --trust-configured-wayland-desktop\nPrepare configuration only: wobbegong-native-profile-launcher --prepare-new-profile ABSOLUTE_NEW_CONFIG --client ABSOLUTE_CLIENT --wayland ABSOLUTE_SOCKET --database ABSOLUTE_NEW_DATABASE --authorize-client-sha256 INDEPENDENTLY_AUTHORIZED_HEX --trust-configured-wayland-desktop\nFor a replacement device, use --prepare-recovery-profile with the same options, then create an offer with wobbegong-device-recovery.\nPreparation never creates a database, accesses a keyring or launches a child. No downloads or automatic profile selection. Ordinary mode provides no fresh-human authentication. Explicit authenticated evidence mode can serve bounded conversation and message views; no mode enables production sending."
     );
     println!("{}", closure_feedback::USAGE);
+    #[cfg(all(
+        feature = "native-linux-profile-creation-ceremony-evidence",
+        feature = "native-linux-authentication-attempt-service-evidence",
+        feature = "native-device-recovery-desktop",
+        feature = "native-linux-core-unlock-composition-evidence"
+    ))]
+    println!(
+        "Guided native accounts: setup-first-device to create, open-profile to open an existing first or recovered device. Both require a trusted Wayland terminal, independently authorized native tools and an admitted authentication service."
+    );
     #[cfg(feature = "native-linux-core-unlock-composition-evidence")]
     println!("{}", authentication::USAGE);
     #[cfg(feature = "native-linux-live-private-revocation-evidence")]
@@ -416,7 +455,41 @@ fn main() -> std::process::ExitCode {
         let Ok(presentation) = closure_feedback::arguments(&mut values) else {
             return refused();
         };
-        if values.peek().is_some_and(|value| value == "--help") {
+        if let Some(command @ ("setup-first-device" | "open-profile")) =
+            values.peek().and_then(|value| value.to_str())
+        {
+            let opening = command == "open-profile";
+            values.next();
+            if values.next().is_some() || presentation.is_some() {
+                return refused();
+            }
+            #[cfg(all(
+                feature = "native-linux-profile-creation-ceremony-evidence",
+                feature = "native-linux-authentication-attempt-service-evidence",
+                feature = "native-device-recovery-desktop",
+                feature = "native-linux-core-unlock-composition-evidence"
+            ))]
+            return if opening {
+                first_device::open_profile()
+            } else {
+                first_device::invoke()
+            };
+            #[cfg(not(all(
+                feature = "native-linux-profile-creation-ceremony-evidence",
+                feature = "native-linux-authentication-attempt-service-evidence",
+                feature = "native-device-recovery-desktop",
+                feature = "native-linux-core-unlock-composition-evidence"
+            )))]
+            {
+                let action = if opening {
+                    "Opening a native profile"
+                } else {
+                    "First-device setup"
+                };
+                eprintln!("{action} requires the complete --native-profile-tools installation.");
+                return std::process::ExitCode::FAILURE;
+            }
+        } else if values.peek().is_some_and(|value| value == "--help") {
             values.next();
             if values.next().is_none() {
                 help();
