@@ -2605,6 +2605,10 @@ globalThis.document = {
     if (sel === ".relay-placement-report") {
       return findNodes(byId.get("message-timeline"), node => node.classList?.contains("relay-placement-report"));
     }
+    if (sel === ".dm-recipient-label") {
+      return ["search-dm-contact", "search-results-list", "attachment-share-contact", "pending-dms-list", "message-timeline"]
+        .flatMap(id => findNodes(byId.get(id), node => node.classList?.contains("dm-recipient-label")));
+    }
     return [];
   },
   addEventListener(type, fn) {
@@ -4877,6 +4881,22 @@ if (acceptInviteCalls.length !== 3 || acceptInviteCalls[2].alias !== "cara" ||
     byId.get("verify-contact-name").textContent !== "cara") {
   throw new Error("Accepting once should open safety verification for the new contact");
 }
+const duplicateNameWarning = byId.get("verify-name-warning");
+const renameNavigator = async alias => {
+  const result = await window.fetch("/api/v1/contacts/resolve", {
+    method: "POST", headers: { "X-Wbg-Ui-Request": "1", "Content-Type": "application/json" },
+    body: JSON.stringify({ address: "navigator@thedead.dog", alias }),
+  });
+  if (!result.ok) throw new Error("Could not update the other contact's display name");
+};
+if (duplicateNameWarning.textContent) throw new Error("A unique name needs no collision warning");
+await renameNavigator("  CaRa  ");
+await waitForUi(() => duplicateNameWarning.textContent.includes("Separate accounts"),
+  "An open verification must flag a matching name with different case and spaces");
+if (!duplicateNameWarning.textContent.includes("WBG0:peer_bob_99 · Unverified") ||
+    !byId.get("compose-verification").textContent.includes("WBG0:peer_bob_99")) {
+  throw new Error("Show the actual selected account before verifying or sending");
+}
 const peerSafetyCode = byId.get("verify-safety-input");
 const localSafetyCode = byId.get("verify-local-code");
 const safetyGroups = byId.get("verify-code-groups");
@@ -4888,7 +4908,7 @@ async function submitSafetyCode(value) {
   await byId.get("verify-contact-form").dispatch("submit");
 }
 function expectSafetyDialogCleared() {
-  if (!byId.get("modal-verify").classList.contains("hidden") || peerSafetyCode.value ||
+  if (!byId.get("modal-verify").classList.contains("hidden") || peerSafetyCode.value || duplicateNameWarning.textContent ||
       localSafetyCode.value || safetyGroups.children.length || safetyFeedback.textContent) {
     throw new Error("Closing verification must clear both codes, the comparison groups and feedback");
   }
@@ -4958,6 +4978,7 @@ await submitSafetyCode(exchangedCode.replaceAll("-", " "));
 await new Promise((r) => setTimeout(r, 60));
 
 if (contactVerifyCalls.length !== beforeCorrectedCode + 1 || contactVerifyCalls.at(-1).safety_code !== exchangedCode ||
+    contactVerifyCalls.some(call => call.contact_id !== "WBG0:peer_bob_99") ||
     !byId.get("btn-verify-contact").textContent.includes("Verified Shield")) {
   throw new Error("A corrected space-separated code must verify once in the daemon's canonical format");
 }
@@ -4967,6 +4988,13 @@ if (!composePolicy.textContent.startsWith("Verified contact ·") || byId.get("bt
 requireVerified.checked = false;
 await requireVerified.dispatch("change");
 expectSafetyDialogCleared();
+await byId.get("btn-open-search").click();
+const sameNameOption = id => byId.get("search-dm-contact").children.find(node => node.value === id)?.textContent || "";
+if (!sameNameOption("WBG0:peer_bob_99").includes("WBG0:peer_bob_99 · Verified") ||
+    !sameNameOption("WBG0:handle_navigator").includes("WBG0:handle_n…igator · Unverified")) {
+  throw new Error("Two matching display names must retain distinct IDs and independent verification in search");
+}
+await closeModalBtns[0].click();
 
 // 3. Verify consent-gated link unfurl (MUST NOT auto-fetch on input!)
 const linkInput = byId.get("compose-input");
@@ -5027,7 +5055,7 @@ const retryButtons = findNodes(dmTimeline, (node) =>
   node.tagName === "BUTTON" && node.textContent === "Retry delivery");
 const pendingCard = () => findNodes(dmTimeline, (node) => node.dataset?.messageId === "seed-pending-dm")[0];
 if (retryButtons.length !== 1 || !findNodes(pendingCard(), (node) => node === retryButtons[0]).length ||
-    dmRetryCalls.length) {
+    !retryButtons[0].getAttribute("aria-label")?.includes("WBG0:peer_bob_99") || dmRetryCalls.length) {
   throw new Error("Only an outgoing unconfirmed message with a saved packet should offer retry");
 }
 await retryButtons[0].click();
@@ -5153,6 +5181,10 @@ if (openPendingDms.disabled || pendingDmsModal.classList.contains("hidden") ||
     !collectText(pendingDmsList).includes("Storage and delivery are unconfirmed")) {
   throw new Error("A local forwarding attempt cannot promise storage or delivery");
 }
+if (!collectText(pendingDmsList).includes("WBG0:peer_bob_99 · Verified") ||
+    !pendingDmActions("Retry delivery")[0]?.getAttribute("aria-label")?.includes("WBG0:peer_bob_99")) {
+  throw new Error("Pending delivery must distinguish the original recipient from the other account");
+}
 const sendPendingReceipt = async (state, message_id = "seed-pending-dm") => {
   const result = await window.fetch("/api/v1/fixture/dm-receipt", {
     method: "POST", headers: { "X-Wbg-Ui-Request": "1", "Content-Type": "application/json" },
@@ -5190,6 +5222,10 @@ if (dmRetryCalls.length !== 2 || dmRetryCalls[1].path !== dmRetryCalls[0].path |
     !hasBadge(pendingDmsList, "Stored remotely") || !hasBadge(pendingCard(), "Stored remotely")) {
   throw new Error("Retrying an existing packet must preserve the storage acknowledgement");
 }
+await renameNavigator("navigator");
+await waitForUi(() => !collectText(pendingDmsList).includes("WBG0:peer_bob_99") &&
+  !pendingDmActions("Retry delivery")[0]?.getAttribute("aria-label"),
+  "Resolving a name collision should update the open list in place");
 await olderPendingDms.click();
 if (pendingDmRequests.at(-1)?.before !== pendingDmCursor ||
     !olderPendingDms.classList.contains("hidden") || pendingDmActions("Retry delivery").length ||

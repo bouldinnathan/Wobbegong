@@ -1098,7 +1098,11 @@ and the invited Beta review remain separate checks.
   phone retrieved a queued DM. The desktop reopened its original vault
   and received the reply while the phone was locked. Both senders received
   confirmations and each account retained four distinct messages once.
-  This covers browser revocation on the original host. Physical devices,
+  The shared client now warns when different accounts use matching
+  display names. With two such contacts, verifying one left the other
+  unverified. Search and pending delivery still identified the selected
+  account after a name change. This covers separate accounts and browser
+  revocation on the original host. Physical devices,
   replacement enrollment and lost-phone revocation remain open.
 
 - [ ] BETA-03 Verify operator setup, monitoring, backup, restoration and updates with an independent host. Use diagnostics that exclude private content.

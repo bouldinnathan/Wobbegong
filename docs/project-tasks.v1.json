@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T08:46:23Z",
+  "updated_at": "2026-12-21T08:48:13Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Linux 0.1.4-2 (ddaabf5) passed signed upgrades. Public feeds remain on v0.1.3 pending approval. A stopped encrypted chat snapshot matched the original and selected settings. Overwrite, launch and default selection failed safely. A snapshot excludes media files and cannot enroll a replacement."
+      "note": "Linux 0.1.4-2 (ddaabf5) passed signed upgrades. Public feeds remain on v0.1.3 pending approval. Same-name contacts stayed distinct through safety-code verification, search and pending delivery in the shared UI. A phone account is still separate from the desktop."
     },
     {
       "id": "B-02",

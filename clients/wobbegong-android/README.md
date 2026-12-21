@@ -38,6 +38,13 @@ Connecting later leaves the old code unchanged. If the recipient sees
 connect, revoke the old code and generate a new one. Compare the contact
 safety codes separately before exchanging private messages.
 
+If a friend sets up a separate phone account under a name you recognize,
+check which account you selected. The development client flags matching
+names and shows a short account ID. Compare all 60 safety digits with your
+friend over a trusted channel for each account. Verifying the desktop
+account does not verify the phone. Retrying an old DM still sends it to
+the original account.
+
 On older builds, leave **Relay host** blank at signup. Open **Chats → NET**
 to change modes or enter a router address. If **Restart now** is missing,
 return to the Android home screen and reopen Wobbegong after saving.

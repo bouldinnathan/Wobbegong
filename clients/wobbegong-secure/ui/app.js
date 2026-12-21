@@ -773,16 +773,84 @@
       return null;
     }
     const id = raw.contact_id || raw.account_id;
-    if (!id) {
+    if (typeof id !== "string" || !id) {
       return null;
     }
     return {
-      contact_id: String(id),
-      alias: String(raw.alias || shortId(String(id))),
-      safety_code: String(raw.safety_code || ""),
-      verified: Boolean(raw.verified),
+      contact_id: id,
+      alias: typeof raw.alias === "string" && raw.alias.trim() ? raw.alias : shortId(id),
+      safety_code: typeof raw.safety_code === "string" ? raw.safety_code : "",
+      verified: raw.verified === true,
       identity_pk: raw.identity_pk || null,
     };
+  }
+
+  // Aliases are display names. Keep all actions bound to the original account
+  // ID, including when a paired browser changes a name in an open dialog.
+  const sameNameIds = new Set();
+  const contactLabelsById = new Map();
+  const recipientLabels = new WeakMap();
+
+  function sameNameIdentity(contact) {
+    return contact && sameNameIds.has(contact.contact_id)
+      ? shortId(contact.contact_id) + (contact.verified ? " · Verified" : " · Unverified") : "";
+  }
+
+  function recipientName(id) {
+    const contact = contactLabelsById.get(id);
+    const identity = sameNameIdentity(contact);
+    return contact ? contact.alias + (identity ? " · " + identity : "") : shortId(id);
+  }
+
+  function bindRecipientLabel(node, contactId, render) {
+    node.classList.add("dm-recipient-label");
+    recipientLabels.set(node, { contactId, render });
+    render(contactLabelsById.get(contactId));
+    return node;
+  }
+
+  function refreshContactNames() {
+    const first = new Map();
+    sameNameIds.clear();
+    contactLabelsById.clear();
+    for (const contact of state.contacts) {
+      const id = contact.contact_id;
+      contactLabelsById.set(id, contact);
+      const name = contact.alias.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+      const previous = first.get(name);
+      if (previous && previous !== id) {
+        sameNameIds.add(previous);
+        sameNameIds.add(id);
+      } else {
+        first.set(name, id);
+      }
+    }
+    for (const node of document.querySelectorAll(".dm-recipient-label")) {
+      const binding = recipientLabels.get(node);
+      if (binding) binding.render(contactLabelsById.get(binding.contactId));
+    }
+    if (activeModal === el("modal-verify")) {
+      const contact = contactLabelsById.get(el("verify-contact-form").dataset.contactId);
+      if (contact) renderVerificationName(contact);
+      else closeModals();
+    }
+  }
+
+  function recipientOption(contact, alwaysShowId = false) {
+    const option = makeEl("option");
+    option.value = contact.contact_id;
+    return bindRecipientLabel(option, contact.contact_id, current => {
+      const identity = sameNameIdentity(current);
+      option.textContent = !current ? "Unavailable" : identity ? identity + " · " + current.alias :
+        current.alias + (alwaysShowId ? " · " + shortId(current.contact_id) : "");
+    });
+  }
+
+  function labelDmRetry(button, id) {
+    bindRecipientLabel(button, id, contact => {
+      if (sameNameIdentity(contact)) button.setAttribute("aria-label", "Retry delivery to " + recipientName(id));
+      else button.removeAttribute("aria-label");
+    });
   }
 
   function upsertContact(contact) {
@@ -793,6 +861,7 @@
     } else {
       state.contacts.push(contact);
     }
+    refreshContactNames();
     refreshWarningContacts();
   }
 
@@ -3234,6 +3303,8 @@
     clearImageLightbox();
     revokeAllObjectUrls();
     state.contacts = [];
+    sameNameIds.clear();
+    contactLabelsById.clear();
     state.dmAlerts = null;
     state.dmAlertUpdate = null;
     state.dmBlocks = null;
@@ -3500,6 +3571,7 @@
 
   function hideRemovedContacts() {
     state.contacts = state.contacts.filter(contact => !dmRemoved(contact.contact_id));
+    refreshContactNames();
     const evicted = new Set();
     for (const [key, entry] of state.decryptedMediaCache) {
       for (const [messageId, contactId] of entry.pagedSources || []) {
@@ -4180,6 +4252,7 @@
     applyDmAlerts(res.dm_alerts);
     applyDmBlocks(res.dm_blocks);
     state.contacts = rawList.map(normalizeContact).filter(contact => contact && !dmRemoved(contact.contact_id));
+    refreshContactNames();
     refreshWarningContacts();
     applyRelayCopyGoals(res.relay_copy_goals);
     applyRelayPlacements(res.relay_placements);
@@ -5535,9 +5608,7 @@
     select.replaceChildren(prompt);
     for (const contact of state.contacts) {
       if (contact.contact_id !== message.scope_id) {
-        const option = makeEl("option", "", contact.alias + " · " + shortId(contact.contact_id));
-        option.value = contact.contact_id;
-        select.appendChild(option);
+        select.appendChild(recipientOption(contact, true));
       }
     }
     select.value = "";
@@ -6703,7 +6774,7 @@
 
   function callAudience(roomId) {
     const id = callSettingId(roomId);
-    if (id.startsWith("dm-")) return "Direct call with " + resolveAuthorLabel(id.slice(3));
+    if (id.startsWith("dm-")) return "Direct call with " + recipientName(id.slice(3));
     for (const space of state.spaces) {
       const channel = space.channels.find(item => item.channel_id === id);
       if (channel || space.space_id === id) {
@@ -8293,6 +8364,9 @@
     note.classList.toggle("needs-verification", direct &&
       (dmBlocked(scope.id) || !state.contacts.some(c => c.contact_id === scope.id && c.verified)));
     note.textContent = direct ? contactPolicyLabel(scope.id) : "";
+    if (direct && sameNameIds.has(scope.id)) {
+      note.textContent += " Another account uses this name. Selected " + shortId(scope.id) + ".";
+    }
     const draft = direct && state.composeDrafts.get(scopeKey("dm", scope.id));
     if (direct) el("btn-send-message").disabled = Boolean(draft?.sending) || dmSendRestricted(scope.id);
     if (attachmentShare) updateAttachmentShareButton();
@@ -8439,7 +8513,8 @@
     if (id === state.account?.account_id) return "You";
     const contact = state.contacts.find(item => item.contact_id === id);
     if (!contact) return shortId(id) + " · Not in contacts";
-    return contact.alias + " · " + (contact.verified ? "Verified contact" : "Unverified contact");
+    return contact.alias + (sameNameIds.has(id) ? " · " + shortId(id) : "") +
+      " · " + (contact.verified ? "Verified contact" : "Unverified contact");
   }
 
   function renderCallRoster() {
@@ -11393,9 +11468,11 @@
 
   function buildPendingDmRow(message, receipt, view, before) {
     const row = makeEl("li", "pending-dm-item");
-    const label = resolveAuthorLabel(message.contact_id);
     const sent = new Date(message.created_at_ms).toLocaleString();
-    row.appendChild(makeEl("div", "", label + " · " + sent));
+    const heading = makeEl("div");
+    row.appendChild(bindRecipientLabel(heading, message.contact_id, () => {
+      heading.textContent = recipientName(message.contact_id) + " · " + sent;
+    }));
     const stage = receiptDetails(receipt, !message.retry, message.retry_held);
     const blocked = dmBlocked(message.contact_id);
     row.appendChild(makeEl("span", "receipt-badge receipt-" + receipt, stage.label));
@@ -11417,6 +11494,7 @@
     if (message.retry && !message.retry_held && !blocked) {
       const retry = makeEl("button", "btn btn-xs btn-secondary", "Retry delivery");
       retry.type = "button";
+      labelDmRetry(retry, message.contact_id);
       retry.addEventListener("click", () => requestDmRetry(message.message_id, message.contact_id, retry, () => {
         if (pendingDmsView === view && el("pending-dms-list").contains(retry)) {
           return loadPendingDms(view, before);
@@ -11889,6 +11967,7 @@
         const retry = makeEl("button", "btn btn-xs btn-secondary", "Retry delivery");
         retry.type = "button";
         retry.dataset.dmRetry = "";
+        labelDmRetry(retry, msg.scope_id);
         retry.classList.toggle("hidden", dmBlocked(msg.scope_id));
         retry.addEventListener("click", () => requestDmRetry(msg.message_id, msg.scope_id, retry, (scheduled) => {
           if (!scheduled) {
@@ -16258,6 +16337,13 @@
       top.appendChild(makeEl("span", "search-result-title", item.title));
       btn.appendChild(top);
       btn.appendChild(makeEl("div", "search-result-snippet", item.snippet));
+      if (item.scopeKind === "dm") {
+        const recipient = makeEl("div", "muted-note");
+        btn.appendChild(bindRecipientLabel(recipient, item.scopeId, contact => {
+          recipient.textContent = sameNameIdentity(contact) ? "DM with " + recipientName(item.scopeId) : "";
+          recipient.classList.toggle("hidden", !recipient.textContent);
+        }));
+      }
       btn.addEventListener("click", () => {
         if (timelineSearchMatches.includes(item)) return jumpToSearchResult(item);
       });
@@ -16408,11 +16494,7 @@
     openModal("modal-search");
     const input = el("search-query-input");
     clearTimelineSearch();
-    for (const contact of state.contacts) {
-      const option = makeEl("option", "", contact.alias);
-      option.value = contact.contact_id;
-      el("search-dm-contact").appendChild(option);
-    }
+    for (const contact of state.contacts) el("search-dm-contact").appendChild(recipientOption(contact));
     updateTimelineSearch("");
     input.focus();
   }
@@ -18784,6 +18866,15 @@
     }
   }
 
+  function renderVerificationName(contact) {
+    el("verify-contact-name").textContent = contact.alias;
+    const identity = sameNameIdentity(contact);
+    const warning = el("verify-name-warning");
+    const text = identity ? "Separate accounts use this name. You selected " + identity +
+      ". Compare all 60 digits for this account, even if you verified another one." : "";
+    if (warning.textContent !== text) warning.textContent = text;
+  }
+
   function openVerifyContactModal(contactId) {
     const contact = state.contacts.find((c) => c.contact_id === contactId);
     if (!state.unlocked || !contact?.safety_code) {
@@ -18795,7 +18886,7 @@
       return;
     }
     clearContactVerification();
-    el("verify-contact-name").textContent = contact.alias;
+    renderVerificationName(contact);
     el("verify-local-code").value = code;
     el("verify-code-groups").replaceChildren(...code.split("-").map((group) => makeEl("span", "", group)));
     el("verify-contact-form").dataset.contactId = contact.contact_id;
@@ -18807,6 +18898,7 @@
     pendingVerification = null;
     clearManualCodeCopy(el("btn-copy-safety-code"));
     el("verify-contact-name").textContent = "";
+    el("verify-name-warning").textContent = "";
     el("verify-local-code").value = "";
     el("verify-code-groups").replaceChildren();
     el("verify-safety-input").value = "";
@@ -19678,6 +19770,7 @@
         const c = state.contacts.find((item) => item.contact_id === contactId);
         if (c) {
           c.verified = true;
+          refreshContactNames();
         }
         closeModals();
         renderSidebar();

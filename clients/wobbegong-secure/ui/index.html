@@ -1267,16 +1267,17 @@
 
     <!-- Modal 4: 60-Digit Safety Code Verification -->
     <div id="modal-verify" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="verify-contact-title" tabindex="-1"
-      aria-describedby="verify-contact-help">
+      aria-describedby="verify-contact-help verify-name-warning">
       <div class="modal-header">
         <h3 id="verify-contact-title">Verify contact</h3>
         <button type="button" class="modal-close" aria-label="Close verification" data-close-modal>×</button>
       </div>
       <div class="modal-body">
         <p id="verify-contact-help" class="muted-note">
-          Compare all 12 groups with <strong id="verify-contact-name"></strong> in person or
+          Compare all 12 groups with <strong id="verify-contact-name" dir="auto"></strong> in person or
           over another channel you trust. Enter the 60 digits they give you.
         </p>
+        <p id="verify-name-warning" role="status" aria-atomic="true"></p>
 
         <div class="stack-form">
           <div class="inline-row">
@@ -1290,7 +1291,7 @@
         <form id="verify-contact-form" class="stack-form" autocomplete="off" novalidate>
           <label class="field-label" for="verify-safety-input">Code from your contact</label>
           <textarea id="verify-safety-input" class="field-input" rows="4" dir="ltr" inputmode="numeric"
-            spellcheck="false" aria-describedby="verify-code-feedback" required></textarea>
+            spellcheck="false" aria-describedby="verify-name-warning verify-code-feedback" required></textarea>
           <p id="verify-code-feedback" class="muted-note" role="status" aria-atomic="true"></p>
           <div class="inline-row">
             <button type="submit" id="verify-code-submit" class="btn btn-emerald">Verify</button>

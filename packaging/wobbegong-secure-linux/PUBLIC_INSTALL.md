@@ -758,6 +758,13 @@ Enable **Require verified contacts** to block new DMs and attachments to
 unverified contacts. The public build disables direct calls pending review.
 The original v0.1.2 launchers disabled additional relay discovery.
 
+If two contacts have the same display name, development builds show the
+selected account’s short ID and verification status during verification,
+search, sharing and delivery retries. Check all 60 safety digits with the
+person over a separate trusted channel for each new account. A familiar
+name or short ID alone cannot establish identity. Some lookalike names
+will not trigger the warning.
+
 To skip automatic connections once, quit the running app and use
 `/usr/bin/wobbegong --offline`. Reopen the normal menu entry to use a remote relay.
 Desktop clients need no inbound firewall rule.
