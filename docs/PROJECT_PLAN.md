@@ -29,14 +29,15 @@ requests when resolved. Keep device addresses, codes and keys out of this table.
 
 | Task or release | Who | Blocker | What would unblock it |
 | --- | --- | --- | --- |
+| v0.1.5 | Engineering | Publish the prepared development source | Push from a checkout with GitHub write access. Verify the published tree, then build and verify the signed Linux packages and notices on the release host before updating the feeds. |
 | MOB-02 MOB-04 MOB-05 MOB-08 MEDIA-03 | Owner | Connect a real GrapheneOS phone | Connect the test phone by USB or wireless debugging and approve ADB on the phone. Tell me when it appears as an authorized device. Physical checks include reboot, Wi-Fi to cellular handoff, discovery, battery and thermal limits, video formats and hardware decoding. |
-| MOB-01 MOB-03 MEDIA-13 | Owner | Provide an Android test VM or handset | Start a disposable Android or GrapheneOS guest with ADB access and a graphical session, or use the connected phone. This lets me exercise the file picker, notification permissions and update flow. A VM cannot establish physical power or radio behavior. |
 | MOB-01 | Owner | Select the Android trial signer | Identify the authorized signing environment and the previous signed APK if one exists. Keep the keystore and passwords there. A test device alone cannot authorize a signed release. |
 | DAY-01 MEDIA-06 | Owner | Two Linux desktops with real screens | Make two Linux test computers available for menu launch, vault reopening and screen capture permission loss. A graphical Ubuntu VM can separately help with Firefox Snap pairing. |
 | NET-07 STORE-13 BETA-03 | Owner | Independent router operators | Arrange willing operators for a private trial across separate storage and power supplies. Include an independent host for setup, backup and upgrade checks. Public recommendations still require the exposure review and load results. |
 | NODE-10 PROD-08 | Owner | Home Assistant and NAS test hosts | Provide a disposable x86-64 Home Assistant OS VM with Supervisor and a test NAS for installation and upgrade checks. State which of Home Assistant and Linux ARM64 should be qualified for release. |
 | PROD-01 PROD-05 | Owner | Independent review and incident owners | Identify the independent security reviewers and who will own signing, security reports and incident response before production. |
-| DAY-06 | Engineering | Browser account device recovery | Integrate device-bound enrollment with the regular client. A fresh browser can recover access on the original host, but the native Linux recovery tools use a separate profile. |
+| MOB-02 MOB-03 MOB-07 | Engineering | Live device link verification | Provide a reviewed connection to a pinned test router for linked ARM64 phones. Standard builds require loopback and the direct lab build is x86-64 only. On a physical GrapheneOS phone, scan the approval, separate account ID, encrypted updates in 1, 4 and 16 parts, router invitation and revocation. Check automatic paging, foreground and scheduled delivery, offline reading and reconnection without ADB on an approved network. |
+| DAY-06 MOB-07 | Engineering | One account on multiple devices | Repeat the 24-hour delivery check on independent physical hosts. Confirm the linked reply before starting the original, then check both desktops for duplicates. Repeat the emulator’s app vault rollback with a full physical phone backup after the owner and contact restart. Verify a physical Linux TPM. The single-disk cold boot without a TPM passed in KVM. |
 
 ### Linux v0.1.4 release
 
@@ -182,10 +183,10 @@ verified work in this plan, never elapsed effort or security assurance.
 | ROUTING | DM routing updates | NET-19 NET-20 NET-21 NET-22 NET-23 NET-28 NET-24 NET-25 NET-13 NET-14 NET-26 NET-27 NET-16 NET-17 NET-18 NET-10 NET-07 NET-12 |
 | PATCH | Linux v0.1.3 trial | NET-19 NET-20 NET-21 NET-22 NET-23 NET-28 NET-25 DAY-09 NET-01 NET-06 REL-07 REL-08 REL-10 REL-11 REL-12 REL-20 |
 | LINUX | Linux install and update | REL-13 REL-14 REL-15 REL-16 REL-18 REL-20 |
-| DAILY | Daily usability | DAY-01 DAY-09 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 |
+| DAILY | Daily usability | DAY-01 DAY-09 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 MOB-02 MOB-07 DAY-06 REL-03 |
 | RELEASE | Linux release v0.1.2 | DAY-01 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 REL-01 REL-02 REL-04 REL-09 REL-17 NET-02 NET-08 DAY-07 DAY-08 MEDIA-06 REL-16 REL-19 |
 | NETWORK | Networking | ROUTING NET |
-| MOBILE | GrapheneOS and mobile | MOB |
+| MOBILE | GrapheneOS and mobile | MOB-02 MOB-07 MOB |
 | INFRA | Infrastructure | NODE STORE |
 | FULL | Full project | ALL |
 | READY | Production readiness | BETA PROD |
@@ -226,6 +227,25 @@ records the recovery and publication history.
   with fresh authentication. Keep the original device and its keyring.
   Browser vaults still use a separate account format. This route cannot
   recover a browser account onto a different device.
+  The regular client now stores a separate account-signed [local device
+  key](../clients/wobbegong-secure/README.md#local-device-id-in-development-builds)
+  in development builds. It keeps the existing WBG0 account and contact
+  identities. The key lives in the same vault as the account secret.
+  Prioritize one account on multiple devices (MOB-02 and MOB-07). Keep
+  independent keys and verify device authorization and revocation before
+  delivering messages. Clone detection is optional follow-up work.
+  A confirmed device can [read selected conversations](../clients/wobbegong-secure/README.md#copy-selected-text-history)
+  offline. The [Linux inbox preview](../clients/wobbegong-secure/README.md#receive-ordinary-texts-while-the-desktop-is-off)
+  adds temporary access to new texts from one verified contact. Restoring
+  the account still requires the original device.
+- [ ] DAY-10 Optional follow-up — Detect a cloned vault trying to reuse an enrolled device’s identity. Warn the owner and stop unsafe sends without blocking a separately enrolled device on the same account.
+  Use a disposable account on two independent hosts. Try the copied vault
+  while the original is active and again after an offline interval. Verify
+  that revoking the affected device prevents both copies from sending
+  new messages after a restart or restore.
+  Confirm that pairing another browser on the original host raises no
+  clone warning. Document what can be detected only after reconnecting
+  and how the owner can safely recover access.
 - [x] DAY-07 [released] Send a picture, GIF and small file. Preview, reopen and download the original bytes. Show a clear error if a copy is unavailable.
 - [x] DAY-08 [released] Collapse long encoded values to one line. Copy the full value deliberately and keep private codes out of logs and notifications.
 - [x] DAY-09 [released] Match browser pairing to Wobbegong’s saved theme from the first frame. Fall back to the system light or dark setting. Use the app’s typography, spacing and controls. Check automatic and manual pairing in both modes, including the transition into the app, for any bright flash.
@@ -539,20 +559,1846 @@ their own router settings or silently weakening their privacy choices.
 
 ## MOB | 3. GrapheneOS alongside networking
 
-Start with the physical GrapheneOS handset and a known Linux router. Deliver
-a signed messaging build before broad Android work. This can proceed while
+Stock Android and GrapheneOS share [one Android app](../clients/wobbegong-android/README.md#try-an-existing-account-on-an-android-phone).
+Start with one account on two independently keyed installations. Exercise
+the link and delivery workflows on Linux and the emulator before qualifying
+a physical GrapheneOS handset. Deliver a signed messaging build before
+broad Android work. This can proceed while
 NET is active. Neither automatic public discovery nor a storage market is
 needed for the phone trial.
 
 The development [Android foreground trial](../clients/wobbegong-android/README.md#connect-a-phone-to-a-known-linux-router)
 can opt into a pinned router after a restart. The daemon test used a second
-loopback address and two separate accounts. Signing, physical device testing,
-desktop enrollment and background delivery remain open.
+loopback address and two separate accounts. Trial signing, physical device
+testing and background delivery remain open.
+
+The disposable GrapheneOS emulator is reachable through ADB on its host.
+Android 17 (API 37, x86-64) booted with Vanadium WebView and resolved
+the system file picker for opening and saving files. Use a test APK for
+the app checks in MOB-01, MOB-03 and MEDIA-13. Physical phone checks remain open.
 
 - [ ] MOB-01 Ship a signed Google-independent APK with version detection, an authenticated update path and failed-update recovery.
-- [ ] MOB-02 Enroll a real GrapheneOS device by QR code. Confirm both devices, recover selected history and revoke a lost device.
-- [ ] MOB-07 Sync contacts and authorized conversations with the desktop. Send and receive with the desktop switched off and recover missed messages exactly once.
+- [ ] MOB-02 [implemented] Link a real GrapheneOS phone to the same account as the desktop by QR code. Confirm both devices, recover selected history and revoke a lost device.
+  The [shared client preview](../clients/wobbegong-secure/README.md#link-a-second-device-in-the-app-preview)
+  and [Linux CLI](../clients/wobbegong-secure/README.md#link-a-second-device-in-the-linux-preview)
+  use the same signed requests and approvals. The app asks for the owner's
+  passphrase before approving a device and can renew an expired request.
+  **Show device ID separately** displays eight groups and a separate QR
+  code on the new device. The original desktop accepts the typed groups
+  or a trusted reader’s text and asks for a full comparison after a scan.
+  Two Chromium profiles on disposable Ubuntu verified the QR contents,
+  reset of confirmation after a request edit, rejection of a mismatched
+  ID and removal of the ID code after linking.
+  On Android, [scan the account ID separately](../clients/wobbegong-android/README.md#scan-a-desktop-approval-or-revocation)
+  from the original desktop. The phone asks for a full ID comparison
+  before confirmation. On disposable Ubuntu, two Chromium profiles and
+  an independent QR reader verified the separate account code, clearing
+  it on close, confirmation, restart and revocation. The vault rejected
+  another valid account ID and kept the request usable. Java and UI
+  checks rejected swapped codes and stale scans. GrapheneOS 17 emulator
+  APK `88274e24de25` displayed separate request and device ID codes
+  decoded by a local reader. Its installed scanner accepted the desktop
+  approval and separate account ID from injected QR images. Optical
+  capture on a physical phone remains open.
+  After sharing history, the desktop can show a [separate router invitation](../clients/wobbegong-android/README.md#scan-the-shared-router).
+  Scanning fills an empty router field for shared sync or inbox setup.
+  The phone also accepts a router invitation for selected active
+  inboxes or a reply in one ready chat. UI checks rejected stale
+  grants, changed selections and scans that would clear a draft.
+  On GrapheneOS 17 emulator APK `ef7b56e638d2`, the driver opened
+  the camera after renewal and fed the desktop QR image to the
+  installed decoder. The reply form cleared its previous passphrase
+  and consent. The contact confirmed the send using the scanned
+  route. Optical capture and grouped inbox scans remain open.
+  Java and UI checks rejected malformed addresses and keys, a changed
+  device or chat selection, and scans for unrelated actions. Confirming
+  still requires a passphrase and fresh consent.
+  The desktop shows one QR display at a time. In a focused Chromium
+  check at 320 and 375 pixels wide, switching stopped paging and
+  reopening the copy returned to part one. The complete router address
+  and key fit without scrolling.
+  **Confirm and request a one-time copy** prepares an update request
+  only after the link succeeds. A focused Linux test rejected another
+  account and a replay, then imported the requested device list.
+  Link-only confirmation stays the default. Two Chromium profiles
+  checked the first request QR, the original desktop’s selection of
+  just that device, and replacement of the request after restart.
+  GrapheneOS 17 emulator APK `1b9cf6838f4b` requested the first
+  copy during confirmation. The original desktop selected only that
+  device, then the phone imported the two chosen contacts.
+  **Reopen pending request** retrieves the same signed code on the
+  linked device. A focused Linux check covered replacement, wrong
+  passphrase, contact-bound continuation, the original 15-minute
+  deadline, failed and successful import, and revocation. UI checks
+  kept a pasted copy intact, cleared a mismatched contact and hid the
+  previous QR while a replacement request was being made. In two
+  Chromium profiles on disposable Ubuntu, the linked device reopened
+  the exact first request after restart, then requested and imported
+  a replacement. GrapheneOS 17 emulator APK `1a4518fd9aa5` reopened the
+  same signed two-chat request after a forced restart.
+  **Continue pending update** points back to an unused
+  request after restart. The linked directory returns only its deadline.
+  Focused Linux and UI checks covered expiry, clearing the code and QR,
+  and removal of the reminder after import. On GrapheneOS 17 emulator
+  APK `97941a8ec146`, the reminder reopened the same request. The phone
+  decoded 16 encrypted frames and the separate router invitation from
+  injected desktop images. The scanned router worked over ADB reverse.
+  After interrupted sync and restart, each selected chat held its 15
+  expected texts in order, once. The QR display switching and wrapping
+  changes above came after this build.
+  [Revoking a link](../clients/wobbegong-secure/README.md#revoke-a-device-link)
+  on the original vault blocked reapproval after restart and left another
+  device approved in a three-store Linux CLI test. A linked device can
+  verify a signed notice manually or during shared history sync. The Linux
+  CLI transferred selected verified conversations using a signed, expiring
+  request. A different device and a repeat import were rejected. The
+  [device list](../clients/wobbegong-secure/README.md#check-a-device-list-after-restoring-a-backup)
+  can also be updated without replacing saved history. A two-profile
+  Chromium test on disposable Ubuntu decoded the request, approval
+  and revocation QR codes, reopened the linked profile, imported the
+  signed device list and applied the withdrawal. The
+  [installed Android test](../clients/wobbegong-android/README.md#test-a-linked-inbox-on-a-disposable-x86-64-emulator)
+  decoded the emulator’s QR with an external reader, confirmed the link,
+  imported a verified conversation, reopened after backgrounding and
+  applied a signed revocation. Reopening the link still showed it as
+  revoked and hid the inbox and history. The [Android scanner](../clients/wobbegong-android/README.md#scan-a-desktop-approval-or-revocation)
+  fills the approval or revocation field for review. APK `476cfa9ef1d4`
+  received camera frames on the GrapheneOS emulator and stopped on
+  backgrounding. The driver fed desktop QR images to the installed
+  decoder and verified both forms through confirmation. Check optical
+  capture from a real screen and independent delivery on a physical phone.
+- [ ] MOB-07 [implemented] Use one account on multiple devices. Sync contacts and authorized conversations. Send and receive with the desktop switched off and recover missed messages exactly once.
+  **Current preview.** Standard Android builds need a loopback test
+  router for linked inboxes. For a phone, keep ADB reverse and the
+  router on a host that stays up when the original desktop shuts down.
+  Keep the original vault on the desktop. Link each
+  fresh installation separately, [share selected chats](../clients/wobbegong-secure/README.md#set-up-shared-history-in-the-app)
+  and [approve an inbox](../clients/wobbegong-secure/README.md#set-up-the-linked-inbox-in-the-linux-app)
+  per contact and device for delivery while the desktop is off. History
+  sync needs the original unlocked. Inbox access expires and requires
+  renewal. Contacts can keep delivering queued copies until they receive
+  a revocation or the grant expires. On Linux and the GrapheneOS emulator,
+  restoring just the linked database keeps the device locked if its
+  encrypted withdrawal survives. [Link this device again](../clients/wobbegong-secure/README.md#link-this-device-again-after-revocation)
+  requests a fresh ID and requires new approval.
+
+  **Restoring the entire app vault.** On the GrapheneOS 17 emulator,
+  [`--restore-profile`](../clients/wobbegong-android/README.md#test-a-linked-inbox-on-a-disposable-x86-64-emulator) restored
+  old saved messages and a locally confirmed link. After the owner and
+  contact restarted, a new contact text reached the owner alone. A reply
+  from the restored phone stayed pending and reached neither desktop.
+  The inbox had time left. Shared history sync locked the phone again
+  and the lock held through an offline restart. This used ADB reverse
+  with both Linux apps on one Ubuntu host.
+
+  **Still open.** Verify delivery and catch-up on a physical GrapheneOS
+  phone without ADB, repeat the full day on independent hosts and check
+  that a full phone restore cannot resume delivery after revocation. See the
+  [active blockers](#active-blockers) for the hardware checks.
+
+  [Use an existing account on this device](../clients/wobbegong-secure/README.md#link-a-second-device-in-the-app-preview)
+  appears above the account forms when the original vault is absent.
+  Pressing Enter in the device passphrase field reopens the directory
+  without showing messages. Enter in the confirmation field requests a
+  new link. Chromium checked both actions and the minimum length. The
+  UI test confirmed that opening the panel clears the signup passphrase
+  and cancels an unfinished router preview before it can create an account.
+  Private inbox clients can now open a blank device sign-in on startup.
+  The hint reports the presence of saved link files only. Unlocking
+  still checks whether the link is pending, confirmed or revoked.
+  At 375 pixels, Chromium on Linux reopened a pending profile without
+  displaying either ID. An ordinary paired browser received no hint.
+  The Android UI fixture checked that a saved profile hides first-time
+  enrollment, a manual close survives refresh and an original vault
+  takes precedence. The installed GrapheneOS 17 emulator app on
+  `89d3f77a06db` reopened the blank sign-in after a cold restart
+  with enrollment hidden, the passphrase field focused and both
+  IDs and saved texts hidden.
+  Enrollment now precedes saved-message controls. A UI check created
+  and closed a pending request before status refresh, then reopened a
+  blank sign-in with no request code or ID. Both private clients hid
+  enrollment. An ordinary browser received no saved-link hint.
+  Pending links show the deadline from the signed request. At 899
+  seconds reopening kept the same ID. At 900 seconds renewal changed
+  the ID and the vault rejected the original approval. The UI clock
+  check hid the expired codes, cleared the passphrase and returned to
+  sign-in without submitting a request.
+  **Read saved activity** is available during normal private Linux and
+  Android sign-in, even without an alert. The UI fixture checked both
+  clients and denied the shortcut in a generic browser. At 320, 375 and
+  1024 pixels, Chromium kept Enter on the directory and exposed the
+  separate text and reply options on demand without horizontal overflow.
+  If more than one chat has updates, select a chat first. When it has
+  both new texts and unseen linked replies, **Read oldest activity**
+  opens the page with the earlier reminder. The UI check covered a
+  second page and an unread chat left alone. A Linux router test with
+  two saved chats rejected missing, stale and conflicting selections
+  and opened the chosen chat offline without clearing the other one.
+  On the GrapheneOS 17 emulator, APK `ef7b56e638d2` hid both account
+  forms, cleared the signup passphrase and linked the phone to the
+  existing account. The phone reopened the link after importing history.
+  [Share linked replies while the original is off](../clients/wobbegong-secure/README.md#share-linked-replies-while-the-original-is-off)
+  requires a separate choice for 15 minutes, 24 hours or 24 hours plus
+  15 minutes from the request. Setup always closes after 15 minutes.
+  Each participating inbox requires
+  matching consent from the linked device, original and contact for the
+  same signed device list, conversation and router. The contact queues a
+  copy and the receiving device verifies the original approval and the
+  sending device’s signature. A four-profile Linux check with the original
+  closed delivered a 2,048-byte reply to the opted-in tablet. The ordinary
+  inbox and the device on another router received no copy. Checks covered
+  replay, restart, a held draft, expiry, revocation and a deletion before
+  the first full sync. The tablet discarded a reply already in transit
+  when it learned of the phone’s revocation before the contact did.
+  Receiving devices label a verified reply **You · Another linked device**.
+  The label stays local. Linux checks covered signed copies arriving
+  before and after history, restart, replay, edits and deletion. UI checks
+  kept the label on the correct outgoing text when reopening a saved page.
+  **Read linked replies** opens the oldest unseen verified reply on the
+  selected device. The encrypted vault keeps reminders across restarts
+  until their page opens or a signed update removes the verified copy.
+  Incoming unread counts stay separate.
+  [Reopen and read linked replies](../clients/wobbegong-secure/README.md#find-a-saved-conversation)
+  uses one passphrase when only one chat has unseen linked replies.
+  The vault checks the selection again while opening the page. Linux
+  checks covered stale reminders, conflicting choices and preserving
+  incoming texts. UI checks covered both private clients, two chats
+  with the same name and a sealed copy opened on first unlock.
+  On the GrapheneOS 17 emulator with APK `ef7b56e638d2`, the first
+  offline unlock opened the linked Linux reply and cleared its
+  reminder. Only that reply carried the other-device label.
+  Linux checks with the lab feature enabled saved a verified reply once,
+  kept a draft queued and suppressed repeat reminders on replay.
+  On the GrapheneOS 17 emulator, [lab APK `f81fc1dcf598`](../clients/wobbegong-android/README.md#previous-test-build-results)
+  saved a Linux reply automatically with the original app closed. The
+  reminder survived two offline unlocks and cleared when the page opened.
+  The phone received a later contact text over Wi-Fi and restarted
+  without duplicates. Linux removal paused
+  sharing. The phone renewed access and sent again. The test used a
+  private pinned router, day-long grants exercised immediately and
+  no manual job start. Physical verification remains open.
+  In [a saved chat](../clients/wobbegong-secure/README.md#use-the-inbox-from-a-saved-conversation)
+  or contact search, **Wait for texts** prepares a receive-only check
+  for just that chat on its saved router. Focused UI checks covered
+  expiry, clearing old consent and keeping other chats unselected.
+  After a single send or check, the same shortcut keeps the router
+  used for that exchange. UI checks rejected a changed contact or
+  router, ignored a different saved route and required fresh consent.
+  The reviewed conversation stays visible during a single-chat wait.
+  Focused UI checks covered a saved page, a sent reply, clearing on
+  contact or router changes and replacing the page with the new result.
+  **Write a message** and **Reply from this device** can also offer
+  the matching history router for one active inbox after reopening.
+  The UI check kept the saved page and draft together, required fresh
+  consent for sending or queuing and blocked expired or paused access.
+  Changing recipients cleared the draft. GrapheneOS 17 emulator APK
+  `390a9594adfd` sent a direct reply from the directory and retained
+  the saved page when choosing a router for a different chat offline.
+  **Send and wait** uses one confirmation for one linked reply. Only a
+  verified receipt starts a receive-only wait on the same pinned router.
+  A Linux TCP check with the original locked received an answer sent
+  nine seconds later. The reopened original showed the question and
+  answer once each. A silent router did not extend the send. Focused
+  UI checks covered the one-time choice and keeping drafts separate.
+  The same late answer passed on the GrapheneOS 17 emulator with
+  APK `c9240ca14f73`. The phone and both desktops showed it once.
+  In the Android lab client, [request background checks after sending](../clients/wobbegong-android/README.md#check-linked-inboxes-while-the-app-is-closed)
+  for the same chat with one passphrase entry. A verified delivery
+  and a ready inbox are required before Android can offer **Close and
+  check**. Focused Linux and UI checks covered a single recipient,
+  missing receipts, queued drafts and a separate foreground wait.
+  GrapheneOS 17 emulator APK `f81fc1dcf598` showed the prompt after
+  the contact confirmed a reply. The phone closed without a second
+  foreground check, read the next text offline and reconnected without
+  duplicates. Revocation held after reopening.
+  An updated device also [pauses sends and retries](../clients/wobbegong-secure/README.md#resume-replies-after-a-device-list-change)
+  under the old sharing approval. Linux checks verified that a delayed
+  receipt leaves the next draft unsent, reviewed drafts survive renewal
+  and ordinary inboxes still work. A contact that has not received the
+  revocation may still deliver previously queued messages.
+  The [owner review](../clients/wobbegong-secure/README.md#review-inbox-approvals-on-the-original-desktop)
+  distinguishes earlier device lists from the latest recorded list.
+  Linux verified overlapping approvals and expiry. The owner can prepare
+  a list-only update from the review or **Manage device…**. A successful
+  shared history sync can replace that manual transfer. A Linux check
+  linked a tablet, then synced an unchanged chat on the phone. The phone
+  saved the new signed list and the tablet gained no chats or subscriptions.
+  **Review affected inboxes** lists paused chats first after sync, import
+  or reopening the link. UI checks covered another affected chat, stale
+  shortcuts and opening the directory without sending.
+  Both [request reviews](../clients/wobbegong-secure/README.md#review-a-request-on-either-desktop)
+  flag an earlier device list before the owner tries to approve sharing.
+  The updated linked device refuses to resend an old sharing request.
+  Linux verified a mixed review, a fresh renewal after missed setup and
+  continued access to the pending confirmation after a second change.
+  [Pending renewals](../clients/wobbegong-secure/README.md#use-private-renewal-codes)
+  distinguish the 15-minute approval window from the confirmation deadline.
+  A retry after restart keeps the same duration and sharing choice. Linux
+  and UI checks rejected expired, replaced and stale sharing requests,
+  kept confirmation available and required fresh consent for discard.
+  On the GrapheneOS 17 emulator, APK `bb84006a538b` retried a missed
+  request after both apps restarted. The phone kept the original deadline
+  and duration, received confirmation and replied with the original app
+  closed. Revocation held after another restart.
+  Saved chats distinguish a sharing request from an established inbox.
+  The original shows the sharing deadline separately, and the contact
+  can [compare accepted inboxes](../clients/wobbegong-secure/README.md#review-delivery-devices)
+  for the same chat. The review shows the earlier deadline for matching
+  pairs and flags different routers or signed device lists. Linux checks
+  excluded ordinary and expired inboxes and removed a revoked device
+  from the comparison. UI checks covered each mismatch, reopening with a
+  pending draft and clearing the label on renewal.
+  Simulated Linux clocks verified unequal day windows in both directions
+  and delivery after 24 hours with extended grants. The earlier deadline
+  stopped queued copies and a late arrival was discarded. Checks also
+  covered mismatched sharing consent at the same duration and switching
+  sharing on and off by confirmed renewal.
+  Over Ubuntu loopback TCP the phone disconnected
+  before the tablet checked. With the original locked the tablet received
+  three incoming texts and the outgoing reply once. Only the three
+  incoming texts counted as unread.
+  The [two-device emulator check](../clients/wobbegong-android/README.md#test-a-linked-inbox-on-a-disposable-x86-64-emulator)
+  passed for 15-minute sharing with GrapheneOS 17 APK `24c571726cf8`.
+  APK `bb84006a538b` passed with 24 hours plus 15 minutes on the phone
+  and 24 hours on linked Linux. The contact saw the earlier deadline on
+  both rows. This checked consent and delivery immediately.
+  The original exited. Each sender stopped before the other device
+  collected its reply. After a cold app restart and a repeated check,
+  the phone showed both replies as outgoing exactly once. Only the Linux
+  reply carried **You · Another linked device**. The contact and
+  reopened original each showed both texts once. After Linux was revoked,
+  the owner prepared a [list-only update](../clients/wobbegong-android/README.md#resume-sharing-after-adding-or-removing-another-device)
+  from the earlier approval. The phone opened **Review affected inboxes**,
+  retained both texts once without a history copy and could still receive
+  while sending was paused. After renewal without sharing, the next phone message
+  appeared once on both desktops. This used ADB reverse and one Linux
+  host. Physical devices and independent networks remain open.
+  [Request ongoing history sync](../clients/wobbegong-secure/README.md#set-up-shared-history-in-the-app)
+  during confirmation for one chat or two to four chats. The original
+  desktop opens a review for the approved device with no contacts
+  selected. In Chromium, the owner chose one verified chat, authorized
+  sharing and set up inbox access separately. Focused Linux checks
+  rejected conflicting choices and a group grant for a single request.
+  History import alone gave no inbox access.
+  On the GrapheneOS 17 emulator, APK `1a4518fd9aa5` requested two chats
+  during linking. After restarting before approval, during catch-up
+  and after sync, the phone showed only the two selected chats, each
+  with its 15 expected texts in order and no duplicates. This run used
+  ADB reverse and stopped at the separate inbox setup form.
+  The desktop offers [encrypted updates by QR](../clients/wobbegong-android/README.md#scan-an-encrypted-update)
+  for 1 KiB, 4 KiB and 16 KiB sealed copies. Larger updates still use
+  paste. **Play parts automatically** cycles through four or sixteen
+  codes for up to 40 seconds. Focused Rust and Java checks covered all
+  frame positions, out-of-order scans, repeats and mixed copies.
+  UI checks covered manual override, wraparound and closing the panel.
+  GrapheneOS 17 emulator APK `1b9cf6838f4b` imported sixteen desktop
+  QR images through its installed decoder. A longer message appeared
+  once in the intended chat and was absent from the second chat.
+  The same run passed offline replies, retry after restart, routed
+  renewal and revocation over ADB reverse.
+  The driver advanced the frames manually. Test hands-free paging
+  and focus on a physical phone.
+  A local check rendered synthetic copies from Rust through the desktop
+  canvas code and recovered the same bytes with the Android decoder.
+  A signed device list and a short conversation fit the QR transfer.
+  Java rejected mixed parts and the UI ignored stale scans. On the
+  GrapheneOS 17 emulator, APK `88274e24de25` imported two contacts
+  from one QR and shared history from four. Each scan filled the field
+  before passphrase entry and confirmation. The driver opened the camera
+  and supplied the desktop images to the installed decoder. The same
+  run checked offline replies, receive-only collection, group renewal
+  and revocation using ADB reverse. Optical capture from a real screen
+  remains open.
+  **Reopen last chat** opens the latest saved page with one device
+  passphrase, even offline. Only the linked device remembers the
+  selection. Ordinary reopen keeps all messages hidden. Removing the
+  local chat clears the shortcut. Linux tests covered a newer transfer
+  for a different chat, page boundaries and revocation. On disposable
+  Ubuntu with the router stopped, the phone service kept the other
+  chat's unread reminder and rejected conflicting shortcuts. On the
+  GrapheneOS 17 emulator, APK `446b679408d1` reopened the second chat
+  after a forced stop and displayed its reply once. The first chat
+  retained its unread text until the phone opened it separately.
+  Linux clients used `479390bb4c59` over ADB reverse. The original
+  desktop app was closed and the host stayed on.
+  **Continue in this chat** returns to the passphrase field. Pressing
+  Enter then opens the oldest unread activity in that chat. The UI check
+  preserved the other chat’s count and rejected a stale shortcut after
+  switching chats. In the offline reader form at 375 pixels, Chromium
+  selected incoming texts, linked replies or mixed activity as appropriate.
+  Resetting the reader restored the latest-page default. On GrapheneOS
+  17 emulator APK `8f33b6aa9188`, 101 new texts spanned three pages.
+  After the driver removed the router mapping, Enter in the WebView
+  opened the middle 50. The newest 50 stayed unread until opened.
+  The saved reader offers **Select next unread chat** and shows
+  **Delivery unknown** for the current contact, including beside the
+  reply field. A 375-pixel Chromium fixture on Ubuntu verified contact
+  switching, single-page sync access, warnings and the switch from
+  request retry to renewal at the deadline. Focused UI checks kept
+  unread counts intact, cleared the old page and passphrase and
+  rejected stale retries without sending. The directory and reader now
+  count unseen linked replies separately from new incoming texts.
+  The UI check covered continuing in a chat with only linked replies
+  and switching to another such chat without opening it.
+  On the GrapheneOS 17 emulator,
+  APK `b3ff72c8b5a4` opened the first of two unread chats after renewal.
+  Selecting the next cleared the page and kept its reminder until the
+  user opened it. Each chat showed its own text once. Saved-page retry
+  and inline delivery warnings still need a direct Android check.
+  The linked inbox keeps [new text counts](../clients/wobbegong-secure/README.md#find-a-saved-conversation)
+  across restarts. A group check leaves each chat's reminders in place.
+  Opening a saved page clears only its incoming texts on that device.
+  Focused Linux tests covered restart, duplicate delivery, another device,
+  recent and full history updates and page boundaries. **Read new texts**
+  opens the page containing the oldest unopened text. After restart,
+  a Linux test found the first of 51 texts in a signed recent copy on
+  page two and the other 50 in the live inbox on page one. A stale
+  shortcut opened nothing. The UI check verified the selected chat,
+  first **New** label and remaining count. GrapheneOS 17 emulator APK
+  `752310bdddf5` showed both chat shortcuts after a group check. Opening
+  one chat and force-stopping the app left only the other shortcut.
+  **Read new texts** opened that chat and marked the expected text once.
+  **Reopen and read new texts** uses one passphrase entry when only one
+  chat has new texts. In the Linux phone service on disposable Ubuntu,
+  with the router stopped, two unread chats stayed closed. After one
+  was read separately, ordinary reopen preserved the other reminder.
+  The shortcut opened the remaining text once. The 51-text check left
+  50 reminders after opening the oldest new text. Focused UI checks
+  covered selection, focus and clearing the passphrase. On the
+  GrapheneOS 17 emulator, APK `94043194d203` reopened after a forced
+  restart and marked the only unread text once in the correct chat
+  with one passphrase entry. After both inboxes renewed, the shortcut
+  showed two unread chats without displaying their messages. Opening
+  each chat separately showed its own new text once.
+  Group history and inbox checks can now [open the only unread chat
+  in the selection](../clients/wobbegong-secure/README.md#find-a-saved-conversation)
+  with one passphrase entry. The option resets after each check.
+  Linux checks covered three chats, ambiguous choices, an unread chat
+  outside the group and receive-only checks with a pending reply.
+  When a group check opens a chat, **Browse saved pages** keeps its
+  position. A ready inbox also offers **Reply in this chat** and
+  **Wait for texts** beneath the messages. The Linux service opened
+  the second chat at the oldest of 51 missed texts. The UI fixture
+  kept only that chat’s messages and router in the reply form, required
+  fresh consent and left another inbox’s queued reply alone. The
+  GrapheneOS 17 emulator showed both actions and opened a blank reply
+  draft on the selected chat’s router. In a group history check on APK
+  `99c9aa174e07`, **Browse saved pages** kept the second chat on page
+  two after ADB reverse disconnected the router. The next page showed
+  the remaining 50 texts in order. Returning to page two left none unread.
+  On the GrapheneOS 17 emulator, APK `3646a34fb0d1` checked two inboxes
+  with **Receive only**. The one new text opened once in the right chat.
+  Both queued replies stayed on the phone until **Check inbox**.
+  The contact and reopened Linux desktop showed both replies once.
+  This run used ADB reverse.
+  For a single chat, **Show the summary only** collects updates without
+  clearing reminders. **Read oldest activity** opens the page with the
+  first unread text or unseen linked reply. A Linux vault check opened
+  51 missed texts across two pages and left the chat closed on the
+  next check. A group retry narrowed to one chat defaults to a summary.
+  On the GrapheneOS 17 emulator, build `9cfc5c7c1614` reported both
+  kinds of activity without showing texts. Reading the Linux reply
+  offline left the other chat unread across restart. Checking that
+  chat opened its first new text without showing the Linux reply.
+  Under **After this check**, a group inbox or history check can also
+  [open the oldest unseen reply from another linked device](../clients/wobbegong-secure/README.md#find-a-saved-conversation)
+  when only one selected chat has any. The default is summary only.
+  Linux tests covered a verified reply with the original closed,
+  ambiguous selections, stale reminders and separate read permissions.
+  The UI test checked the jump to the reply and the reset after each
+  check. Chromium checked the choice at 320, 375 and 1024 pixels.
+  On GrapheneOS 17 emulator APK `8f33b6aa9188`, the group reply option
+  opened the Linux reply in the second selected chat. The first chat
+  kept its unread text. The original desktop app was stopped.
+  A combined option under **After this check** opens the oldest new text
+  or unseen linked reply when exactly one selected chat has activity.
+  Linux checks covered conflicting choices, another unread chat outside
+  the selection, a failed renewal and selecting across both reminder types.
+  On GrapheneOS 17 emulator APK `99c9aa174e07`, only the second chat
+  had new texts. The combined option opened the oldest of 51 and
+  reset to summary only. A history grant alone offered no reply action.
+  **Read oldest activity in** lets the user pick one chat before a group
+  check. Linux opened the chosen chat while leaving 50 texts unread in
+  another. A quiet chat and a failed renewal left all chats closed. The
+  UI check rejected a page for the wrong selected contact and reset the
+  choice after submission. On GrapheneOS 17 emulator APK `99c9aa174e07`,
+  both chats had activity. The second selection opened above a blank
+  draft. After restart the first chat was still unread and reconnecting
+  added no duplicates. The original desktop was off during this check.
+  After a chat's first complete history sync, missed incoming texts
+  also appear under **Read new texts**. A Linux check kept an initial
+  307-text import quiet, then found a backdated arrival on an older
+  page. A four-page sync resumed after restart. Opening the phone's
+  texts left four reminders on the tablet. Edits, retries and the
+  owner's desktop reply added none. The single-chat service and UI
+  checks marked newly displayed texts and preserved older-page counts.
+  A private import now marks new texts on its first displayed page.
+  Linux checks covered a late update and a newer live arrival saved
+  before importing an older snapshot. Reopening the page cleared the label.
+  Reopen a link to [find a saved conversation](../clients/wobbegong-secure/README.md#find-a-saved-conversation)
+  by name or account ID. At 375 pixels, Chromium distinguished two
+  identical names by full ID and selected a copy without showing texts.
+  Focused UI checks kept inbox and history routers separate, selected
+  one chat, cleared consent and ignored a stale result. **View queued
+  replies** prepared local review without retrying delivery and stopped
+  working when access expired. Reopening also shows inbox access
+  deadlines without a saved router. A user can prepare a renewal or
+  check for confirmation before receiving any texts. Linux checks
+  covered short and day-long access, missing setup, delayed receipts,
+  rollback and revocation. At 375 pixels, Chromium prepared a renewal
+  without a saved address and selected an inbox with no saved chat.
+  The directory also prepares a new inbox request, a blank message
+  for an established inbox or a shared history check without a saved
+  router. The UI check verified contact selection, clearing drafts
+  and consent, expiry and pending replies. A Linux service check matched
+  the immediate setup deadlines to the saved short and day-long grants.
+  The UI kept the prior deadline during a failed confirmation and
+  replaced it on success. APK `752310bdddf5` showed both setup deadlines
+  immediately. On the GrapheneOS 17 emulator, APK `8e1f0f727443` showed
+  the same renewed deadline on confirmation and the queued reply reminder.
+  A waiting inbox now shows the 15-minute approval deadline separately
+  from the access expiry. A confirmed renewal still waiting for setup
+  directs the linked user to check or ask the contact to retry setup.
+  Linux and UI checks covered reopening, an empty check and a closed
+  approval window. After restart, **Finish inbox setup** offers a
+  receive-only review directly on the reopened link for one to four
+  waiting chats per inbox pin. Linux tests kept separate inbox pins
+  apart even with shared history. The UI test covered stale selections,
+  deselection, partial setup, expiry and clearing the list on close.
+  **Use matching history router** lets the user fill the receive-only
+  setup form after reopening when each inbox key matches its history
+  grant and all selected chats have the same saved address. The Linux UI
+  check rejected conflicting addresses and replaced grants, required
+  fresh consent and kept history sync off. On GrapheneOS 17 emulator
+  APK `2e64dea97ca1`, the app stopped before the second contact
+  accepted. After restart the phone selected both waiting inboxes,
+  reused the matching router with fresh consent and received the first
+  chat’s waiting text. The next check reported no repeat delivery.
+  The original desktop app stayed closed on a running Ubuntu host.
+  A renewed chat can show both **Reply pending** and **Waiting for setup**.
+  A Linux test reopened two drafts, received setup without releasing
+  either and then delivered each once in order. The UI offered only a
+  receive-only group check when a confirmed chat retained drafts.
+  On the GrapheneOS 17 emulator, APK `479390bb4c59` showed both approval
+  deadlines. After missing setup and restarting, the phone checked two
+  inboxes together, collected the waiting text in one and replied first
+  in the other. The original app was closed and its host stayed on.
+  After setup or renewal, the linked app can prepare the first check
+  with the reviewed contact and router. Retained replies can be reviewed
+  locally first. The UI test covered stale selections, expiry, fresh
+  consent and clearing private codes. The GrapheneOS expiry check
+  opened **Review renewed inbox** after confirmation. On the GrapheneOS
+  17 emulator, APK `2782972c0a22` used **Review inbox after approval**
+  with the original app closed. It cleared the private code, selected
+  only the agreed contact and router, then delivered the phone’s reply.
+  If the linked device misses the first minute, its verified contact can
+  [retry setup](../clients/wobbegong-secure/README.md#retry-missed-inbox-setup)
+  without sending a chat message. Linux tests reopened the vault and
+  retried the same sealed packet with two seconds left on a simulated
+  day-long grant. The original expiry held. The wrong peer, device or
+  router and retries after a receipt or ordinary text were rejected.
+  The desktop form requires separate consent.
+  **Review received requests** also lists available retries for the
+  selected contacts and router. **Review retry** fills in one device ID
+  and requires fresh consent. Linux tests covered separate contacts,
+  router selection, receipt cleanup and refusal after a newer attempt
+  or a different grant. The UI test returned to the remaining requests
+  without carrying over the retry or the passphrase.
+  A contact can also [retry a missed renewal confirmation](../clients/wobbegong-secure/README.md#retry-a-missed-renewal-confirmation)
+  after restart without another approval. Focused tests verified that
+  the original sealed confirmation survived a queued text, a verified
+  receipt stopped retries and private-code acceptance stayed private.
+  On disposable Ubuntu, the desktop service retried both confirmation
+  and setup over TCP loopback after a simulated timeout. The Linux phone
+  service confirmed the original deadline and sent first with the owner
+  locked. After unlock the owner saw one copy of each expected text.
+  The GrapheneOS 17 emulator on APK `479390bb4c59` missed both one-minute
+  windows with the phone app stopped. After the second contact retried
+  setup, the phone checked both inboxes together. The first contact
+  restarted and retried renewal confirmation after queuing a text.
+  **Receive only** collected that text while keeping the reply on the
+  phone. After **Check inbox**, the intended contact and reopened
+  original each saw one copy. Revocation held after reopening. Both
+  retries used ADB reverse with the original app closed.
+  [Request other inboxes too](../clients/wobbegong-secure/README.md#set-up-the-linked-inbox-in-the-linux-app)
+  prepares up to four new inboxes on the same shared history router.
+  In Linux TCP loopback, the original received both selected requests
+  and none for a third shared chat. Focused tests covered rollback,
+  restart, separate approvals, single-chat retry and reviewing the same
+  group for its first check. On the GrapheneOS 17 emulator, the phone
+  requested two inboxes together over ADB reverse. The owner approved
+  the second request first, then the first with fresh consent. Each
+  contact accepted separately. Both chats worked with the original app closed.
+  After restart, **Review request retry** selects one waiting chat with
+  its original duration and approval deadline. A separate private-code
+  option works without a shared route. Linux checks rejected a missing
+  request, changed deadline, wrong pin and late retry. The UI kept the
+  group available for a receive-only check. On the GrapheneOS 17
+  emulator, APK `446b679408d1` lost its router connection for the first
+  request. After both apps restarted the Linux desktop saw no request.
+  With ADB reverse restored, the phone retried using the locked original
+  duration and both desktops approved without copying an inbox code.
+  **Finish inbox setup** also lets the linked user retry two to four
+  waiting requests with the same route, duration and deadlines. Linux
+  checks verified that the vault reuses the signed requests, rejects
+  the whole selection if one is invalid and keeps both deadlines.
+  In Ubuntu TCP loopback, resending two requests left one approval
+  per selected contact on the desktop and none for a third chat.
+  The UI requires fresh consent and keeps receive-only checks available
+  after the approval deadline. On the GrapheneOS 17 emulator, APK
+  `62a827f2354e` lost its ADB reverse route for two day-long requests.
+  The desktop saw neither request. After a forced app restart and fresh
+  consent, the desktop listed one request per contact with the same
+  approval deadline. Neither request used a private code.
+  **Finish inbox setup** keeps a common receive check when chats on
+  the same router have different deadlines. The UI test offered a
+  retry for one chat and fresh approval for the other. It blocked
+  renewal when the waiting chat became active during review.
+  For a missed approval on a day-long request,
+  [**Renew missed setup**](../clients/wobbegong-secure/README.md#find-a-saved-conversation)
+  uses a matching shared history route or prepares a private renewal.
+  With no active inbox, the contact must review the device and choose
+  **Start inbox and confirm**. A Linux test advanced past the 15-minute
+  deadline, restarted the contact and received the new confirmation and
+  setup without copying codes. A repeated reply produced one message
+  with the original vault closed. Wrong pins, stale approval deadlines
+  and acceptance as an existing inbox were rejected. On the GrapheneOS
+  17 emulator, APK `446b679408d1` and Linux clients from `085b9df`
+  recovered a missed approval after a real 15-minute wait over ADB
+  reverse. The contact had to approve starting a new inbox. With the
+  original app closed, the phone received a text and replied. The
+  contact saw one reply and the reopened desktop saw each text once.
+  The hosts stayed on.
+  **Renew missed setup for 2 inboxes** prepares fresh approvals for
+  up to four waiting chats after their common approval deadline. Linux
+  checks rejected a mixed selection without saving a partial renewal.
+  After restarting the linked vault, confirming one chat left the other
+  pending. The first chat exchanged texts with the original closed.
+  The UI checked for changed contacts and required fresh consent.
+  The [paired setup check](../clients/wobbegong-android/README.md#test-a-linked-inbox-on-a-disposable-x86-64-emulator)
+  passed on the GrapheneOS 17 emulator with APK and Linux apps from
+  `87605a8a71ad`. After the real 15-minute deadline the phone renewed
+  both requests, restarted and retried. The desktop saw one renewal
+  per contact with unchanged deadlines. With the original app closed,
+  the phone explicitly selected the matching history router, confirmed
+  both inboxes and received one new text in each. The driver exited
+  successfully. The hosts stayed on and the test used ADB reverse.
+  **Set up 2 inboxes** prepares up to four eligible chats from a shared
+  transfer. After reopening, the [saved conversation directory](../clients/wobbegong-secure/README.md#find-a-saved-conversation)
+  can group chats from separate transfers through the same original
+  desktop and router. Linux checks kept different routers separate
+  without saved addresses. UI checks excluded active and closed inboxes
+  and pending renewals, rejected a changed group and required fresh
+  consent. Setup can fill in a saved history router for review only
+  when every selected chat has the same address and key. GrapheneOS 17
+  emulator APK `2a3dc95c0116` opened **Set up shared history** after
+  linking, saved both history routes, then reopened the link and used
+  **Set up 2 inboxes** with the saved router and fresh consent.
+  After **Sync shared history**, the linked app can prepare requests
+  directly from completed chats on the reviewed router. The Linux UI
+  check excluded a waiting chat and an active inbox, rejected a changed
+  group and required fresh consent. The phone still needs both approvals.
+  GrapheneOS 17 emulator APK `2e64dea97ca1` prepared both requests
+  directly after sync. Reopening still required a separate submission.
+  [Renew other inboxes too](../clients/wobbegong-secure/README.md#renew-a-linked-inbox)
+  requests renewal for up to four ready chats on one shared router.
+  A Linux test rejected a group with an unsent reply without saving
+  any drafts. Two eligible requests survived restart. Confirming the
+  second left the first pending and the wrong chat rejected the proof.
+  UI checks covered selection changes, saved routers, separate deadlines
+  and retrying one chat with fresh consent.
+  After restart, **Review retry for 2 renewals** can resend up to four
+  matching signed renewals. Linux checks kept deadlines unchanged and
+  rejected a selection with an already confirmed chat. The UI excluded
+  queued replies and stopped a retry when a device list changed. Ubuntu
+  TCP loopback showed one request per chat after resending both. Confirming
+  one kept the other pending. The paired Android check above also
+  verified both retries after restart.
+  **Saved inboxes** can prepare a renewal for one to four ready chats.
+  UI checks kept a single eligible chat available when another shortcut
+  expired. The open reader kept its saved page and removed expired actions.
+  Neither change opened a form or contacted the router.
+  Linux checks kept inbox access after a history router change and
+  excluded the mismatched key from group renewal. UI checks rejected
+  stale selections and left pending replies out of the request.
+  When only a history address is saved, reopening the link can offer
+  renewal under **Shared history**. Linux checked that the active inbox
+  key matches and kept the key out of the generic directory. The UI
+  required **Use matching history router** and fresh consent, excluded
+  queued replies and blocked replaced grants even after a duration change.
+  **Receive only** under **Shared history** also works for established
+  inboxes when only the history address is saved. A Linux check kept
+  the matching key available with a queued reply while blocking renewal.
+  The UI selected three matching inboxes, excluded a fourth, cleared
+  prior consent and stopped a check on address change or expiry.
+  Linux UI checks combined chats when only some saved the same router
+  for their inbox. A different address stayed separate. Changing the
+  selection cleared consent. Replacing or expiring a saved entry stopped
+  the check. Two chats on the same original desktop requested renewal
+  together, leaving a third chat’s draft queued. After a simulated
+  restart, retry kept the approval deadline. Only the confirmed chat
+  received a new access deadline.
+  When the original desktop comes back online, **Use matching inbox
+  router** can fill a missing address for shared history. A Linux UI
+  check prepared two chats, left a draft queued and excluded a different
+  history address and an unmatched key. Replacing or expiring the inbox
+  entry or adding a conflicting history address stopped submission.
+  A single chat requested a summary without opening unread texts.
+  Saving an inbox router now reports the history key match immediately.
+  Linux verified the result before and after a grant moved to another
+  router. The UI offered catch-up after a receive without reopening the
+  link and removed it when a later save reported a different key. Ubuntu
+  loopback checked the match after renewal and its absence on an inbox
+  without shared history, including a confirmed reply.
+  Saving a history router also offers **Receive only** for matching
+  active inboxes. The Linux UI check selected two of four chats, kept
+  a draft queued and prepared a second check with fresh consent. A
+  replaced inbox entry stopped submission. The vault check excluded a
+  different address or key, expired access and pending renewal without
+  advancing the inbox clock. On the GrapheneOS 17 emulator, APK
+  `7bbad54663e1` went from receive-only to shared history and back
+  without reopening the link. The phone picked up a new desktop text
+  and kept a draft queued across the switch. Only the intended contact
+  received the edited reply and follow-up. The reopened desktop
+  showed eight expected texts once each in the correct chats and
+  received two renewal requests. This used ADB reverse on one Ubuntu
+  host. The separate background failure case still needs a phone run.
+  GrapheneOS 17 emulator APK `fe3acf2dfab9` received one new text per
+  chat with only the history router saved and the original app closed.
+  The queued reply reached its intended contact once after a separate
+  **Check inbox**. After restart the desktop received one renewal request
+  per chat. The test used two chats over ADB reverse on one Ubuntu host.
+  **Check other confirmations too** listens for up to four selected
+  renewals together. In TCP loopback on disposable Ubuntu, both requests
+  reached the owner. Only the second received approval. With the original
+  locked, the linked service rejected a wrong router, confirmed the
+  second grant and retained the first pending renewal on reopen.
+  After a missed first approval, **Finish inbox setup** now offers
+  confirmation checks even without a saved inbox address. The UI check
+  required a separate tap to reuse a matching history router and blocked
+  changed addresses, mismatched pins, replaced renewals and expired
+  original grants. A pending renewal remains available for manual checks.
+  After an old inbox expires, the private app can still offer the
+  history router that matched when renewal was requested. Linux checks
+  excluded another pin, a disallowed route and a forgotten shortcut.
+  The UI required an explicit choice and fresh consent, rejected a
+  replaced renewal and checked two confirmations without syncing history.
+  The same shortcut can retry pending requests before approval closes.
+  Linux accepted a retry one second before that deadline with the old
+  grant expired. At the deadline, the UI removed retry while keeping
+  confirmation checks available.
+  On the GrapheneOS 17 emulator, APK `5a7c5b18d965` retried two
+  pending renewals after both 15-minute inboxes expired. The desktop
+  saw one request per chat with unchanged deadlines. With the original
+  app closed, the phone collected both confirmations, restarted and
+  received both texts. Rechecking showed each text once in its own
+  chat. This used ADB reverse with the original host running.
+  **Receive setup and new texts after renewal** starts a receive-only
+  check for each verified grant. On disposable Ubuntu with the original
+  locked, the second inbox became ready and saved its router. The first
+  stayed pending with no saved router. UI checks kept new texts unread,
+  preserved approval when receiving failed and required fresh consent.
+  After confirmation and restart, **Finish inbox setup** can offer a
+  matching history router for receive-only setup. Linux checks removed
+  the shortcut when the history key changed and kept carried drafts
+  queued while two inboxes finished setup.
+  Linux and UI checks covered optional reading after renewal. Only a
+  confirmed inbox with a successful receive can open the first unread
+  page, and only if no other selected chat has unread texts. The linked
+  app can retry incomplete receives separately without sending drafts.
+  On the GrapheneOS 17 emulator, APK `bb84006a538b` used **Renew 2
+  inboxes** and restarted after both contacts accepted. With the original
+  app closed, one confirmation check received a new text in each chat.
+  With optional reading selected, both reminders appeared and neither
+  message opened. Reopening restored both
+  router shortcuts. The phone and reopened desktop showed each text once
+  in its own chat. Stopping one inbox left the other usable. Revoking
+  the link locked both after restart. This used ADB reverse with the
+  original host running.
+  Both desktops can [review requests for up to four selected contacts](../clients/wobbegong-secure/README.md#review-a-request-on-either-desktop).
+  Focused Linux and UI checks covered matching names, unselected chats,
+  expiry and returning to remaining requests with fresh consent. Approval
+  and acceptance still apply to one contact and one device at a time.
+  On the original desktop, **Review requests by device** finds a phone’s
+  recent requests across shared chats on the selected router. The owner
+  can start with the device ID and choose the conversations from the
+  results. Focused Linux checks found three requests, excluded a fourth
+  chat, another device and a different route, and rejected a revoked ID.
+  UI checks covered matching device names, changed selections and fresh
+  consent when returning to the remaining requests. With Linux and the
+  GrapheneOS 17 emulator both on `94043194d203`, selecting the phone
+  found both setup requests over ADB reverse. The owner approved the
+  second chat first, then returned to the first with fresh consent.
+  Each contact accepted separately.
+  The original desktop can start this review from the shared copy
+  or **Manage device…**. Only the first path keeps the router. Both
+  require fresh consent. UI checks rejected a changed device, owner,
+  router or device list. Chromium on disposable Ubuntu matched the
+  incoming request after import, rejected a different duration and
+  exchanged texts after the owner and contact confirmed separately.
+  The GrapheneOS 17 emulator on APK `88f9a91bdf8c` selected a contact
+  for an inbox request, started a blank message from the directory and
+  reopened the queue after a forced restart. The second contact's delayed
+  export showed all four texts once, in order, with shared history off.
+  Owners can [name an approved device](../clients/wobbegong-secure/README.md#name-an-approved-device)
+  in the original encrypted vault. **Approve a device or revoke a link**
+  now sits below **Lock Vault**. The optional private name and new
+  approval save together. A vault check forced the name write to
+  fail and confirmed the second device stayed unapproved. Retrying
+  the original request could not overwrite a later rename.
+  The name appears beside the full ID in both pickers. UI checks
+  selected the intended ID even with two matching names.
+  A vault test kept the approval proof unchanged,
+  rejected paused keys and stale edits, and removed the name on revoke.
+  Chromium on disposable Ubuntu cleared the name on a changed request,
+  saved it at approval and kept it after a failed rename. The owner
+  then renamed the device, used it for a transfer and revoked it. The linked profile
+  saw the full ID without the name. Focused UI checks showed names on
+  history access and only the owner’s side of received inbox requests.
+  After approval, **Choose what to copy to this device** opens a
+  one-time transfer for that ID. Focused UI checks excluded paused
+  devices, rejected stale selections and cleared the previous request,
+  contact choices, passphrase and encrypted output. Sharing still
+  requires a fresh signed request and the owner's passphrase.
+  For manual transfers, inbox approvals and renewals the original
+  desktop can select an approved device after comparing its full ID
+  with the linked screen. UI checks excluded paused devices, rejected
+  stale choices and cleared old requests and consent. First enrollment
+  and acceptance by a contact still require separate device ID entry.
+  The app and Linux CLI can [copy contact names and IDs without texts](../clients/wobbegong-secure/README.md#copy-contacts-without-texts)
+  for up to 16 verified contacts per signed update. A focused test checked
+  the payload before encryption, rejected duplicate or blocked selections
+  and rejected replay. Updating a name preserved existing messages after
+  restart. A new contact gained no inbox, DM session or history subscription.
+  In Chromium on disposable Ubuntu, both imported contacts had empty
+  conversations until the owner separately shared their text history.
+  The original could still withdraw just one chat. On GrapheneOS 17,
+  lab APK `82422f5a8c22` imported two of three verified contacts. Neither
+  chat showed texts or a sync option until separately authorized.
+  The desktop can also [include names alongside selected recent chats](../clients/wobbegong-secure/README.md#copy-selected-text-history)
+  in one encrypted update for up to 16 contacts total. Linux tests
+  inspected the decrypted payload for excluded text, rejected overlap
+  and replay, and preserved a names-only contact’s previous messages
+  across restart. With matching builds, Linux terminals can use
+  [`wbg device mixed-export`](../clients/wobbegong-secure/README.md#update-a-device-list-or-conversation-between-linux-terminals).
+  A folder transfer reopened with incoming and outgoing texts for the
+  selected chat and no texts for the other contact. On the GrapheneOS
+  17 emulator, APK `479390bb4c59` opened the selected chat and saved
+  the second contact without texts. A third contact was omitted.
+  The original desktop can [rename a contact or restore the original name](../clients/wobbegong-secure/README.md#rename-a-contact-on-your-devices)
+  without changing peer records or safety codes. In Linux loopback,
+  only the selected chat received its new name, without a new text.
+  Reopening retained the name. Resetting it preserved the saved messages.
+  Checks rejected a stale name, a wrong account and a blocked contact.
+  On the GrapheneOS 17 emulator, the existing APK `ef96ea64c1cc`
+  received the new name from the updated desktop, retained it after a
+  forced restart and restored the original name on the next inbox sync.
+  If a manual update overlaps a signed history sync, a conflicting
+  names-only entry keeps the synced name. The linked device reports
+  how many names it kept and applies the other entries. A fresh request
+  can update that name again without changing history or inbox access.
+  The [manual refresh](../clients/wobbegong-secure/README.md#copy-selected-text-history)
+  supports up to 16 selected verified contacts per update and up to 50
+  recent eligible texts per contact. Linux tests refreshed two chats
+  twice without duplication, retained an unselected chat, applied edits
+  and deletions, and prevented a pending response from restoring a
+  removed local copy. Importing a delayed copy in the app now shows
+  the latest saved page, including newer texts already on that device.
+  A Linux check received a text before import and another afterward.
+  Both remained visible after restart, with the older texts on page two.
+  A separate [full conversation catch-up](../clients/wobbegong-secure/README.md#catch-up-on-a-full-conversation)
+  resumes from the last imported page. The Linux CLI recovered 307 texts
+  in two encrypted transfers across seven local pages. Host tests included
+  a restart, a lost response, a backdated text, edits and deletions.
+  When switching from a recent copy to full history, a linked device
+  keeps identifiable texts available offline across partial transfers.
+  A Linux check restarted after the first of three pages, applied an
+  edit once and removed an obsolete copy when the transfer finished.
+  The reader warns that edits and deletions can still be pending.
+  Reopening lists unfinished conversations from the last verified page.
+  Four shared chats retained separate reminders across restart. A manual
+  transfer kept its reminder through a lost response and cleared it after
+  the final page. The UI check selected one incomplete chat without
+  carrying over a draft or consent. **Read or continue** can prepare a
+  private continuation without displaying saved texts. A focused UI
+  check verified the contact ID on the request and cleared its code,
+  QR image and passphrase on selection change. When shared history
+  advances the same chat, the linked device retires the old continuation
+  and clears the reminder. A Linux test rejected the obsolete copy after
+  restart. An unchanged sync, a rejected page and a different chat’s sync
+  preserved the applicable request. On the GrapheneOS 17 emulator,
+  build `9cfc5c7c1614` reopened a pending private request after restart.
+  Catching up two shared chats cleared the obsolete request and kept
+  all 31 texts in order across both chats, with no duplicates.
+  The same build kept a recent text readable after the first page
+  of a private transfer. With the test router disconnected after
+  restart, the phone opened the saved text and prepared a continuation
+  for that chat. The final import showed all 11 texts once in order
+  and cleared the unfinished reminder.
+  [Automatic Linux updates](../clients/wobbegong-secure/README.md#sync-desktop-texts-to-linked-devices)
+  require an initial encrypted transfer to each linked device. The app
+  can start ongoing sharing for two to four verified chats in one
+  transfer. Each chat has its own permission and sync position.
+  Chromium on disposable Ubuntu imported two conversations at phone
+  width. Changing the selection cleared consent and the passphrase.
+  After the owner stopped one chat, only the other received new texts.
+  A vault test transferred four first pages with large texts and
+  checked restart, separate continuation, failed import and replay.
+  On the GrapheneOS 17 emulator, the installed x86-64 app from
+  `494c6e4dca05` imported two shared chats from one transfer over a
+  private handoff. After restart it synced each conversation over ADB
+  reverse without mixing or duplicating texts. Renewal and revocation
+  passed. Repeat on a physical phone without ADB forwarding.
+  After that, the linked CLI requests missed pages and the signed device list
+  through the approved router while the original is unlocked. The two-hop
+  in-process test covered large texts, lost replies, restart, edits,
+  deletion, replay, a second device and withdrawal. A Linux loopback TCP
+  test caught up after unlocking the original desktop. The Linux-hosted
+  phone interface resumed that checkpoint, retrieved four large messages
+  across multiple pages and applied an edit and deletion.
+  [The app](../clients/wobbegong-secure/README.md#set-up-shared-history-in-the-app)
+  can refresh one to four shared chats together without an inbox or
+  during an inbox check. A Linux TCP test synced two selected histories,
+  left a third unchanged and rejected a mismatched router. The UI
+  test kept a pending reply queued and showed separate results for
+  complete and partial chats. After a group history sync, the app can
+  select failed chats for another attempt alongside unfinished ones.
+  The UI check retried only the failed chat after fresh confirmation
+  and left a queued reply untouched. A failed inbox check alone did
+  not select a history route. On the GrapheneOS 17 emulator the debug
+  APK from `cd8b91a119b3` refreshed both chats in one history request
+  over ADB reverse. Each saved copy held the expected texts once, with
+  no texts from the other conversation.
+  Linked devices can [remember a shared history router](../clients/wobbegong-secure/README.md#remember-a-shared-history-router)
+  independently of inbox expiry. On disposable Ubuntu the Linux TCP test
+  reopened two selected history shortcuts without any inbox grants.
+  Focused checks covered a replaced grant, revocation, removing a shortcut
+  and reviewing a group without sending. GrapheneOS 17 emulator APK
+  `dc46682e9681` reopened two selected chats after a forced restart,
+  synced both over ADB reverse after fresh confirmation and forgot
+  one saved history address without removing the other.
+  When importing history, the linked reader keeps unrelated chats’
+  router shortcuts and setup groups. It refreshes unread counts for
+  the transferred chats while opening only the first saved page.
+  A Linux daemon check verified that two successive imports returned
+  counts for just the selected pair each time. The UI check covered
+  remaining unread texts, replaced permissions and an incomplete
+  response. APK `b3ff72c8b5a4` imported a pair on GrapheneOS. Retaining
+  unrelated shortcuts during a second import still needs an Android check.
+  **Update sharing** retries one chat without replacing its permission
+  or saved router. Linux checks kept sync working after a rejected retry.
+  Changing router keys required a signed continuation for that chat and
+  disabled its old route. The UI check required fresh consent.
+  On the original Linux desktop, [review history access](../clients/wobbegong-secure/README.md#review-history-access-on-the-original-desktop)
+  lists local permissions by device for a verified chat. Choosing a
+  device prepares the form and requires fresh consent. **Manage device**
+  → **Review shared chats** lists that device’s history permissions
+  across routers without opening messages. Linux checks separated four
+  grants on a phone from a tablet with none and rejected a revoked ID.
+  Both reviews show whether the original accepted a signed sync request
+  for the current grant. They reuse existing replay records without
+  adding activity logs. A request cannot establish receipt. Focused checks
+  covered independent chats, a replacement route and an unopened response.
+  In Chromium on disposable Ubuntu, the owner reviewed two chats on one
+  device and withdrew one grant with fresh consent. Reopening the list
+  showed only the remaining chat. A combined refresh received only that
+  chat’s new text. Revoking the device then locked the linked profile.
+  A fresh link now offers **Set up shared history**. In Chromium at
+  375 pixels, the shortcut opened the request controls with an empty
+  passphrase and disappeared once contacts arrived. The original desktop
+  used **Manage device… → Review shared chats** to prepare a new share
+  and confirmed two chats together. After withdrawal, only the removed
+  chat was available to add again. Focused UI checks rejected stale
+  selections and kept paused devices out of setup.
+  If an inbox fails during a combined check, the app still reports
+  verified history progress separately. Focused Linux and UI tests
+  preserved pending replies and suppressed results on signed revocation.
+  A history-only follow-up selects waiting and partial shared chats
+  from the last check. On reopen it groups partial transfers by saved
+  history router. The UI test selected two of four chats, required
+  fresh consent, preserved a pending reply and rejected a changed
+  router. On the GrapheneOS 17 emulator, APK `087b6b8de31b` prepared
+  both waiting chats for history sync with the original closed and
+  cleared consent. On the GrapheneOS 17 emulator, APK `ef96ea64c1cc`
+  reopened two incomplete chats as a group after a forced restart.
+  Both finished after fresh consent. After a second restart each chat
+  held its 15 texts once and in order, with both reminders cleared.
+  Chromium on disposable Ubuntu verified delivery with the original
+  off, catch-up after reopening, duplicate suppression, withdrawal and
+  local disconnection. Pages resume across seven-second foreground checks.
+  **Sync shared history** offers a one-time 30-second check for larger
+  transfers. Each chat still waits at most seven seconds for a page.
+  The Linux phone interface received 14 full-size texts in one request
+  over a disposable Ubuntu loopback router, then applied a deletion on
+  the default check. A foreground inbox check can now use the same
+  30-second history option with separate consent. This leaves inbox
+  timing unchanged. The UI test covered two chats, keeping replies
+  queued during **Receive only**, switching to background checks and
+  clearing the choices. On GrapheneOS 17 emulator APK `99c9aa174e07`
+  with ADB reverse, **Receive only** and **Wait for changes** picked up
+  one desktop text sent after nine seconds. It appeared once, and the
+  history choices cleared.
+  **Wait for changes** lets a linked device recheck selected histories
+  after an unchanged page or a timeout while the original desktop
+  reconnects. Each chat finishes after catching up on a text change.
+  The 30-second limit and separate approval for inbox access still apply.
+  **Receive only** and history-only checks keep pending replies queued.
+  **Check inbox** can retry them.
+  GrapheneOS 17 emulator APK and Linux desktop `0e52b8b5d4e9` passed
+  [shared history recovery](../clients/wobbegong-android/README.md#test-a-linked-inbox-on-a-disposable-x86-64-emulator)
+  over ADB reverse. The desktop showed one QR code at a time when
+  switching between the 16-part copy and the router invitation. Both
+  partial chats resumed after restart. The phone required fresh consent
+  for **Wait for changes** and received a delayed text in the same sync.
+  After another restart, importing a conflicting name kept the synced
+  name. The two chats held 16 and 15 texts in order, each once.
+  **Set up 2 inboxes** selected both contacts without sending requests.
+  The installed GrapheneOS emulator app retrieved desktop changes on
+  demand and during an inbox check after the original reopened.
+  Android keeps each history request open over ADB reverse until the
+  pinned router responds. Only an authenticated
+  history page advances the saved checkpoint. Verify background behavior.
+  A linked device that had received a revocation for another device
+  rejected an older original vault after restart, even after the restored
+  vault made different changes and advanced past the saved revision.
+  A restored original can [check for a missed revocation](../clients/wobbegong-secure/README.md#check-for-a-missed-revocation)
+  with a verified contact on the previously approved router. Only the
+  original account’s signed withdrawal can reinstate the ban. A vault
+  test restored both stores, recovered the ban after a contact restart
+  and rejected history export to the old phone. A Chromium test on
+  disposable Ubuntu restored the original desktop, recovered the notice
+  through the contact, reopened the original and applied the same notice
+  to the linked profile. No response left the approval unchanged.
+  This check is manual. It needs a contact that retained the notice and
+  a backup with the matching grant. A [restored original](../clients/wobbegong-secure/README.md#check-a-device-list-after-restoring-a-backup)
+  pauses approvals without matching local permission, including older
+  preview approvals. The desktop cannot send history, authorize new
+  inboxes or accept linked chat copies for paused keys. A normal restart
+  kept access. A database rollback, a Unix file copy and a missing marker
+  paused it. Approving a fresh key left older entries paused. Chromium
+  on disposable Ubuntu showed the pause after restore and recovered
+  the signed withdrawal from the verified contact. The owner can also
+  revoke directly.
+  A contact can keep delivering to an existing inbox until revocation
+  or expiry. A [restored contact](../clients/wobbegong-secure/README.md#restore-a-contacts-desktop)
+  without matching local permission stops using saved sessions and
+  queued inbox copies. An in-place rollback after withdrawal blocked
+  a sealed retry. A fresh device received its own grant. Chromium on
+  disposable Ubuntu confirmed delivery to the original desktop alone
+  after replacing the contact database. A normal contact restart kept
+  the inbox working. The optional [separate Linux permission storage](../clients/wobbegong-secure/README.md#keep-permissions-on-a-separate-linux-filesystem)
+  kept revocations effective through a [complete ext4 volume restore](../crates/wbg-vault/README.md#verify-a-complete-linux-volume-restore)
+  on disposable Ubuntu. The test restored the owner image first, then
+  the contact image, with matching database and marker contents and inode
+  numbers. The owner paused the stale approval and recovered the signed
+  withdrawal from the contact. The restored contact rejected a sealed
+  retry and kept the ordinary outbox entry. A newly approved device
+  received the next message once despite a replay. Both roles used one
+  VM and kept permissions on a third filesystem. Rolling that filesystem
+  back with the corresponding vault can still undo a withdrawal.
+  On single-disk Linux hosts, [optional TPM storage](../clients/wobbegong-secure/README.md#protect-linked-permissions-on-a-single-linux-disk)
+  keeps the permission records outside the disk. A disposable Ubuntu
+  guest used a software TPM through the Linux resource manager. Removing
+  it paused the link, refused revocation and blocked a queued retry.
+  After reconnecting the same TPM, the ext4 restore test passed for both
+  roles, including signed withdrawal recovery and delivery to a new key
+  exactly once. The test kept the TPM state current throughout both
+  restores. Real hardware, unprotected hosts and snapshots that also
+  roll back the TPM remain outside this result.
+  Desktops without a TPM or second disk can opt into
+  [permissions for one Linux boot](../clients/wobbegong-secure/README.md#limit-linked-permissions-to-one-linux-boot).
+  The owner test kept the link through app restart and paused it after
+  a simulated boot ID change even with the old files present. Restoring
+  a contact's vault in place could not retry a revoked delivery. This
+  mode requires fresh consent after reboot. On one virtual disk without
+  a TPM, a KVM guest kept its approvals across a vault reopen. After
+  power-off and a fresh kernel boot, the owner link paused and the
+  contact could no longer send the queued copy. The ordinary message
+  remained queued. After revocation and fresh approval, the contact
+  could prepare a new copy for the replacement device.
+  The [Linux retirement command](../clients/wobbegong-secure/README.md#retire-lost-permission-storage)
+  revoked two linked keys and separately ended hosted sessions with the
+  storage absent. A sealed retry failed before the contact received the
+  withdrawal. Reconnecting the old directory preserved an unrelated link.
+  The contact acknowledged the signed withdrawal while storage was absent.
+  Fresh consent with replacement storage restored delivery. A terminal
+  test rejected an incorrect passphrase and local-only reapproval.
+  Retirement cannot invalidate an old snapshot paired with the lost disk.
+  Verify offline delivery on independent hosts.
+  The [Linux offline preview](../clients/wobbegong-secure/README.md#exchange-offline-texts-from-a-linked-device)
+  exchanged texts in both directions with the original vault unavailable.
+  The contact accepts an owner-approved device for 15 minutes. Each device
+  uses a separate encrypted session. Reordering, retry after a failed file
+  export, duplicate rejection after restart and manual revocation passed.
+  The [Linux router preview](../clients/wobbegong-secure/README.md#test-linked-texts-through-one-router)
+  binds each grant to a router key and uses a separate tunnel per session.
+  The CLI accepted a grant with the original vault closed. In-process
+  tests exercised both encrypted hops, simultaneous sends, a lost receipt,
+  restart, replay and revocation. Linux loopback TCP tests delivered texts
+  in both directions through a running router.
+  The [saved chat option](../clients/wobbegong-secure/README.md#save-linked-texts-in-both-accounts)
+  requires consent from all three profiles. The verified contact queues
+  a sealed copy for the original desktop. Both signatures and the current
+  approval are required. In-process tests returned texts in both directions
+  after restart, preserved the regular DM ratchet and reconciled duplicate
+  copies with recent and full history. Linux checks covered deletions
+  before and after the first catch-up. Neither a delayed reply receipt
+  nor an in-flight ordinary inbox text restored a deleted message or
+  added an unread reminder after catch-up. Older 15-minute grants need
+  fresh inbox approval for this protection on ordinary texts that have
+  never appeared in history. The regular Linux daemon returned queued
+  copies over TCP after the original desktop unlocked and cleared them
+  on receipt.
+  The original Linux client now queues signed revocations for verified
+  contacts granted router chats. In-process tests covered a notice arriving
+  before approval, a forged notice, restart, a lost receipt and cancellation
+  on block. An active contact terminal checks the original every 12 seconds
+  over the approved router. The encrypted two-hop test rejected forged,
+  expired, replayed and misdirected checks or notices. A valid withdrawal
+  stopped sending and survived restart. TCP tests stopped an active
+  terminal and delivered a pending notice after unlock. A newer verified
+  contact route now brings pending notices forward even when learned
+  through a directory lookup. If delivery fails, the chat can continue
+  until the grant expires. A revoked device can receive only its
+  own signed notice through a history route active at revocation. It must
+  sync that chat while the original is unlocked on the pinned router.
+  The notice locks the link across restarts without erasing local copies.
+  The linked installation retains an encrypted copy of the signed notice
+  beside the database. Linux tests restored pending and confirmed databases
+  after withdrawal. Neither reopened the link, and another approved key
+  stayed usable. A damaged record blocked the stale database. A full
+  rollback of both records can still expose previously saved chats offline.
+  In a Linux test, a phone backup made after a successful exchange could
+  still prepare a message. A restarted contact that had received the notice
+  rejected it and refused to send to that key. The restored owner recovered
+  the signed notice from the contact and refused the old history request.
+  [Link this device again](../clients/wobbegong-secure/README.md#link-this-device-again-after-revocation)
+  clears a withdrawn profile with explicit consent and the device passphrase.
+  Linux checks rejected active links, pending requests, mismatched IDs and
+  repeats. Fresh approval started with an empty directory. Sharing a new
+  chat left the old one inaccessible. Restoring the old database still
+  showed the lock. On the GrapheneOS 17 emulator, debug APK `5a7c5b18d965`
+  restored a two-chat database after sync delivered the withdrawal.
+  **Reopen last chat** showed the lock with the test router disconnected.
+  After a fresh request and restart, the old approval failed. The Ubuntu
+  desktop from `87605a8a71ad` approved the new ID and sent one chat.
+  Only that chat appeared. This [restore check](../clients/wobbegong-android/README.md#test-a-linked-inbox-on-a-disposable-x86-64-emulator)
+  used ADB reverse and kept the local withdrawal intact.
+  In-process checks rejected a wrong-device notice, replay, a mismatched
+  route and an earlier page arriving after the lock. Chromium on disposable
+  Ubuntu verified that stopping one share left the other chat usable.
+  Revoking the whole link then cleared both chats from the screen on sync.
+  Reopening showed the lock and allowed explicit local cleanup. The
+  GrapheneOS 17 emulator locked the link on sync before receiving any
+  QR code. After local cleanup, reopening still showed the lock and
+  hid the cleanup form. Offline transfers and devices without a matching
+  route still need the manual notice.
+  The [Android preview](../clients/wobbegong-android/README.md#exchange-offline-texts-on-a-linked-phone)
+  uses the same packets through the private WebView. Host tests covered
+  approval, two-way texts, replay, revocation and network settings.
+  A confirmed linked phone can [return to Phone only](../clients/wobbegong-android/README.md#return-to-phone-only-after-an-offline-exchange)
+  after an offline exchange. The switch requires the separate passphrase
+  and consent. It preserves the link and rejects strict settings,
+  managed profiles and saved routers. Chromium on disposable Ubuntu ran
+  the Linux-hosted Android engine with two inboxes waiting. While offline
+  it exchanged text codes with a third contact through the Linux CLI,
+  refused a duplicate and reproduced the same reply code on retry.
+  After restarting in Phone only, both inboxes delivered once. Reply,
+  renewal, history and revocation checks passed. The updated
+  [installed app test](../clients/wobbegong-android/README.md#test-a-linked-inbox-on-a-disposable-x86-64-emulator)
+  repeated the exchange and return to both inboxes on the Android 17
+  GrapheneOS emulator with APK `7c1c337b796a` over ADB reverse.
+  The [Linux inbox preview](../clients/wobbegong-secure/README.md#receive-ordinary-texts-while-the-desktop-is-off)
+  lets a verified contact send new ordinary texts from the regular client
+  to separately approved devices for 15 minutes by default. All three
+  profiles can explicitly select 24 hours or 24 hours + 15 minutes
+  from the signed request. Setup still expires in 15 minutes. Only the
+  longer choice leaves a full day after the setup deadline. The Linux
+  CLI rejected mismatched choices at approval, acceptance and renewal.
+  A simulated clock test exchanged texts more than 24 hours after
+  acceptance, recovered a delayed reply on the original and checked
+  restart, duplicate handling, expiry and clock rollback. The phone
+  engine kept the longer inbox available when a short inbox expired.
+  On the GrapheneOS 17 emulator, installed APK `bd827bb5bfab` renewed
+  for 24 hours + 15 minutes through ADB reverse. Both the original
+  desktop and the contact rejected 24 hours, restarted and accepted
+  the matching duration. The phone exchanged texts immediately with the
+  original app stopped. Each appeared once after reopening. Revocation
+  passed. Repeat on a physical phone after a full day with the original
+  computer powered off and the router on another host.
+  The [four-VM Linux test](../crates/wbg-daemon/README.md#test-a-day-with-the-original-desktop-powered-off)
+  passed on 2026-12-25. Both owner guests were powered off for
+  86,400 seconds after the contact queued a text. The linked guest
+  recovered it and received a new text. The contact acknowledged its
+  reply before the original booted. Both desktops showed each expected text
+  once and cleared their receipt queues. The four guests shared one
+  disposable Ubuntu host. Independent physical hosts remain open.
+  On the original desktop, [Review inbox approvals](../clients/wobbegong-secure/README.md#review-inbox-approvals-on-the-original-desktop)
+  lists the latest recorded approval deadline per chat for one device.
+  **Review my devices for this chat** compares the same permissions
+  across enrolled devices for one verified contact. Focused checks
+  separated chat IDs, expired the phone approval independently and
+  excluded the revoked tablet.
+  In Chromium on Linux, **Security → Linked devices** opened both
+  **My devices** and **Their delivery devices** from a verified chat.
+  Each selected the correct contact and required fresh consent. The
+  owner saw an enrolled device with no approval and no accepted
+  delivery devices for the contact. With the updated UI script,
+  **Shared history → Set up sharing** selected the same chat and
+  device while leaving the request, passphrase and consent empty.
+  **My devices** now compares history sync and inbox permissions in
+  one local review. Linux checks separated an accepted sync request
+  from inbox access, excluded a revoked device and kept history private
+  for inbox-only requests. The UI check prepared setup or withdrawal
+  for one chat and device, cleared consent and rejected stale controls.
+  Chromium on Ubuntu showed the pending link deadline. After approval,
+  **My devices** showed no shared history or inbox approval for the new
+  device. **Set up history sharing** selected that device and the same
+  chat with a blank passphrase and consent unchecked.
+  [Inbox requests](../clients/wobbegong-secure/README.md#review-a-request-on-either-desktop)
+  opens the received request review for the verified chat. For a private
+  code, **My devices → Use private inbox request** selects the chat and
+  device. The UI check covered changed codes, stale selections and fresh
+  consent. In Chromium on one Ubuntu guest, the owner approved a private
+  request, revoked a second linked profile and sent the remaining device
+  an updated list without contacts or texts. Both people renewed through
+  **Inbox requests**. With the original app stopped, the linked profile
+  collected confirmation, received a text and delivered a reply.
+  On either original Linux desktop, [choose a saved, connected router](../clients/wobbegong-secure/README.md#choose-a-connected-router-for-device-setup)
+  for inbox setup or history sharing. Chromium on one Ubuntu guest
+  selected a saved loopback router and reviewed requests for the
+  verified chat. Forgetting the pin or disconnecting after submission
+  but before the daemon received the request stopped both reviews.
+  UI checks covered private LAN choices, a changed key, fresh consent
+  and manual entry. The linked profile keeps its own per-chat routes.
+  Only the contact can confirm acceptance of an inbox approval.
+  Focused checks distinguished phone and tablet deadlines and covered
+  both day-long options, pause, expiry, revocation and fresh consent.
+  Renewing one of three chats kept only its later deadline after the
+  short approvals expired. In Chromium on disposable Ubuntu, the owner
+  saw the approved chat and deadline before the contact accepted. The
+  review returned no router, message or grant code.
+  On the sender’s desktop, [Review delivery devices](../clients/wobbegong-secure/README.md#review-delivery-devices)
+  lists a verified contact’s accepted linked devices across routers,
+  their access deadlines and outstanding text counts. The local review
+  needs the desktop passphrase. Linux checks distinguished a phone with
+  no outstanding texts from a tablet with three pending copies, excluded
+  other chats and expired grants, and kept a revoked device out after
+  database rollback. The UI test checked fresh consent, device IDs and
+  clearing the list when the selected chat changed.
+  The review separates prepared copies from those still waiting to
+  be sealed. A Linux test counted two prepared and one waiting, then
+  handled the second receipt first. Preparing a copy invalidated a
+  previous stop review. Retrying the same packet kept the review valid.
+  The UI check covered separate phone and tablet counts and rejected
+  an inconsistent total.
+  A sender can [stop one linked inbox](../clients/wobbegong-secure/README.md#stop-one-linked-inbox)
+  after reviewing its device ID, deadline and queue. The sender’s desktop
+  drops that inbox’s queued copies and stops accepting replies through it.
+  A changed grant or queue requires a new review. Focused checks rejected
+  a replaced text at the same queue depth, a different device and retry
+  after restoring an older database. In Chromium on disposable Ubuntu,
+  reviewing a waiting text preserved delivery. After the sender stopped
+  that inbox and restarted, the linked profile received only the other
+  contact’s new text. The reopened original received the first contact’s
+  regular DM once. The owner’s device list and shared history stay separate.
+  The sender can privately share an encrypted stop notice. **Apply stop
+  notice** checks the contact signature and the owner’s approval for this
+  device’s exact request. Focused Linux checks covered closing before
+  setup arrived, rejecting a damaged notice, replay and the wrong device,
+  preserving unsent drafts, and showing the original deadline after
+  reopening a saved conversation. The notice requires manual transfer.
+  In the same `94043194d203` Linux and GrapheneOS 17 emulator run,
+  the first chat rejected the second contact’s notice. After applying
+  it to the second chat and restarting, both saved histories remained
+  readable. Only the first chat still offered replies. Revoking the
+  device then locked both chats, including after reopening.
+  Each verified text receipt advances only that device’s queue without
+  waiting for retries to the original. In a two-device test the phone
+  recovered three texts in order after receipt loss and restart while
+  the tablet still awaited its first receipt. Duplicate packets added
+  no texts. The test also covered deletion, revocation and expiry.
+  When a delivery batch fills with work for disconnected routers, the
+  sender checks for queued copies on approved live routers before
+  applying the 64-item limit again. A Linux queue fixture found a text,
+  a setup signal and a renewal confirmation behind 64 offline queues.
+  The original queues retained their order. A separate day-grant test
+  kept both texts on their approved router and replayed the same
+  receipts after restart without adding duplicate texts.
+  Two independently approved Linux profiles sent replies at the same
+  timestamp with the original closed. The contact and original rejected
+  duplicate deliveries. With only one signed copy back on the original,
+  the other linked profile merged that reply with its own. After both
+  arrived, recent refresh and full catch-up showed both replies once,
+  in the same order on the linked profiles, including after restart.
+  Live sends and released drafts now preserve milliseconds within the
+  grant second. With the original closed, one Linux profile sent at
+  125 ms and another released a queued draft at 999 ms of the same
+  second. The contact received the later reply first. Both desktops
+  and both reopened linked copies showed the earlier reply first,
+  once each. For exact millisecond ties, the desktop now sorts loaded
+  DMs by the first eight bytes of the linked history ordering key.
+  A Linux check covered simultaneous replies, retries and both desktop
+  views. A UI check merged live and paged results. Older daemons and
+  matching prefixes fall back to message ID order, which can differ
+  from linked history. Paging cursors still use the original message
+  IDs. Grant deadlines still use whole seconds.
+  The original desktop labels a verified outgoing copy **Sent from a
+  linked device**. It checks the local record of accepted copies. The
+  label carries no device ID or device name. Chromium on disposable
+  Ubuntu showed the label on the original desktop after reopening
+  and kept it off the contact’s copy and incoming messages.
+  When the original desktop’s verified route recovers, the contact’s
+  app retries that account’s queued copies without waiting for the
+  usual timer. This applies to direct route updates and directory
+  lookups. It also retries on the first live tunnel after restart.
+  Each copy still requires its approved router. In a Linux loopback
+  check with both retries deferred for two minutes, the restarted
+  contact delivered both texts once and received both receipts.
+  On Linux loopback the linked client received three queued texts and
+  replied with the original locked. After unlock the original showed
+  each once and cleared the regular DM receipts.
+  A linked device can [send the first text](../clients/wobbegong-secure/README.md#set-up-the-linked-inbox-in-the-linux-app)
+  without waiting for a text from the contact. For up to a minute after
+  acceptance, the contact’s regular client retries a sealed setup packet
+  on the approved router. A receipt or the first regular text stops setup.
+  A missed packet does not hold up ordinary delivery. Tests covered
+  a lost setup receipt, restart, another device, a delayed packet and
+  timeout. With the original app closed, Chromium on disposable Ubuntu
+  sent from an empty linked chat. Both the contact and the reopened
+  original showed the text once. The Linux-hosted phone engine also
+  reported zero incoming texts at setup and sent first over TCP with
+  the original locked. On the GrapheneOS 17 emulator, the installed
+  [debug APK](../clients/wobbegong-android/README.md#previous-test-build-results)
+  from `ddef5b6e7f81` checked an empty inbox and sent first over ADB
+  reverse with the original app closed. Only the selected contact
+  received the text. The reopened desktop showed it once in that chat.
+  After checking a single ready inbox, **Reply in this chat** keeps the
+  recent texts above the composer. At 375 pixels wide, Chromium on
+  disposable Ubuntu showed the incoming text while typing and sent the
+  reply with fresh consent and the original app closed. Both desktops
+  later showed the reply once. UI checks cleared the draft and texts
+  on a contact change. GrapheneOS 17 emulator APK `087b6b8de31b`
+  kept the selected chat visible while composing with the router down.
+  A new reply finishes as soon as the linked vault verifies the
+  contact’s receipt. On Linux loopback the phone engine returned a
+  confirmed send before the seven-second deadline with the owner
+  locked. After an offline retry, a regular check kept listening for
+  the full window. GrapheneOS emulator sends and retries passed with
+  `a812a3782ab1`. The timing check ran only on Linux.
+  The linked vault now saves an approved reply before connecting.
+  **Queue for next check** saves the first reply in the encrypted vault
+  without connecting. It stays editable and removable until a confirmed
+  check connects and seals it. A focused Linux test reopened the edited
+  queue, rejected stale changes and delivered the corrected text once.
+  Expiry before release left no **Delivery unknown** warning. The UI
+  check covered fresh consent and clearing the last queued reply.
+  On the GrapheneOS 17 emulator, APK `752310bdddf5` queued the first reply
+  with the contact offline. After a forced restart it edited the first
+  and last texts and removed the middle one. The phone, contact and
+  reopened original showed each corrected reply once. Neither desktop
+  received the removed text or either draft. This used ADB reverse with
+  the original app closed and its host running.
+  In a Linux loopback test a silent router left the reply pending.
+  A wrong router key and a second submission were refused. After a
+  daemon restart, **Check inbox** delivered the saved reply once with
+  the original locked. **Review retry** keeps the contact and router
+  selected and requires fresh consent. In the same GrapheneOS run,
+  removing the ADB router mapping left the reply queued. After a forced
+  restart and confirmation, the phone, contact and reopened desktop
+  showed one copy in the correct chat. The other chat stayed separate.
+  **Queue another reply** lets a linked device save up to eight replies
+  per contact in the encrypted vault. A check advances one reply per
+  verified receipt. On Linux the phone engine queued two replies,
+  restarted and delivered both in order with the original locked. The
+  reopened original showed each once. Focused checks rejected stale
+  submissions and expired retries.
+  **Receive only** acknowledges incoming texts without sending drafts
+  or retrying earlier replies. A delayed receipt can confirm a previous
+  send while leaving the next draft editable. This also applies when
+  the phone processes saved receipts after reopening. On Ubuntu over
+  TCP with the original locked, **Wait for texts** received a text sent
+  nine seconds into a receive-only check without releasing a draft. The
+  optional wait lasts up to 30 seconds. A transient connection failure
+  now retries on the same router within that window, including during
+  the receive phase of **Send and wait**. On Ubuntu the linked phone
+  engine rejected a different key, then recovered from an interrupted
+  handshake on the approved route. The late text arrived once and the
+  draft stayed queued. The UI check covered a disconnected wait with
+  and without incoming texts. GrapheneOS 17 emulator APK `8f33b6aa9188`
+  started a receive-only wait with the ADB reverse router disconnected.
+  Restoring the mapping two seconds into the wait let both inboxes
+  recover. UI checks also covered saved router selection, fresh consent
+  and clearing the choice after a group check.
+  After restart the linked app held a retry and its
+  follow-up until **Check inbox** delivered both once, in order.
+  With replies pending, **Receive only** is available from a saved
+  group, a contact search or an open chat. A focused UI check verified
+  contact selection, expiry and fresh consent before connecting.
+  On the GrapheneOS 17 emulator, APK `f90a14fdbfa8` reopened a saved
+  inbox after a forced restart. **Receive only** collected a new text.
+  Neither queued reply appeared on the contact’s desktop until the
+  phone confirmed **Check inbox**. Both replies and the incoming text
+  appeared once on the phone, contact and reopened original.
+  **View queued replies** reads the selected queue without sending.
+  If only a history address is saved, the UI requires a separate tap
+  to reuse it for one matching inbox. The UI check rejected a replaced
+  reminder and expired access. A device list change still allowed local
+  review and editing while sending stayed paused.
+  The UI also kept the matching history address available for local
+  review and **Receive only** after queuing or editing a draft and
+  after receiving on a renewed inbox with a carried draft. A mismatched
+  deadline removed the shortcut. Each use required a fresh selection.
+  **View queued replies** is now available directly after saving a
+  draft or follow-up. A UI check retained the contact and router,
+  cleared the passphrase and consent, and rejected a replaced queue
+  reminder. Opening the form made no request.
+  From **View queued replies**, **Review send** and **Review retry**
+  keep the replies visible through confirmation. The UI check covered
+  cancellation, router changes, expired access and replaced reminders.
+  With the original desktop locked, the Linux loopback test rejected
+  reviews made before an edit or removal, delivered the two remaining
+  replies in order and rejected reuse of the review.
+  Ubuntu loopback checks stopped the router after the contact stored
+  a single reply or the second of three queued replies. The linked device
+  kept the unconfirmed reply pending in both cases. Retrying produced
+  no duplicate. **Receive only** accepted the receipt and left the third
+  draft unsent. The UI showed the confirmed and pending counts and
+  offered local review and a receive-only recheck.
+  On the GrapheneOS 17 emulator, APK `3976e4eac5a8` edited a draft,
+  cancelled with **Keep queued**, added a follow-up and opened the
+  queue directly while disconnected. With the original and contact apps
+  closed, the router stopped during the reviewed send. When the router
+  and contact restarted, the contact recovered only the first reply
+  from the mailbox. **Receive only** collected its receipt and left the
+  second draft unsent. **Review send** showed only that draft. After
+  approval, the contact and reopened desktop showed both replies once
+  in order. The desktop recovered eight texts across two chats and two
+  renewal requests. This used ADB reverse on one Ubuntu host. A drop
+  after the first receipt still needs an Android run.
+  After a restart, the Linux phone
+  engine removed the middle of three replies with fresh consent. Only
+  the first and last reached the original. A stale selection and an
+  attempt to remove the reply awaiting a receipt both failed. On the
+  GrapheneOS 17 emulator, APK `ef96ea64c1cc` repeated the three-reply
+  test with the original app closed. After removal and retry, both
+  desktops and the restarted phone showed each remaining reply once.
+  **Edit reply** updates an unsent follow-up without connecting or
+  changing its position. A Linux phone engine test edited the last of
+  three replies, restarted, rejected a stale edit and removed the middle
+  reply. On retry the original received the corrected text once and
+  never saw the draft. A focused 375-pixel Chromium check verified both
+  previews and cancellation. On the GrapheneOS 17 emulator, APK
+  `fa57ac733263` edited the last reply and removed the middle one
+  after restart. The contact and reopened original each showed the
+  corrected text once and neither showed the draft or the removed reply.
+  Reopening the link flags [unconfirmed replies](../clients/wobbegong-secure/README.md#set-up-the-linked-inbox-in-the-linux-app).
+  **Pending replies** distinguishes unsent drafts that expire with
+  access from the one reply that may already have reached the contact.
+  The private directory returns the contact ID, deadline, queue size and
+  whether the first reply is unsent. It omits message text and queue
+  revisions. Linux checks covered restart, mixed queues and renewal.
+  The open queue, removal preview and unsaved edits clear at the access
+  deadline. A focused UI check covered a delayed timer and switching
+  chats without losing the new draft. GrapheneOS 17 emulator APK
+  `3646a34fb0d1` distinguished two drafts and one reply awaiting a
+  receipt after restart without showing any reply text in the reminder.
+  In the same run, the open draft, preview, passphrase, consent and
+  retry controls cleared at the real 15-minute deadline. After a
+  forced restart, the unconfirmed reply still showed a warning.
+  Revoking the device locked the link across another restart.
+  Chromium on disposable Ubuntu restarted the contact
+  and linked client with the original closed. Selecting a reminder
+  made no inbox request. Confirming once retried the saved packet,
+  cleared the reminder and left one copy on each profile. Vault tests
+  covered receipt loss, expiry, clock rollback and a second device.
+  If the contact’s receipt is lost while inbox access is active,
+  **View queued replies** can offer **Stop retry** after a matching
+  outgoing copy arrives from the original desktop. The sender reviews
+  it and confirms locally. The saved text stays visible and the next
+  draft stays unsent. A Linux check covered recent and full history,
+  restart, stale review, identical texts and a late receipt. The action
+  does not mark the reply delivered.
+  After expiry, **Delivery unknown** shows the number of unconfirmed
+  replies per contact and the latest unresolved deadline. On Linux, two
+  lost receipts stayed visible after a third send succeeded and the vault
+  reopened. Signed history cleared the two warnings independently in
+  reverse order. The linked UI can prepare a history check for up to
+  four affected chats on one saved router. The UI check excluded an
+  unaffected chat, separated routers and rejected a stale selection
+  without sending. In the same GrapheneOS expiry run, each of two
+  chats showed one unconfirmed reply. Group review excluded the third
+  chat. Both warnings survived a sync without matching receipts and
+  the third chat’s renewal. Multiple expired replies within a single
+  chat still need Android verification.
+  A tablet test lost the receipt
+  after the contact saved the text. Restart and clock rollback could not
+  retry the packet. Only matching signed history cleared the warning
+  during sync. The UI test opened history review without sending or
+  reusing consent. On the GrapheneOS 17 emulator, APK `dc46682e9681`
+  stayed stopped through a real 15-minute expiry. On reopening, only
+  the affected contact appeared, with no reply text or retry. Syncing
+  unrelated history kept the warning. A signed revocation cleared the
+  shortcuts and locked the link. This run used ADB reverse.
+  On the GrapheneOS 17 emulator, the [installed debug APK](../clients/wobbegong-android/README.md#previous-test-build-results)
+  from `cf5caca101fb` recovered the reminder in a new process after a
+  forced stop. The retry required fresh consent. After a second forced
+  stop the reminder stayed gone and the phone showed one saved reply
+  before the original app reopened. The contact and reopened desktop
+  each showed one copy. This test used ADB reverse.
+  The [linked Android inbox](../clients/wobbegong-android/README.md#check-a-linked-inbox-with-the-desktop-off)
+  uses the same session for a seven-second foreground check or reply.
+  Host tests covered approval, loopback pinning, offline restrictions,
+  pending replies and clearing the WebView form. Chromium at 375 pixels
+  reopened a link through the Linux-hosted Android engine, passed a
+  request to the Linux CLI for approval and checked the inbox through
+  a live router with the original vault closed. All six
+  `linked_tunnel_loopback_tcp` tests passed on disposable Ubuntu,
+  including phone engine and Linux terminal replies with the original
+  locked, followed by exactly one copy of each text after unlock.
+  The [Linux desktop controls](../clients/wobbegong-secure/README.md#set-up-the-linked-inbox-in-the-linux-app)
+  use the private launcher session. A three-profile Chromium test on
+  disposable Ubuntu linked a fresh profile, approved its inbox and
+  stopped the original app. The verified contact accepted the inbox
+  and sent a regular text. The linked profile received it and replied.
+  Reopening the original showed each text once. Chromium also exercised
+  the 24-hour choice with a pending reply and a contact restart. The
+  deadline was tested with a simulated clock.
+  The [saved contact picker](../clients/wobbegong-secure/README.md#check-several-linked-inboxes-together)
+  lists local copies and unexpired inbox requests after reopening the
+  link. Local page controls work without a full-history grant. A Linux
+  test reopened a recent copy plus one live arrival and read all 51
+  texts across two pages. The UI test kept manual catch-up hidden.
+  A single inbox result can open **Browse saved pages** without
+  fetching page one again. The Linux phone engine exposed only the
+  latest 50 of 51 texts and an older-page flag. The UI check showed
+  the arrival count, rejected a different contact and required fresh
+  credentials to continue. On GrapheneOS 17 emulator build `2026122100`,
+  APK `ef96ea64c1cc` opened the older page from a shared history
+  result and returned to all 50 newer texts in order.
+  A single check can include up to four inboxes on one pinned
+  router. If only some checks finish, **Recheck 2 inboxes · Receive
+  only** selects failed checks, unfinished setup and interrupted waits.
+  A text saved before a disconnect still appears in the arrival count.
+  The Linux UI check excluded completed inboxes, rejected a changed
+  router, expired access and a pending renewal, and kept replies queued.
+  After **Send and wait** confirmed delivery and lost the connection,
+  the shortcut prepared only a receive. Rechecking one inbox required
+  fresh consent and defaulted to a summary. On GrapheneOS 17 emulator
+  APK `8f33b6aa9188`, both checks failed without the router. The
+  shortcut kept the two IDs and router, cleared consent and prepared
+  a receive-only check. On GrapheneOS 17 emulator APK `2e64dea97ca1`
+  with matching Linux apps, stopping the test router after a confirmed
+  send preserved the receipt. A second outage left one of two checks
+  incomplete. The first kept its new text and linked reply. The phone
+  selected only the interrupted inbox, required fresh consent and
+  received its new text after the same router restarted. Both chats
+  stayed closed through the summary checks.
+  Chromium on disposable Ubuntu received texts from two verified
+  contacts with the original app stopped. At 375 pixels wide, the picker
+  and summary fit the screen. The summary exposed no message bodies.
+  Each saved conversation showed only its own text, once. Closing the
+  link cleared the list. Reopening restored it without opening a message.
+  A ready result now offers **Write a message** for that contact alone.
+  A focused UI check selected the second contact, discarded stale
+  credentials and sent only after fresh consent. The [GrapheneOS 17
+  foreground run](../clients/wobbegong-android/README.md#previous-test-build-results)
+  from `a812a3782ab1` delivered the text only to the selected contact
+  with the original app closed.
+  The installed GrapheneOS emulator app (`0700cae5bbd5`) reopened both
+  saved inboxes after backgrounding. With the original app stopped,
+  it received both contacts’ texts in one foreground check over ADB
+  reverse. Changing selection cleared consent. The summary hid message
+  bodies. A reply reached only the selected contact. A queued reply to
+  the other contact arrived after restart. Reopening the original showed
+  each exchange once in the correct chat.
+  [Saved conversations](../clients/wobbegong-secure/README.md#use-the-inbox-from-a-saved-conversation)
+  now offer inbox setup, checks, replies and renewal for the displayed
+  contact. Choosing an action clears the previous draft, router and
+  consent. A reply keeps the selected saved page above the new draft.
+  A focused UI check covered page two and clearing it on contact change.
+  Chromium on disposable Ubuntu discarded another contact’s draft,
+  showed only the selected chat while typing and delivered one reply
+  to that contact with the original app closed. The GrapheneOS 17
+  emulator kept the first saved page visible through router entry and
+  typing, then recovered the queued reply after a forced restart.
+  APK `446b679408d1` also displayed the older page and returned to
+  all 50 newer texts in order. Composing while the older page stays
+  visible still needs an installed Android check.
+  A pending reply offered a retry after restart.
+  Selecting the retry made no inbox request before confirmation.
+  On the GrapheneOS 17 emulator, the debug app from `f53ed90f1570`
+  opened setup and reply from the saved chat. After a forced restart,
+  the same chat offered a retry. The phone, contact and reopened
+  original each showed the reply once. Renewal and revocation passed
+  over ADB reverse. Physical delivery without forwarding remains open.
+  Both Linux desktops can [review received requests](../clients/wobbegong-secure/README.md#review-a-request-on-either-desktop)
+  for a verified contact and pinned router. Chromium on disposable
+  Ubuntu completed setup and renewal without retyping the device ID.
+  Changing contacts cleared the results. Approval and acceptance still
+  need independent ID checks, consent and a matching duration. Focused
+  vault and UI tests checked that the selected setup deadline travels
+  with confirmation and a mismatch prevents approval or acceptance.
+  A linked device can [remember a router for selected inboxes](../clients/wobbegong-secure/README.md#remember-a-router-for-selected-inboxes)
+  after a confirmed check or reply. With the original locked, a Linux
+  phone service saved the address on verified delivery. A silent
+  address with the same key left the next reply queued and the first
+  address intact after restart. UI checks kept saving optional and
+  cleared the choice for queued drafts. GrapheneOS 17 lab APK
+  `ef7b56e638d2` saved the router on **Send and wait**, then reused
+  it from the offline reader after a background check with saving
+  turned off. Each contact keeps a separate expiry. Reuse
+  requires the same current address and key for every selected inbox
+  and fresh consent. Reopening the link offers local review of up to
+  four inboxes per group, flags pending replies and shows the earliest
+  expiry. Review clears any draft, passphrase and consent. It does not
+  connect or retry. Focused tests covered expiry, mismatched pins,
+  grouping five inboxes, pending renewals and removal during a pending
+  reply. Chromium on disposable Ubuntu saved both inboxes in one check
+  with the original closed. After reopening at phone width, one review
+  button selected both contacts and their router. Fresh consent completed
+  both checks. A Linux loopback test checked delivery and verified that
+  only private resume returned the saved router. On the GrapheneOS
+  emulator (`82422f5a8c22`), a forced restart offered the router only for
+  its contact. After saving both inboxes, offline recall required fresh
+  consent and changing the selection cleared the address. A retry with
+  fresh consent delivered the pending reply.
+  On the same emulator, APK `dc46682e9681` reopened a pending inbox
+  group with the pinned router prefilled. Reviewing the group cleared
+  the draft and passphrase. The contact received the reply after
+  confirmation and the next restart showed one copy.
+  Removing the router left the saved chat readable. Renewal and
+  revocation passed. Physical phone verification remains open.
+  [Inbox renewal](../clients/wobbegong-secure/README.md#renew-a-linked-inbox)
+  stages new keys while the old inbox drains. A Chromium test renewed a
+  15-minute inbox for a day, recovered a lost confirmation and exchanged
+  texts with the original closed. Focused tests covered stalled setup,
+  restart, outstanding replies, queued texts, stale codes and revocation.
+  **Renew and keep unsent replies** preserves a reviewed queue on the
+  linked device when confirmation arrives before the old deadline.
+  Focused Linux and UI checks covered stale reviews, restart, expiry,
+  receipt handling and delivery in order without duplicates. On the
+  GrapheneOS 17 emulator, APK `8e1f0f727443` kept a reply editable through
+  restart and renewal. After the next check, the intended contact and
+  reopened desktop each showed one copy. The other chat showed none.
+  Revocation held after reopening the linked app.
+  A linked device can send its signed request over the same chat’s
+  shared history route. The original verifies the request and waits
+  for explicit approval. Removing sharing clears the staged request. Chromium
+  on disposable Ubuntu rejected the wrong duration, restarted the
+  original desktop and approved the matching request without pasting
+  a request code. A second run without sharing finished using the
+  fallback code after the routing attempt failed.
+  The [installed GrapheneOS emulator app](../clients/wobbegong-android/README.md#previous-test-build-results)
+  retried a missed request after a forced restart without extending
+  the deadline. The desktop rejected the wrong duration and kept the
+  request across restart. The phone sent the request and received
+  confirmation over the pinned router without ADB TCP forwarding.
+  That run used a private code for the owner’s approval and kept the
+  Ubuntu host running.
+  The original desktop can now send the signed approval directly to
+  the verified contact over the pinned router. The contact must accept
+  it for the same active inbox, device and duration. Chromium on
+  disposable Ubuntu completed all three renewal steps without copying
+  codes. Both desktops rejected a mismatched duration and restarted
+  before confirming. The linked app collected the queued text once and
+  replied with the original app closed. Focused tests covered duplicate
+  delivery, expiry, clock rollback, a changed pin and revocation.
+  GrapheneOS 17 emulator build `2026122100` also completed the full
+  renewal without copying codes. The phone retried after a missed
+  request and recovered confirmation after a forced restart. The
+  owner and contact each confirmed separately. The original app
+  reopened with one copy of each exchange. Revocation held after
+  reopening the link.
+  For a chat with [shared history already enabled](../clients/wobbegong-secure/README.md#set-up-the-linked-inbox-in-the-linux-app),
+  the linked device can also request its first inbox through the same
+  router. Chromium on disposable Ubuntu completed setup and renewal
+  without copying inbox codes. The original and contact each refused
+  the wrong duration before accepting. The linked profile exchanged
+  texts with the original closed. Focused tests checked expiry,
+  revocation, replay and refusal to replace an active inbox. Device
+  linking and the first history transfer still need a private handoff.
+  The [installed GrapheneOS 17 emulator test](../clients/wobbegong-android/README.md#test-a-linked-inbox-on-a-disposable-x86-64-emulator)
+  passed with the x86-64 APK from `6fb81a4b1eba` over ADB reverse.
+  One contact used the shared route for initial setup and renewal.
+  A second used private codes. The phone recovered a pending reply
+  after restart, the reopened desktop showed each exchange once and
+  revocation held. This checked the longer duration immediately.
+  Repeat on a physical phone without ADB forwarding.
+  Reopening the linked profile now lists pending renewals separately
+  from inboxes available for delivery. An expired inbox stayed closed
+  while its accepted day renewal could still finish. The private directory
+  returns the contact and expiry. New requests also include the approval
+  deadline, duration and whether sharing needs a new device list.
+  After restart, **Review 2 confirmations** can prepare up to four
+  pending renewals on the same saved inbox address and key. The UI
+  check excluded history-only addresses, mixed routers, expired
+  shortcuts and changed requests. Review kept queued replies on
+  the device and required fresh consent.
+  On the GrapheneOS 17 emulator, APK `b3ff72c8b5a4` recovered both
+  pending confirmations after a forced stop. Removing one selection
+  cleared the router and consent. After fresh review, the phone
+  collected both confirmations and new texts in one check. Stopping
+  delivery for one chat preserved the other. Revocation locked the link.
+  The run used Linux `085b9df` and ADB reverse with the original app
+  closed during delivery. Its host stayed on.
+  Revocation removed access to the reminders. Chromium on disposable
+  Ubuntu restarted the linked app during renewal. At 375 pixels wide,
+  the user could select the pending contact, re-enter the router,
+  confirmation and passphrase, and consent again. The renewed inbox
+  received a text and delivered a reply with the original app closed.
+  A contact can now send the signed confirmation through the approved
+  router for up to one minute or return a private code. On disposable
+  Ubuntu, Chromium restarted the linked app, confirmed through the router
+  with the original app closed, collected a text queued before confirmation
+  exactly once and delivered a reply. Focused checks rejected the wrong
+  router, a damaged confirmation, replay and a revoked link.
+  The installed GrapheneOS emulator app also recovered a lost code.
+  With [routed renewal](../clients/wobbegong-android/README.md#test-a-linked-inbox-on-a-disposable-x86-64-emulator),
+  an early check timed out and kept the request pending. The app stayed
+  stopped through approval, acceptance and text queuing. A new process
+  cleared another chat’s draft and consent, received the confirmation
+  over the router and exchanged texts with the original app closed.
+  The reopened desktop showed each message once. Revocation held after
+  the phone reopened. This passed with ADB reverse and over the private
+  network with no ADB TCP mappings. ADB still controlled the emulator.
+  On the Android 17 GrapheneOS emulator, APK `2996905562fa` used ADB
+  reverse to reach a pinned router on Ubuntu. With the original app
+  closed, the linked phone received a regular text, queued a reply
+  while the contact was offline and retried after the contact restarted.
+  All three profiles showed each text once. The phone renewed from
+  15 minutes to 24 hours, recovered a lost confirmation and exchanged
+  another text and reply with the original closed. Reopening the original
+  showed both exchanges once.
+  The [direct emulator test](../clients/wobbegong-android/README.md#test-a-direct-connection-between-disposable-guests)
+  repeated the two-contact workflow between GrapheneOS and Ubuntu.
+  The lab APK rejected a mismatched router key. Inboxes, history,
+  retry, renewal and revocation passed without ADB TCP forwarding.
+  ADB still controlled the test. The original app stopped while its
+  host stayed on. On stock Android 15 and GrapheneOS 17, the linked phone saved a
+  new text with the UI closed, read it offline and reconnected without
+  a duplicate on either device. Verify a full day with the original host
+  powered off and background delivery on a physical phone without ADB.
+  Preserve existing conversations and safety codes.
+  Deliver to each authorized destination. Show each message once across retries, concurrent
+  sends and offline catch-up. Check that a revoked device cannot
+  receive new messages or rejoin from an old backup.
 - [ ] MOB-03 Separate the UI, engine and notifications. Maintain authorized background calls and messages while the UI sleeps without requiring Google services.
+  The [linked inbox trial](../clients/wobbegong-android/README.md#check-linked-inboxes-while-the-app-is-closed)
+  can request sealed copies for one to four approved contacts on the
+  emulator’s pinned router. **Receive only** can schedule copies while
+  leaving replies queued. A Linux check verified that an incoming copy
+  leaves a held reply editable at its original revision. GrapheneOS 17
+  emulator APK `3f9bc0afc103` scheduled two inboxes with a draft held.
+  Both chats opened offline after the generic alert. The phone removed
+  the draft offline. Neither desktop saw it and reconnecting added no
+  duplicates. Revocation held after reopening.
+  **Keep checking while the app is closed** lets the phone check a
+  group now and schedule only selected chats. The Linux UI check
+  excluded the first of two chats and updated the count and deadline.
+  Rust checked that the foreground group stayed intact and rejected
+  empty, duplicate or unrelated background selections. GrapheneOS 17
+  emulator APK `e92e9e4957d1` checked both chats and scheduled only the
+  second. With both radios off, only that chat had new mail. The first
+  caught up on reconnection. The phone and reopened desktop showed
+  both texts once in the right chats. Revocation passed. The private
+  router ran on the desktop host while the original app was closed.
+  A later Linux check covered a connection failure in a chat left out
+  of the schedule. After all grants pass the router check, that failure
+  leaves the selected chats eligible for Android approval. A failed
+  selected check blocks the whole offer. The UI test confirmed that
+  retry selected only the failed chat and required fresh consent to
+  receive. This case still needs a phone run.
+  During a scheduled check, losing the final response after router
+  verification leaves the other selected inboxes eligible for the
+  current run. Every connection still requires the original approved
+  Wi-Fi, battery and access checks. The JVM fixture covered response
+  loss before and after activity in another inbox, an incomplete frame,
+  cancellation and invalid data. Partial results preserve alerts and
+  prevent another scheduled run. Device verification remains open.
+  The native job keeps the keys in memory, requires the same unmetered
+  Wi-Fi and stops at the earliest expiry among the scheduled inboxes.
+  The phone warns when the first check may miss a short approval.
+  The alert and cleanup timers use the time left after consent. JVM
+  checks covered time spent in the prompt, different clock advances,
+  cancellation and the earliest expiry across two inboxes.
+  On Android 12 or later, only the first user-requested linked check
+  asks for expedited scheduling. A regular job handles a declined
+  request and subsequent checks. JVM tests covered low battery and
+  the 20-second delay measured from the confirmation tap.
+  On the GrapheneOS 17 emulator, [APK `ef7b56e638d2`](../clients/wobbegong-android/README.md#previous-test-build-results)
+  requested the first job after a receive-only check and after a
+  verified reply in separate runs. Android started both jobs automatically.
+  In each run the driver observed the generic alert 19 seconds after
+  detaching. The phone opened the sealed text offline and reconnected
+  without duplicates. Revocation held after the phone reopened.
+  Linux tests verified that an empty or overlapping response keeps
+  previously saved linked mail available offline. The first copy sets
+  the eight-hour limit, and both storage limits preserve earlier mail.
+  The phone matches callbacks to each scheduled check. A JVM test
+  simulated three checks, rejected stale callback identifiers and
+  enforced the 30-minute delay from completion of the prior check.
+  On a fresh launch, tapping a linked alert can select the empty
+  device passphrase form. The Android UI fixture checked that this
+  sends no request and leaves an existing vault or a signup in progress
+  alone. On GrapheneOS 17 emulator APK `be9c22a80bab`, the host
+  tapped the generic notification with Wi-Fi off and the phone
+  opened the blank form. **Read saved activity** showed the linked
+  Linux reply after one unlock and cleared its reminder. Reconnection
+  and app restart passed. After removal of the Linux device and a
+  device list update, sharing paused and the phone renewed its inbox.
+  Regular repeat jobs now request a 30 to 45 minute window from the
+  previous completion. The JVM check verified that low battery and
+  expired grants still prevent a check at the deadline. Linux reproduced
+  the sender waiting for a first receipt while the locked phone could
+  only copy sealed packets.
+  New day requests support two outstanding ordinary texts per inbox.
+  A Linux router test copied the first text, copied both on the next
+  check, stopped the router and opened both once in order. Another
+  test reversed delivery, lost both receipts, restarted the vault and
+  recovered both receipts without advancing a third text early.
+  Existing grants and short previews retain single-text delivery.
+  The [repeat delivery check](../clients/wobbegong-android/README.md#previous-test-build-results)
+  passed on the GrapheneOS 17 emulator with APK `be9c22a80bab` and
+  matching Linux clients. The first alert appeared after 19 seconds.
+  Android ran the next check automatically 30 minutes 21 seconds later.
+  Both texts opened once in order offline and stayed unique after
+  reconnecting and reopening the original desktop. Revocation held.
+  **Read saved activity** offers a single unlock after a linked alert.
+  The vault checks for both incoming texts and linked replies in the
+  same transaction. It opens the oldest matching page only when all
+  reminders belong to one chat. Linux checks covered mixed reminders,
+  an older page, and two chats with the router stopped. The UI fixture
+  checked focus and a blank passphrase field. On GrapheneOS 17 emulator
+  APK [`89d3f77a06db`](../clients/wobbegong-android/README.md#previous-test-build-results),
+  two verified chats had new texts and one also had a linked reply.
+  With the test router disconnected, both chats stayed closed until
+  selected. **Read oldest activity** focused the Linux reply. The
+  other chat stayed unread across another app restart. After removing
+  the Linux device, the shared chat allowed receive and renewal while
+  sending was paused. The other chat still offered **Write a message**.
+  After renewal, the original desktop and the contact each received
+  the next Android reply once.
+  Check repeated scheduling and low-quota behavior on physical hardware.
+  In a Linux TCP test with the original account closed, two copies left
+  the router queue intact. With the router off and an unreadable slot
+  between the copies, both texts opened in the correct chats. The
+  daemon reported the storage problem alongside the new texts and
+  replay added no duplicates. This partial recovery check still needs
+  the Android lab build. On private phone
+  resume, the app offers a shortcut for each chat with unopened live
+  texts. Selecting a chat still requires a separate passphrase entry
+  to read it. For one inbox, a stock Android 15
+  emulator [ran the scheduled job](../clients/wobbegong-android/README.md#previous-test-build-results)
+  and displayed a generic alert. Reopening offline canceled the job and
+  cleared the alert. The saved chat showed the text once before and after
+  reconnecting. The same checks passed on the GrapheneOS 17 emulator
+  using [temporary Wi-Fi settings](../clients/wobbegong-android/README.md#prepare-wi-fi-on-the-grapheneos-emulator)
+  with mobile data off. The app process stayed alive while its activity
+  was closed. GrapheneOS 17 also ran one scheduled job for two inboxes
+  with APK `82422f5a8c22`. Both chat shortcuts opened the correct text
+  offline. Reconnecting each inbox added no duplicates and revocation
+  held after reopening. Background calls and physical phone checks remain open.
 - [ ] MOB-04 Verify reboot, Wi-Fi and mobile handoff, notifications, battery use and an in-place update on physical hardware.
 - [ ] MOB-05 Check opt-in nearby discovery, interface selection and offline exchange. Keep Bluetooth and optional push under user control.
 - [ ] MOB-06 Qualify broader Android hardware and document installation, update, recovery and support limits.
@@ -1062,7 +2908,12 @@ prepare a warning for one contact. It leaves existing drafts alone and
 waits for manual review and sending.
 On Android the [phone recovery guide](../clients/wobbegong-android/README.md#if-you-are-unsure-of-your-passphrase)
 offers a passphrase check without leaving the app or locking an open
-vault. Account key rotation and lost-device revocation across independent
+vault. On the original account, **Recently revoked** shows the number of
+contacts with outstanding notices per device. Linux checks covered
+multiple routes to one contact, restart, receipt loss, acknowledgement
+and blocking. A local refresh preserves an in-progress review. Zero
+pending does not establish delivery to every contact or a remote lock.
+Account key rotation and lost-device revocation across independent
 installations remain open.
 
 - [ ] COM-03 Finish encrypted channels, groups, threads, roles and search. Display effective audience, external participants and forwarding permissions.

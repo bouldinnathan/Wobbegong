@@ -143,6 +143,24 @@ pub enum AppMessage {
         #[serde(with = "crate::byte_serde")]
         encrypted_frame: Vec<u8>,
     },
+    /// Padded device-session envelope for a dedicated private tunnel.
+    DeviceText {
+        /// Opaque sealed wire bytes, including for delivery receipts.
+        #[serde(with = "crate::byte_serde")]
+        payload: Vec<u8>,
+    },
+    /// Sealed device conversation copy or receipt for the original account.
+    DeviceSync {
+        /// The relay never sees accounts, message IDs or text.
+        #[serde(with = "crate::byte_serde")]
+        payload: Vec<u8>,
+    },
+    /// A sealed one-use history pull or owner-signed encrypted response.
+    DeviceHistory {
+        /// Opaque envelope only. No public contact or device metadata.
+        #[serde(with = "crate::byte_serde")]
+        payload: Vec<u8>,
+    },
 }
 
 impl AppMessage {
@@ -160,6 +178,9 @@ impl AppMessage {
             Self::DeleteTombstoneFrame { .. } => "DeleteTombstoneFrame",
             Self::PresenceTypingFrame { .. } => "PresenceTypingFrame",
             Self::VoiceCallFrame { .. } => "VoiceCallFrame",
+            Self::DeviceText { .. } => "DeviceText",
+            Self::DeviceSync { .. } => "DeviceSync",
+            Self::DeviceHistory { .. } => "DeviceHistory",
         }
     }
 }

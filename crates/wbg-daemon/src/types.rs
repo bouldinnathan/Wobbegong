@@ -18,6 +18,10 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 pub struct AccountSummary {
     /// Self-certifying `"WBG0:<b64url>"` account identifier.
     pub account_id: String,
+    /// Local device signing public key in hex. Absent on older daemons.
+    /// Never use this as a contact address or proof of device enrollment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_device_id: Option<String>,
     /// Local petname alias.
     pub alias: String,
     /// Self-signed public `IdentityDescriptor` encoded as `"WBG0:<b64url>"`.
@@ -507,6 +511,9 @@ pub struct ContactView {
     pub contact_id: String,
     /// Local petname alias.
     pub alias: String,
+    /// Optional private name for this account and its authorized linked copies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     /// Canonical 60-digit safety code (`wbg_crypto::safety_code(&alice, &bob)`).
     pub safety_code: String,
     /// Whether the user has verified `safety_code` out-of-band.
@@ -651,6 +658,16 @@ pub struct DmAlertsRequest {
     pub contact_id: String,
     /// Whether the browser should suppress sound and desktop alerts for the DM.
     pub muted: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ContactNameRequest {
+    pub account_id: String,
+    pub contact_id: String,
+    pub expected: String,
+    pub name: String,
+    pub reset: bool,
 }
 
 /// Request body for `POST /api/v1/contacts/verify`.
@@ -800,6 +817,12 @@ pub struct MessageView {
     /// Router only cannot safely retry this already sealed envelope.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retry_held: bool,
+    /// The original account accepted this outgoing DM from a linked device.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sent_from_linked_device: bool,
+    /// Local display hint for equal DM timestamps. Never a history cursor or receipt ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dm_tie_order: Option<String>,
     /// Map of `emoji -> [sender_id, ...]`.
     pub reactions: BTreeMap<String, Vec<String>>,
     /// `true` after a verified deletion or a confirmed local removal.

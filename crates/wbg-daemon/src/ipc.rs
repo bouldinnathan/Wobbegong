@@ -120,6 +120,10 @@ struct ManualTicket {
 
 struct PairedBrowser {
     id: String,
+    // Set only when redeeming the one-use launcher file. A manually
+    // paired browser can unlock its vault without gaining this role.
+    #[cfg(target_os = "linux")]
+    desktop: bool,
     paired_at: Instant,
     token: Zeroizing<String>,
     // Cookies cross ports. Only the origin that redeemed the one-use code
@@ -398,6 +402,8 @@ a{{color:inherit}}form{{display:none}}
         }
         state.sessions.push(PairedBrowser {
             id,
+            #[cfg(target_os = "linux")]
+            desktop,
             paired_at: Instant::now(),
             token: token.clone(),
             origin_proof: origin_proof.clone(),
@@ -422,6 +428,15 @@ a{{color:inherit}}form{{display:none}}
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.session_index(token).is_some_and(|index| {
             matches_ui_token(proof, state.sessions[index].origin_proof.as_bytes())
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn desktop_access(&self, token: &[u8], generation: u64) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.session_index(token).is_some_and(|index| {
+            let session = &state.sessions[index];
+            session.desktop && session.vault_generation == Some(generation)
         })
     }
 
@@ -1417,6 +1432,18 @@ async fn serve_ui_gateway_request(
     } else {
         None
     };
+    // API authorization already checked the origin proof and CSRF header.
+    // Recheck the exact session after the body read, including replacements.
+    #[cfg(target_os = "linux")]
+    let desktop = match (&state.access, paired_generation) {
+        (UiAccess::Pairing(pairing), Some(generation)) if !core.config.mobile_media_controls => {
+            state
+                .browser_cookie(&parsed.headers)
+                .filter(|cookie| pairing.desktop_access(cookie.as_bytes(), generation))
+                .map(|_| generation)
+        }
+        _ => None,
+    };
     // Only a native, privately bootstrapped phone session may change device
     // preferences or exchange offline codes. Keep both out of shared routes.
     let mobile = core.config.mobile_media_controls
@@ -1424,6 +1451,24 @@ async fn serve_ui_gateway_request(
         && state.has_session_cookie(&parsed.headers)
         && find_header(&parsed.headers, "x-wbg-ui-request") == Some("1");
     let mut response = match (mobile, parsed.method.as_str(), seg_refs.as_slice()) {
+        #[cfg(target_os = "linux")]
+        (false, "POST", ["api", "v1", "desktop", "resume-inboxes"]) => match desktop {
+            Some(generation) => core.resume_inboxes(&body.bytes, Some(generation)).await,
+            None => Err(DaemonError::NotFound("device inbox".into())),
+        },
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        (true, "POST", ["api", "v1", "android", "resume-inboxes"]) => {
+            core.resume_inboxes(&body.bytes, None).await
+        }
+        #[cfg(target_os = "linux")]
+        (false, "POST", ["api", "v1", "desktop", "device-inbox"]) => match desktop {
+            Some(generation) => core.desktop_inbox(&body.bytes, generation).await,
+            None => Err(DaemonError::NotFound("device inbox".into())),
+        },
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        (true, "POST", ["api", "v1", "android", "device-text"]) => {
+            core.mobile_device_text(&body.bytes).await
+        }
         (true, "POST", ["api", "v1", "android", "display-settings"]) => {
             if body.bytes.len() > 1024 {
                 Err(DaemonError::InvalidInput("invalid display settings".into()))
@@ -1470,6 +1515,35 @@ async fn serve_ui_gateway_request(
     };
     drop(activation);
     drop(body);
+    #[cfg(target_os = "linux")]
+    if parsed.method == "GET"
+        && seg_refs.as_slice() == ["api", "v1", "status"]
+        && let Some(generation) = desktop
+        && let Ok(status) = &mut response
+        && let Some(mode) = core.desktop_inbox_mode(generation).await
+    {
+        status["desktop_inbox_mode"] = json!(mode);
+        if mode == "desktop_account" && cfg!(feature = "experimental-remote") {
+            // The picker may show private IPv4 addresses on this build.
+            // Every submitted address still goes through network::device_relay.
+            status["desktop_inbox_lan"] = json!(true);
+        }
+        if mode == "desktop_link" && core.config.saved_link_present() {
+            status["saved_link_present"] = json!(true);
+        }
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if mobile
+        && parsed.method == "GET"
+        && seg_refs.as_slice() == ["api", "v1", "status"]
+        && let Ok(status) = &mut response
+        && let Some(mode) = core.mobile_device_text_mode().await
+    {
+        status["device_text_mode"] = json!(mode);
+        if mode == "setup" && core.config.saved_link_present() {
+            status["saved_link_present"] = json!(true);
+        }
+    }
     if mobile
         && parsed.method == "GET"
         && seg_refs.as_slice() == ["api", "v1", "status"]
@@ -3029,6 +3103,14 @@ async fn dispatch_json_route(
             let req: PassphraseRequest = parse_json_body(body)?;
             to_val(core.unlock_account(req).await?)
         }
+        ("POST", ["api", "v1", "account", "device-link"]) => {
+            // A single 64 KiB padded history envelope plus base64 and authentication.
+            if body.len() > 96 * 1024 {
+                return Err(DaemonError::PayloadTooLarge);
+            }
+            core.device_link(parse_json_body(body)?, paired_generation)
+                .await
+        }
         ("POST", ["api", "v1", "account", "check-passphrase"]) => {
             core.check_open_passphrase(parse_json_body(body)?, paired_generation)
                 .await?;
@@ -3147,6 +3229,10 @@ async fn dispatch_json_route(
         }
 
         ("GET", ["api", "v1", "contacts"]) => to_val(core.list_contacts().await?),
+        ("POST", ["api", "v1", "contacts", "display-name"]) => to_val(
+            core.set_contact_display_name(parse_json_body(body)?)
+                .await?,
+        ),
         ("POST", ["api", "v1", "contacts", "dm-blocks"]) => {
             to_val(core.set_dm_block(parse_json_body(body)?).await?)
         }
@@ -4654,12 +4740,12 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert!(
-            pairing
-                .redeem(ticket.as_bytes(), None, 0, true)
-                .unwrap()
-                .is_some()
-        );
+        let (desktop, _) = pairing
+            .redeem(ticket.as_bytes(), None, 0, true)
+            .unwrap()
+            .unwrap();
+        assert!(pairing.desktop_access(desktop.as_bytes(), 0));
+        assert!(!pairing.desktop_access(desktop.as_bytes(), 1));
         assert!(!path.exists());
         assert_eq!(pairing.pairing_status(0)["desktop_pending"], false);
         assert!(
@@ -4668,12 +4754,11 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert!(
-            pairing
-                .redeem(manual.as_bytes(), None, 0, false)
-                .unwrap()
-                .is_some()
-        );
+        let (paired, _) = pairing
+            .redeem(manual.as_bytes(), None, 0, false)
+            .unwrap()
+            .unwrap();
+        assert!(!pairing.desktop_access(paired.as_bytes(), 0));
         let address = "127.0.0.1:18420".parse().unwrap();
         let temp = std::env::temp_dir();
         let handoff = pairing.desktop_launch(address, &temp).unwrap();
@@ -4684,6 +4769,7 @@ mod tests {
         let _manual = pairing.issue().unwrap();
         let _exclusive = pairing.activation.write().await;
         assert_eq!(pairing.revoke(), (2, 2));
+        assert!(!pairing.desktop_access(desktop.as_bytes(), 0));
         assert!(!path.exists());
         assert!(matches!(
             pairing.issue(),

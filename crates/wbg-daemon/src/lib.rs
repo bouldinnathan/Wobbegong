@@ -7,6 +7,13 @@
 
 mod commons_media;
 pub mod config;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod device_chat;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod device_feed;
+pub mod device_history;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod device_live;
 mod discord_archive;
 mod disk_usage;
 mod dm_route;
@@ -59,12 +66,14 @@ pub use discord_archive::{
 };
 pub use error::{DaemonError, Result};
 pub use ipc::{CAPABILITY_HEADER, LOOPBACK_HOST, STRICT_UI_CSP, UI_CSRF_HEADER};
+pub use mesh_access::prepare_mesh_files;
 #[cfg(target_os = "linux")]
 pub use mesh_access::{block_mesh_key, install_managed_mesh};
-pub use mesh_access::prepare_mesh_files;
 pub use router_directory::check_router_directory;
 #[cfg(target_os = "linux")]
 pub use router_directory::{install_router_directory, rotate_router_directory};
+#[cfg(feature = "android-inbox-lab")]
+pub use service::copy_linked_mailbox;
 #[cfg(target_os = "linux")]
 pub use service::dm_files::valid_offline_dm_id;
 #[cfg(feature = "android-app")]
@@ -130,6 +139,17 @@ impl fmt::Debug for DaemonHandle {
 }
 
 impl DaemonHandle {
+    /// Private launcher pipe for one selection of approved emulator inboxes. No HTTP
+    /// endpoint may read this stream or register a second receiver.
+    #[cfg(feature = "android-inbox-lab")]
+    pub fn linked_mail_pipe(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<Vec<zeroize::Zeroizing<[u8; 48]>>>> {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        self.core.linked_mail.set(tx).ok()?;
+        Some(rx)
+    }
+
     /// Refreshes the foreground phone's allowance for optional media transfers.
     /// No signal within 15 seconds pauses those transfers again.
     pub fn update_mobile_conditions(&self, allowed: bool) {
@@ -1086,6 +1106,8 @@ mod tests {
             ("POST", "/api/v1/host/dm-file/import"),
             ("POST", "/api/v1/android/dm-file/export"),
             ("POST", "/api/v1/android/dm-file/import"),
+            ("POST", "/api/v1/desktop/device-inbox"),
+            ("POST", "/api/v1/android/device-text"),
             ("POST", "/api/v1/android/display-settings"),
         ] {
             assert!(

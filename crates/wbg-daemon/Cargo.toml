@@ -30,6 +30,8 @@ experimental-remote = []
 # Development-only until the new ratcheted call setup receives independent review.
 preview-dm-calls = []
 android-app = ["tokio/io-std"]
+# One build-time router for the disposable x86-64 Android inbox fixture.
+android-inbox-lab = ["android-app"]
 
 [dependencies]
 base64.workspace = true

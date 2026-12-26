@@ -246,6 +246,7 @@ The crypto-economic moratorium and workload-safety moratorium are independent. T
 
 - [Current progress](docs/PROJECT_TRACKER.md) and [roadmap](docs/ROADMAP.md)
 - [Secure client](clients/wobbegong-secure/README.md) and [protocol](docs/WBG_E2E_SPEC.md)
+- [Use one account on several devices in the development preview](#one-account-on-several-devices)
 - [Build and install the internal Android test APK](clients/wobbegong-android/README.md)
 - [Threat model](docs/THREAT_MODEL.md), [current limits](docs/LIMITATIONS.md), and [security reporting](SECURITY.md)
 - [Operator design](docs/OPERATIONS.md), [imports](docs/IMPORTS.md), and [media](docs/MEDIA.md)
@@ -263,3 +264,44 @@ From a checkout, `./watch-coverage --recent` shows the latest changes,
 See [source builds and private packages](DEVELOPMENT.md) for build tools,
 test invitations, archive installation and developer checks. Installing the
 public Linux release requires no checkout or compiler.
+
+### One account on several devices
+
+Use development builds and disposable accounts for this preview. Keep the
+original vault for recovery. Running two copies of the same vault reuses
+one device identity and prevents you from revoking the copies separately.
+
+1. On a fresh [Linux profile](clients/wobbegong-secure/README.md#link-a-second-device-in-the-app-preview)
+   or [Android test device](clients/wobbegong-android/README.md#preview-a-desktop-account-link),
+   choose **Use an existing account on this device**. Enter a separate
+   device passphrase twice and choose **Create device request**. If the
+   device is already linked, enter its passphrase once and press
+   Enter to see contacts, or choose **Read saved activity** in the
+   private app to open unread messages offline.
+2. On the original desktop, open **Account and Vault → Approve a device
+   or revoke a link**. Compare the full device ID on both screens before
+   approving. On the new device, compare the original account ID and
+   confirm the link.
+3. Choose [contacts](clients/wobbegong-secure/README.md#copy-contacts-without-texts)
+   or [shared history](clients/wobbegong-secure/README.md#set-up-shared-history-in-the-app).
+   Linking alone leaves your conversations private. To set up ongoing
+   sync from a verified chat on the original Linux desktop, open
+   **Security → Linked devices · Preview → Shared history**. Check the
+   contact and device IDs before choosing **Set up sharing**.
+4. To send and receive while the original desktop is off, set up a
+   [Linux inbox](clients/wobbegong-secure/README.md#set-up-the-linked-inbox-in-the-linux-app)
+   or [phone inbox](clients/wobbegong-android/README.md#check-a-linked-inbox-with-the-desktop-off)
+   for each verified contact. The original desktop and contact must
+   approve the same duration within 15 minutes. Keep the test router
+   and contact’s client running. From the same Security panel, choose
+   [My devices](clients/wobbegong-secure/README.md#review-inbox-approvals-on-the-original-desktop)
+   to compare your approvals. Your contact can check
+   [Their delivery devices](clients/wobbegong-secure/README.md#review-delivery-devices)
+   to see which devices they accepted.
+
+If you link both a phone and a second computer, you can also
+[share your replies between them](clients/wobbegong-secure/README.md#share-linked-replies-while-the-original-is-off).
+Each device needs its own approval. If you lose one,
+[revoke its link](clients/wobbegong-secure/README.md#revoke-a-device-link)
+and update your contacts. A device that misses the revocation can
+retain access until its approval expires.

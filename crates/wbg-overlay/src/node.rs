@@ -4115,6 +4115,34 @@ async fn send_packet_along_hops(
         let mut stream = state.submission_stream(first).await?;
         state.check_route(hops, packet)?;
         write_envelope_frame(&mut stream, envelope, state.io_timeout).await?;
+        // ADB reverse can discard a final one-way write even on half-close.
+        // A challenge on this same stream keeps it open until the pinned
+        // loopback router reads the preceding frame. Only a signed receipt
+        // can clear a reply or an authenticated history page advance sync.
+        if cfg!(target_os = "android")
+            && state.loopback_only
+            && state.private_router_directory
+            && !state.restricted()
+            && hops.len() == 2
+            && matches!(
+                packet,
+                OverlayPacket::Message {
+                    message: AppMessage::DeviceText { .. } | AppMessage::DeviceHistory { .. },
+                    ..
+                }
+            )
+        {
+            let reply = timeout(
+                state.io_timeout.min(Duration::from_secs(2)),
+                perform_bootstrap_client_handshake_full(&mut stream, state.io_timeout, false),
+            )
+            .await
+            .map_err(|_| OverlayError::TransportTimeout)??;
+            if !reply.descriptor.relay_capable || reply.descriptor.hop_x25519_pk != first.hop_pk {
+                return Err(OverlayError::BootstrapVerificationFailed);
+            }
+            state.check_route(hops, packet)?;
+        }
         if !ordered {
             return Ok(());
         }

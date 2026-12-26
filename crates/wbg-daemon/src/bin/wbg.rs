@@ -37,6 +37,12 @@ use zeroize::{Zeroize, Zeroizing};
 
 #[path = "wbg/archive_zip.rs"]
 mod archive_zip;
+#[cfg(target_os = "linux")]
+#[path = "wbg/device_chat.rs"]
+mod device_chat;
+#[cfg(target_os = "linux")]
+#[path = "wbg/device_link.rs"]
+mod device_link;
 #[path = "wbg/discord_package.rs"]
 mod discord_package;
 #[path = "wbg/discrub.rs"]
@@ -4400,6 +4406,58 @@ fn usage_text() -> &'static str {
         "  --service-vault          Use the vault explicitly selected for the Linux user service\n\n",
         "Commands:\n",
         "  status\n",
+        "  device request NEW_DIR [--qr]  Create a 15-minute device link request (Linux preview)\n",
+        "  device approve VAULT_DIR [--qr]  Check the device ID and approve on the stopped original\n",
+        "  device list VAULT_DIR    List approvals and recent revocations on the stopped original\n",
+        "  device revoke VAULT_DIR [--qr]  Revoke a device and print its signed notice\n",
+        "  device retire-storage VAULT_DIR links|inboxes  Retire lost separate permission storage on a stopped desktop\n",
+        "  device apply-revocation DIR  Record a signed notice on a linked device\n",
+        "  device finish DIR        Confirm the original account on the new device\n",
+        "  device show DIR [--qr]   Reopen a request or check a confirmed link\n",
+        "  device history-request DIR [--qr]  Request a device list and optional conversations\n",
+        "  device history-start DIR [--qr]  Request the first page of one full text conversation\n",
+        "  device history-continue DIR [--qr]  Resume that contact or request later changes\n",
+        "  device history-page DIR  Read a saved page, newest first\n",
+        "  device roster-export VAULT_DIR NEW_DIRECTORY  Seal just the approved device list\n",
+        "  device contacts-export VAULT_DIR NEW_DIRECTORY  Seal selected names and IDs without texts\n",
+        "  device mixed-export VAULT_DIR NEW_DIRECTORY  Seal recent chats and names-only contacts together\n",
+        "  device roster-show DIR  Read this device's last received device list\n",
+        "  device history-export VAULT_DIR NEW_DIRECTORY  Seal up to 16 selected conversations\n",
+        "  device history-share VAULT_DIR NEW_DIRECTORY  Allow continuing updates for one device and contact\n",
+        "  device history-sync DIR [--once]  Pull shared texts and signed device lists on a pinned router\n",
+        "  device history-stop VAULT_DIR  Stop sharing one conversation with a linked device\n",
+        "  device history-disconnect DIR  Keep local texts and stop checking for updates\n",
+        "  device history-import DIR DIRECTORY  Update the device list and refresh selected conversations\n",
+        "  device history-list DIR  List saved contacts on this device\n",
+        "  device history-open DIR  Read one saved conversation by contact ID\n",
+        "  device history-forget DIR  Remove one local copy and cancel outstanding updates\n",
+        "  device history-show DIR  Read the last imported copy in a private terminal\n",
+        "  device chat request LINK_DIR OUT  Request 15 minutes of offline texts (Linux preview)\n",
+        "  device chat approve VAULT_DIR IN OUT  Authorize one linked device and verified contact\n",
+        "  device peer accept VAULT_DIR IN  Accept a verified contact's linked device\n",
+        "  device chat request-live LINK_DIR OUT  Request a pinned test router session\n",
+        "  device chat approve-live VAULT_DIR IN OUT  Approve that device, contact and router\n",
+        "  device peer accept-live VAULT_DIR IN  Accept a live device grant\n",
+        "  device chat|peer live DIR  Exchange live texts for the rest of the 15-minute grant\n",
+        "  device chat request-sync LINK_DIR OUT  Request live texts saved in both accounts\n",
+        "  device chat approve-sync VAULT_DIR IN OUT  Approve saved texts for one verified contact\n",
+        "  device peer accept-sync VAULT_DIR IN  Accept saved texts and automatic account copies\n",
+        "  device chat|peer sync DIR  Exchange texts under a saved-chat grant\n",
+        "  device chat request-inbox LINK_DIR OUT  Request new ordinary DM texts\n",
+        "  device chat approve-inbox OWNER_DIR IN OUT  Approve one linked inbox\n",
+        "  device peer accept-inbox PEER_DIR IN  Also send new plain DMs to this device\n",
+        "  device chat renew-inbox LINK_DIR OUT  Prepare a new grant for the same inbox\n",
+        "  device peer replace-inbox PEER_DIR IN OUT  Accept renewal and return confirmation\n",
+        "  device chat finish-inbox LINK_DIR IN  Switch to the confirmed renewal\n",
+        "  device chat cancel-inbox LINK_DIR  Discard a renewal the contact never accepted\n",
+        "  device chat inbox LINK_DIR  Receive and reply until the 15-minute or 24-hour grant expires\n",
+        "  device chat|peer send|retry DIR OUT  Seal text or re-export the last packet\n",
+        "  device chat|peer read DIR IN  Open one incoming text\n",
+        "  device chat|peer show DIR  Show the active exchange in a private terminal\n",
+        "  device peer revoke VAULT_DIR  Apply the original account's signed notice\n",
+        "  device to-code DIRECTORY --consent >code.txt  Convert a sealed folder for Android\n",
+        "  device from-code NEW_DIRECTORY --consent <code.txt  Convert an Android text code\n",
+        "    Device links do not enable live messaging or account recovery.\n",
         "  doctor                  Check the selected client locally without printing private identifiers\n",
         "  directory check <DIR>   Validate private router list files locally without contacting routers\n",
         "  directory probe <PROFILE> --consent  Ask the running daemon to check its primary private list\n",
@@ -4765,6 +4823,10 @@ fn is_vault_selector(arg: &str) -> bool {
 }
 
 fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
+    #[cfg(target_os = "linux")]
+    if args.first().is_some_and(|command| command == "device") {
+        return device_link::run(&args[1..]);
+    }
     if args.first().is_some_and(|command| command == "directory") {
         const USAGE: &str = "Usage: wbg directory check DIR, wbg directory probe PROFILE --consent, wbg directory install PROFILE ISSUE_DIR (Linux), or wbg directory rotate PROFILE ISSUE_DIR [--transit] (Linux).";
         if let [_, action, profile, consent] = args.as_slice()

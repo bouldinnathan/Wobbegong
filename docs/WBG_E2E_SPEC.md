@@ -200,6 +200,7 @@ in URLs, discovery records, or logs.
   - `POST /api/v1/invites/create` `{}` -> `{ invite_code, safety_code }`
   - `POST /api/v1/invites/accept` `{ invite_code, alias: Option<String> }` -> `{ contact_id, alias, safety_code, verified: false }` (also accepts `user@domain.tld` handles)
   - `GET  /api/v1/contacts` -> `{ contacts: Vec<ContactView> }`
+  - `POST /api/v1/contacts/display-name` `{ account_id, contact_id, expected, name, reset }` -> `ContactView`. Supply the current displayed name as `expected`. Use `reset: true` with an empty name to restore the original alias. The optional `display_name` is separate from the peer alias and can travel in authorized linked contact and history updates.
   - `POST /api/v1/contacts/verify` `{ contact_id, safety_code }` -> `{ contact_id, verified: true }`
   - `GET  /api/v1/dms/{contact_id}/messages` -> `{ messages: Vec<MessageView> }`
   - `POST /api/v1/dms/{contact_id}/send` `{ body, reply_to_id, attachments, embed }` -> `{ message: MessageView }`

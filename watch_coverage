@@ -180,6 +180,10 @@ def update(codes: list[str], state: str) -> None:
         os.close(lock)
 
 
+def implemented(steps: list[Step]) -> int:
+    return sum(step.done or step.state == "implemented" for step in steps)
+
+
 def meter(steps: list[Step], width: int) -> str:
     done = sum(s.done for s in steps)
     total = len(steps)
@@ -248,7 +252,6 @@ def prioritize_requests(plan: Plan, previous: list[Blocker]) -> list[Blocker]:
 def display(plan: Plan, listing: str | None, live: bool) -> str:
     cols, rows = shutil.get_terminal_size((80, 24))
     width = min(100, max(36, cols - 1))
-    bar = max(0, min(24, width - 46))
     if listing is not None:
         groups = {**plan.sections, **plan.views}
         if listing and listing not in groups:
@@ -256,7 +259,8 @@ def display(plan: Plan, listing: str | None, live: bool) -> str:
         lines = []
         for key in ([listing] if listing else plan.sections):
             items = groups[key]
-            lines.append(f"{key}  {plan.labels[key]}  {meter(items, 0)}")
+            lines.append(f"{key}  {plan.labels[key]}  |  Implemented {implemented(items)}/{len(items)}"
+                         f"  |  Verified {meter(items, 0).lstrip()}")
             for step in items:
                 lines.append("  " + step.markdown(step.state)[2:])
                 for item in plan.blockers:
@@ -265,17 +269,21 @@ def display(plan: Plan, listing: str | None, live: bool) -> str:
             lines.append("")
         return "\n".join(lines)
 
-    lines = ["Wobbegong  |  Verified tasks by goal"]
+    # Keep the meter and percentage strictly tied to verified work.
+    bar = min(24, width - 58) if width >= 66 else 0
+    score_width = len(meter(plan.views["FULL"], bar))
+    room = width - score_width - len(" Implemented ")
+    lines = [f"{'Wobbegong':<{room}} Implemented {'Verified':>{score_width}}"]
     if not live:
         lines.append("")
     for key, items in plan.views.items():
         score = meter(items, bar)
-        room = width - len(score) - 1
-        label = textwrap.shorten(plan.labels[key], room, placeholder="...")
-        lines.append(f"{label:<{room}} {score}")
+        label = plan.labels[key] if len(plan.labels[key]) <= room else key
+        progress = f"{implemented(items)}/{len(items)}"
+        lines.append(f"{label:<{room}} {progress:>11} {score}")
     steps = list(plan.steps.values())
     blocked = [s.code for s in steps if s.state == "blocked"]
-    lines += ["", f"Implemented {sum(s.done or s.state == 'implemented' for s in steps)}"
+    lines += ["", f"Implemented {implemented(steps)}"
               f"  |  Verified {sum(s.done for s in steps)}"
               f"  |  Released {sum(s.state == 'released' for s in steps)}"
               f"  |  Blocked {len(blocked)}"]
@@ -315,7 +323,7 @@ def display(plan: Plan, listing: str | None, live: bool) -> str:
         return "\n".join(lines + ["./watch-coverage --blockers  |  Ctrl+C to exit"])
     lines += ["", heading]
     for index, step in enumerate(queue[:3]):
-        action = "Verify " if step.state == "implemented" else ""
+        action = "Verify · " if step.state == "implemented" else ""
         text = f"{step.code}  {action}{step.title}"
         limit = None
         if live:

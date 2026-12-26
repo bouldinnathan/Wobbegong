@@ -203,6 +203,2595 @@ Do not run duplicate vaults or roll back a stale copy. That can reuse message
 keys or undo deletions. A router cannot reset a passphrase or supply the vault.
 The separate native recovery tools use a different account format.
 
+### Local device ID in development builds
+
+Open **Inspector → Security → Account identity and public key** to see
+the local device ID. Select it to copy the full ID. The client creates a
+separate signing key when you create a vault or first unlock an older one.
+Your account ID, contact safety codes and existing conversations stay the same.
+All browsers paired to this vault show the same device ID.
+
+Copying an upgraded vault also copies the device key. Two copies made
+before the upgrade can each generate a different key. Neither result
+proves that a second installation is authorized. Keep only one copy live.
+Use a separate device request to try the link preview.
+
+### Link a second device in the app preview
+
+Use development builds and a disposable account. An approval records a
+device key. The linked app still needs the original device for account
+recovery and regular chat. The [Linux inbox preview](#receive-ordinary-texts-while-the-desktop-is-off)
+can receive new texts and reply from the desktop app or a terminal after
+separate approval.
+A second browser paired to the same running host shares that host's vault
+and device ID.
+
+1. On a **fresh installation** with no vault, open **Use an existing
+   account on this device** above the account forms. Set a separate
+   device passphrase, repeat it in the first-time setup field and
+   select **Create device request**. Keep this screen open. If you
+   close it, the private app keeps the pending request. Enter the
+   same device passphrase and choose **Reopen saved link or renew
+   expired request**. **Finish before** shows the original deadline.
+   At expiry, the request code disappears. Choose **Return to device
+   sign-in** and reopen with the device passphrase. This creates a new
+   request and device ID. Compare the new ID and use a new approval.
+   On a device already linked, enter its passphrase once and press
+   Enter in the first field to reopen the directory. This leaves
+   saved messages hidden. Opening the panel hides the account forms,
+   clears the new-account passphrase and cancels any pending router
+   preview. Close the panel to return to the previous account tab.
+2. On the **original device**, unlock your test vault. In **Account and
+   Vault → Approve a device or revoke a link**, paste the request or
+   scan it into the request field with a trusted offline QR reader.
+   On the new device, open **Show device ID separately**. Enter all
+   eight groups in the original device’s ID field, with or without
+   spaces or hyphens. Alternatively, scan the separate ID code into
+   that field and tick the comparison box after checking all eight
+   groups against the new screen. Use the live screen for this check,
+   even if someone sent you a request and an ID together.
+   Optionally enter a **Private device name** such as “Travel phone”
+   so you can recognize this device in the list. Enter your original
+   vault passphrase.
+   Choose **Approve my device** only for a device you control.
+3. On the **new device**, paste the approval and independently enter
+   the full account ID from the original screen. On Android, you can
+   [scan the approval and account ID separately](../wobbegong-android/README.md#scan-a-desktop-approval-or-revocation).
+   Open **Show account ID** on the original device you unlocked for
+   the second scan. Compare the entire ID on both screens before
+   confirming the match. Enter the new device's passphrase and select
+   **Confirm account link**. To get contacts or recent texts now,
+   use **Confirm and request a one-time copy** instead. It prepares
+   a signed request on this device after the account check succeeds.
+   Nothing is sent automatically. If the request fails, the confirmed
+   link stays in place. Use **Request an update** to try again.
+   For [ongoing history sync](#set-up-shared-history-in-the-app), open
+   **Request ongoing history sync** before confirming and pick one chat
+   or two to four chats. The original desktop still chooses the contacts.
+4. When the private Linux or Android inbox app finds a saved link on
+   startup, it opens the blank device passphrase form. Closing it keeps
+   it closed until you choose **Use an existing account on this device**
+   or restart the app. A regular paired browser still requires that
+   choice. Enter the separate device passphrase and use **Reopen saved
+   link or renew expired request** to check the current status. Unfinished
+   requests expire after 15 minutes. Renewal assigns a fresh device ID,
+   so check it again. A confirmed link keeps its ID. Reopening it lists
+   local contacts without fetching or displaying texts. Use
+   [Find a saved conversation](#find-a-saved-conversation) to pick a
+   chat by name or account ID. Creating a separate chat account in this
+   profile hides the preview.
+
+The request and approval QR codes contain the text in the boxes below them.
+The device ID code comes from the pending link on the new device.
+The account ID code comes from the unlocked vault. The desktop accepts
+output from a QR reader that types or pastes text into the selected field.
+On Android,
+[scan a desktop approval or revocation](../wobbegong-android/README.md#scan-a-desktop-approval-or-revocation)
+with the rear camera. Use the live account screen for the ID check.
+For other codes, use a trusted offline reader or
+transfer the text privately. Hiding the app clears the form. Reopen the saved link
+or approve the same unexpired request again to redisplay the codes.
+The original device lists up to 16 approvals, including unfinished ones.
+Keep passphrases on their own devices and keep the original vault.
+
+For one account on a desktop, phone and tablet, repeat the linking
+steps on each fresh installation. Give each device its own name and
+check that the device IDs differ. Keep the original vault on the desktop.
+[Share selected chats](#set-up-shared-history-in-the-app) with each
+device to catch up when the desktop is online. To receive new texts
+and reply with the desktop off, [set up an inbox](#set-up-the-linked-inbox-in-the-linux-app)
+for each contact on each device. A contact can approve the phone and
+leave the tablet without inbox access.
+
+When you come back, enter that device’s passphrase and choose
+[**Reopen last chat**](#find-a-saved-conversation) to keep reading offline.
+The phone and tablet each remember their own last chat. To collect new
+messages, check the inbox separately. Use **Receive only** if you want
+queued replies to stay on that device.
+
+Once the new device shows **Account link confirmed**, you can make a
+first copy of contacts or recent texts. On the original desktop, close
+**Show account ID**, compare the device ID under the approval with the
+linked screen and choose **Choose what to copy to this device**.
+This opens the transfer form with just that device selected. Give the
+desktop the update request from confirmation within 15 minutes. If
+you confirmed without a copy, choose **Request an update** on the
+linked device first. A new request replaces the previous one. Then
+[copy contacts](#copy-contacts-without-texts) or
+[copy selected conversations](#copy-selected-text-history), starting
+with the original device’s selection. Sharing
+ongoing updates requires [separate permission](#set-up-shared-history-in-the-app).
+
+If the app closes during a transfer, reopen the link on the same device.
+**Continue pending update** shows the deadline and opens the transfer
+form. The request stays hidden until you enter the device passphrase.
+Under **Update devices or read a conversation**, enter the device
+passphrase and choose **Reopen pending request** to show the original
+code and its expiry. For **Continue catch-up**, check that the selected
+conversation matches the full contact ID. Reopening keeps the original
+15-minute deadline. If the desktop already prepared an encrypted copy,
+you can go straight to **Import update**. Creating a new request
+invalidates that copy.
+
+Only the most recent unused request made on a supporting build can be
+reopened. Importing an update, removing a saved conversation, recording
+a revocation or changing the device list checkpoint ends recovery.
+If shared history advances the same chat while a **Continue catch-up**
+request is pending, the linked device retires that request. A copy
+prepared for the old position can no longer be imported. If you still
+need a private transfer, select the chat and choose **Continue catch-up**
+again. An unchanged sync or a sync of another chat keeps the request
+usable as long as the device list and deadline still allow it.
+Requests from earlier builds can still be imported if valid.
+
+For subsequent manual updates, open **Send a device list or conversation**
+and expand **Choose an approved device** before choosing what to send.
+Compare the full ID with the linked screen, then choose **Use this device**.
+The picker omits paused and revoked approvals. Selecting a device clears
+the previous contact selection, request, passphrase and encrypted output.
+You can also enter the ID manually. Only the linked device can tell you
+whether it finished linking.
+
+### Name an approved device
+
+On the original desktop, open **Account and Vault → Approve a device
+or revoke a link** near the top of the panel. You can name a device
+when you approve it. Changing the request or device ID clears the
+name field. To redisplay an unexpired approval, leave the name blank.
+This keeps any name you have already saved.
+
+To change a name, choose **Manage device…** beside an active device
+(**Name or revoke…** on clients without the history review shortcut).
+Compare its full ID with the linked screen, enter a name such as
+“Travel phone” and use the original vault passphrase under **Private
+device name**. Choose **Save device name**. To clear the name, save
+an empty field.
+
+The original vault shows this name beside the ID in the device list,
+transfer and inbox pickers, history access review and requests from
+your own devices. It stays out of the signed device
+list sent to other devices. Names can repeat, so always compare the
+full ID. Renaming leaves existing permissions unchanged. Paused
+devices keep their names until revocation but cannot be renamed.
+
+### Rename a contact on your devices
+
+On the original desktop, open the DM and choose **Security → Contact
+display name** in the inspector. Compare the full contact ID and
+original name, enter up to 64 characters and choose **Save name**.
+Choose **Use original** to remove your custom name.
+
+The encrypted vault keeps your name separate from the contact’s
+identity, safety code and verification status. The other person does
+not receive your edit. To update a linked device, sync the shared
+conversation while the original is unlocked or send a new contacts-only
+copy. No new message is needed. Renaming grants no access to a chat.
+
+### Copy contacts without texts
+
+Use this to populate the linked device’s contact picker or refresh a
+name while keeping its saved messages. The original device decides what
+to include. Use matching development builds and finish within 15 minutes.
+
+1. On the linked device, open **Update devices or read a conversation**.
+   Enter its passphrase and choose **Request an update**. Send the request
+   privately to the original device.
+2. On the original, open **Account and Vault → Approve a device or revoke
+   a link → Send a device list or conversation**. Choose an approved
+   device or enter its full ID. Compare it with the linked screen before
+   continuing. Choose **Contact names and IDs only**. Select up to 16
+   verified contacts and check each ID.
+3. Paste the request, enter the original passphrase and choose
+   **Create encrypted copy**. Transfer the entire code privately.
+4. On the linked device, paste the code under **Encrypted copy from the
+   original device** or [scan the encrypted update on Android](../wobbegong-android/README.md#scan-an-encrypted-update).
+   Enter its passphrase and choose **Import update**.
+   The names appear under **Saved conversations** and **Saved contact**.
+
+This one-time copy includes the signed device list. It leaves existing
+texts in place and grants no new inbox or history access. A new contact
+starts with an empty conversation. Choose **Set up this inbox** from
+that saved conversation to request delivery separately. Unselected
+contacts stay on the device.
+
+If shared history syncs a chat after you request a copy, the linked
+device keeps that synced name when the copy disagrees. The transfer
+doesn’t say which name the owner chose last. **Kept names from shared
+history** shows how many differed. Other contacts in the same copy
+still update. Sync the chat again or request a fresh copy to get the
+current name. This also applies to names included alongside recent chats.
+
+### Copy selected text history
+
+After confirming the link, request a signed list of the original and
+approved device IDs. You can include up to 16 read-only conversations. Use the
+same development build on both devices, keep both clocks accurate and
+finish within 15 minutes.
+
+1. On the **linked device**, reopen the link if needed. Open **Update
+   devices or read a conversation**, enter the device passphrase and choose
+   **Request an update**. Send the request privately to the original
+   device. A new request cancels the previous request.
+2. On the **original device**, open **Account and Vault → Approve a device
+   or revoke a link → Send a device list or conversation**. Choose an
+   approved device or enter its full ID. Compare the ID with the linked
+   screen. Choose **Device list only** to leave all saved chats unchanged,
+   or select a verified conversation to include its recent texts.
+   Under **Other contacts in this recent copy**, each contact starts at
+   **Leave out**. Choose **Name and ID only** or **Include recent texts**
+   individually. The 16-contact limit includes the first conversation
+   and both types of additional contact. Use **Name and ID only** or
+   **Leave out** for chats that already use [full history](#catch-up-on-a-full-conversation)
+   or shared history. Including recent texts for one of those chats
+   prevents the whole import.
+   Check each contact ID, paste the request
+   and enter the original passphrase. Choose **Create encrypted copy**.
+3. If the desktop offers one, four or sixteen QR codes, you can
+   [scan the copy from Android](../wobbegong-android/README.md#scan-an-encrypted-update).
+   Choose **Play parts automatically** to cycle through a set hands-free.
+   Otherwise choose **Select entire code**, transfer it privately and
+   paste it into **Encrypted copy from the original device**. After
+   either method, enter the linked device’s passphrase and choose
+   **Import update**. A successful import consumes the request. It
+   refreshes only the selected contacts. Names-only entries keep any
+   saved texts and permissions. This transfer grants no ongoing access.
+   For chats selected with texts, the desktop’s recent texts
+   replace the previous snapshot, including when no eligible texts
+   remain. The app shows the first selected chat together with texts
+   already delivered to this device. Only the displayed page is marked
+   read. The other imported chats show their updated unread counts
+   in the directory. If a newer text arrived while
+   the copy was in transit, you can see it immediately. Use **Older
+   saved texts** for messages beyond the newest 50.
+4. Under **Saved conversations**, select a chat, check its ID, re-enter
+   the device passphrase and choose **Read saved copy**. After reopening
+   the link you can choose a conversation before reading any messages.
+   **View saved device list** reopens the last signed device list offline.
+5. To forget a local copy, select it, expand **Remove a saved copy**,
+   check the confirmation box, enter the device passphrase and choose
+   **Confirm removal**. This also cancels a pending update. The original
+   conversation and the other saved chats stay intact.
+
+Each copy includes the contact ID and label, timestamps, direction and up
+to 50 recent texts. Size limits can reduce that count. A linked device can
+save up to 128 contacts. If the combined update exceeds 60 KiB, choose
+fewer chats and send separate updates. An ineligible contact stops the
+whole export. Chats with a deletion timer, expiring or deleted messages,
+files and embeds are excluded.
+
+New texts, edits and deletions appear on the next manual refresh for
+that contact. Copies on another device can remain out of date, including
+after a block or timer change. These copies grant no ability to send,
+recover the account or approve another device.
+
+#### Catch up on a full conversation
+
+For a longer gap, use this separate manual transfer for one verified
+conversation. Both devices need the same development build. It includes
+eligible texts in the original vault, including older history. Files,
+embeds, expiring texts, messages over 8,192 UTF-8 bytes and conversations
+with a deletion timer stay excluded. It does not merge the separate
+15-minute offline text sessions into the original conversation.
+
+1. On the linked device, open **Update devices or read a conversation**.
+   Enter the device passphrase. Expand **Catch up on a full conversation**
+   and choose **Request full text history** for the first transfer.
+2. On the original device, open **Send a device list or conversation**.
+   Choose one verified contact, check the device ID and paste the request.
+   Confirm that you want to share older history with this device. Enter
+   the original passphrase and choose **Create encrypted copy**.
+3. Transfer the code privately and choose **Import update** on the linked
+   device. Each request expires in 15 minutes. A transfer can contain up
+   to 256 changes within the 60 KiB limit. During the initial transfer,
+   recent texts with stable message IDs stay available offline until
+   their updates arrive. Older copies without IDs are replaced from the
+   first page. Other saved contacts stay intact.
+4. If more changes are available, enter the device passphrase and choose
+   **Continue catch-up**. Repeat steps 2 and 3 for the same contact.
+   Use **Continue catch-up** again for later texts, edits and deletions.
+   A lost reply can be replaced by requesting again from the last
+   successful import. Use the initial request again only if no page
+   has arrived yet. While history is incomplete, a saved text may still
+   show an earlier version or a deletion may be pending. The final page
+   clears any remaining recent texts missing from the full transfer.
+5. After reopening, use **Read saved copy**, select the contact and read
+   it again. **Older saved texts** and **Newer saved texts** browse
+   50 saved texts at a time without requesting another transfer.
+
+When the last verified page said more changes were available, reopening
+the link lists that chat under **Unfinished history transfers**. Choose
+**Read or continue**, compare the full contact ID, enter the linked
+device passphrase and choose **Continue catch-up**. You can request the
+next page without opening the saved messages. The contact ID appears
+beside the request. Switching chats clears the passphrase and hides the
+previous chat’s request code and QR image. To read the messages instead,
+choose **Read saved copy**. If the original desktop already shares the
+chat, **Review sync** selects just that chat
+and fills in its saved history router when available. Review the ID and
+router before confirming. A failed check leaves the reminder in place.
+The list only reflects the last transfer. Reopening does not check for
+new messages or retry replies.
+
+Once catch-up has started, the app rejects recent-copy updates for this
+contact to preserve the longer history. Use **Continue catch-up** for
+that chat and omit it from recent updates. Removing the local copy also
+removes its saved position. A restored original vault may lack that
+position. Keep the linked copy and locate the latest original vault.
+The first export and exports after changes scan the selected chat, so
+large chats can take longer.
+The original encrypted vault keeps a per-device index of message IDs,
+fingerprints and transfer positions. Revoking the device removes that
+index. Removing a local copy on the linked device does not notify the
+original vault.
+
+#### Check a device list after restoring a backup
+
+On the original desktop, open **Account and Vault → Approve a device or
+revoke a link**. With the app stopped, run
+`wbg device list /path/to/original-vault` on Linux to see the same status.
+
+**Paused** means this installation cannot confirm the saved approval.
+This can happen after copying or replacing a vault, losing its local
+permission file or upgrading an older preview. The desktop still opens
+your account. It withholds history, new inbox approvals and inbox replies
+from that device. Paused entries still count toward the 16-device limit.
+An existing inbox at a contact can keep working until the contact receives
+a signed revocation or the inbox expires.
+
+For a lost device, [revoke the link](#revoke-a-device-link) immediately.
+For an uncertain entry, [check for a missed revocation](#check-for-a-missed-revocation).
+If you still control the device, keep any saved history you need, revoke
+the paused entry and [link a fresh profile](#link-a-second-device-in-the-app-preview).
+Check the new device ID directly. Adding a new device leaves other paused
+entries paused. Keep the original vault intact and leave `device-links.local`
+on its original installation.
+
+Use **Device list only** and compare the IDs with the original device.
+The saved list shows the last signed update, including approvals that
+may still be waiting for confirmation. Manual transfers refresh it once.
+The [Linux sync command](#sync-desktop-texts-to-linked-devices) also
+refreshes the list with every authenticated page.
+If an older vault lacks a change the linked device already saw, it cannot
+answer that device's new request. Keep the linked device intact and use
+the latest original vault. A higher revision number alone is insufficient.
+
+The check cannot detect an unseen change, a rollback of both stores or
+misuse of the original signing key. It cannot withdraw a reply already
+issued. New links remember a checkpoint at approval. Links confirmed by
+an older preview start at the first successful update. Reissue unfinished
+approvals and update requests on the current build.
+
+#### Keep permissions on a separate Linux filesystem
+
+This development option protects a linked device grant when a snapshot
+restores both the vault and its matching local permission file. Use a
+disposable account for this preview. Losing the separate files requires
+[retiring the affected permissions](#retire-lost-permission-storage)
+before you can grant access again.
+
+1. Stop the desktop app and its daemon. Use a persistent filesystem that
+   stays current when the vault disk is restored. Keep it mounted whenever
+   you use the account. A temporary directory, a second folder on the
+   vault disk or a volume restored with the same snapshot is unsuitable.
+2. Create a private directory on that filesystem as the vault owner.
+   Replace the example mount point with your own. Use an absolute path
+   without symlinks.
+
+   ```sh
+   unset WBG_DEVICE_PERMISSION_BOOT_DIR WBG_DEVICE_PERMISSION_TPM
+   mkdir -m 700 /mnt/independent/wbg-permissions
+   export WBG_DEVICE_PERMISSION_DIR=/mnt/independent/wbg-permissions
+   ```
+
+3. Start the development client or CLI from that shell. Provide the same
+   setting to every future process opening the vault, including `wbgd`.
+   The setting applies to all vaults opened by that process. Set it up
+   independently on the original and each participating contact’s desktop.
+   Each desktop keeps its own private files.
+4. Link a fresh device and approve its inbox. Enabling the setting pauses
+   earlier local approvals and can discard existing contact sessions and
+   queued inbox copies. Verify the new link after restarting the app.
+
+If the storage is unavailable, check the mount, permissions and setting
+before retrying. Your regular account still opens. A protected link cannot
+silently fall back to local permissions. **A failed revocation is still
+pending your action.** Reconnect the original storage, revoke again and
+deliver the signed notice to contacts. Existing inboxes elsewhere can
+continue until they receive the notice or expire.
+
+This covers grants made with this option enabled. Restoring both disks
+together, reverting to a backup from before enrollment or using an older
+build can defeat the protection. Keep each backup separate from the
+permission storage.
+
+#### Protect linked permissions on a single Linux disk
+
+The Linux preview can keep the current permission record in a TPM 2.0
+chip outside the vault disk. This requires two dedicated, persistent
+allocations per vault. The [disposable TPM test](../../crates/wbg-vault/README.md#verify-single-disk-protection-with-a-software-tpm)
+describes the exact layout. Physical hardware is still unverified.
+Use a disposable account. Local permission files remain the default.
+
+1. Stop the app and daemon. Use a test host with the two fresh
+   allocations provisioned and access to `/dev/tpmrm0` as the vault
+   owner. Never run the client as root.
+2. Leave `WBG_DEVICE_PERMISSION_DIR` and `WBG_DEVICE_PERMISSION_BOOT_DIR` unset. Set
+   `WBG_DEVICE_PERMISSION_TPM=0x01810001,0x01810002` in the environment
+   of **every** client, daemon and CLI opening that vault. Substitute
+   the assigned indices, first for your linked devices and then for
+   inboxes you host for contacts. Keep each pair exclusive to one vault.
+3. Approve a fresh link and a fresh inbox. Check both after restarting.
+   Enabling this option pauses existing local approvals and can discard
+   prior hosted sessions and queued copies. Protect the original and
+   each contact's computer independently.
+
+If an old disk image returns, the current TPM record prevents the old
+permissions from matching. If the TPM is unavailable, the account can
+still open. Previously approved devices pause and hosted inboxes can
+lose queued copies. **Retry any failed revocation** after restoring
+TPM access. A contact can keep delivering until notified or until expiry.
+
+This protects grants made after enrollment. It cannot protect a machine
+whose TPM state is also rolled back, an earlier unprotected backup or a
+compromised operating system. A process with TPM access can advance a
+record and interrupt service. Keep access restricted. Neither this mode
+nor a separate filesystem detects every clone.
+
+#### Limit linked permissions to one Linux boot
+
+If you have one disk and no TPM, you can try this option with a fresh
+disposable account. **After a reboot you must approve fresh links or
+inboxes.** Your regular account and history stay available. The default
+storage setting is unchanged.
+
+1. Stop the app and daemon. As the vault owner, choose a private directory
+   on a Linux `tmpfs` separate from the vault filesystem. Use an absolute
+   path without symlinks. For a typical Linux desktop, run
+
+   ```sh
+   unset WBG_DEVICE_PERMISSION_DIR WBG_DEVICE_PERMISSION_TPM
+   export WBG_DEVICE_PERMISSION_BOOT_DIR="${XDG_RUNTIME_DIR:?}/wbg-permissions"
+   mkdir -p -m 700 "$WBG_DEVICE_PERMISSION_BOOT_DIR"
+   ```
+
+2. Start every client, CLI and daemon opening this account with that
+   setting. Each participating desktop needs its own directory, owned by
+   the vault owner with mode 0700. Keep it intact across app restarts.
+   Logging out can remove the directory. If it disappears during the same
+   boot, restart Linux before granting access again.
+3. After reboot, repeat setup. On the original desktop, revoke paused
+   keys, deliver the signed withdrawals to contacts and link fresh device
+   profiles. Contacts can still deliver to old devices until notified or
+   until access expires. On a contact's desktop, approve fresh inboxes.
+   Old hosted sessions and their queued copies can be lost.
+
+This mode checks the Linux boot ID even if old permission files return.
+It cannot protect against restoring a running machine together with its
+memory, restoring a backup from before enrollment or a compromised host.
+Never back up or share the runtime directory.
+
+#### Retire lost permission storage
+
+For [boot-scoped permissions](#limit-linked-permissions-to-one-linux-boot),
+follow the reboot steps above. A normal reboot does not require retirement.
+
+If the disk or TPM is temporarily unavailable, reconnect it and retry.
+Check the mount or TPM access and the original environment setting first.
+A missing setting can look like lost storage. For a single lost phone
+with the storage intact,
+[revoke just that link](#revoke-a-device-link).
+
+If the permission files or TPM allocations are permanently lost, use
+the **latest original vault**. Stop the Linux client and daemon. In a private terminal, choose
+the affected role. Each command asks for explicit confirmation and the
+vault passphrase. You can complete this step without a replacement disk.
+
+| What was lost | Command | Effect on this desktop |
+| --- | --- | --- |
+| Your device approvals | `wbg device retire-storage /path/to/vault links` | Permanently revokes **all** your linked device keys, including paused entries. |
+| Permission to deliver to contacts’ devices | `wbg device retire-storage /path/to/vault inboxes` | Ends all hosted device sessions and drops their queued copies. Regular messages remain. |
+
+Run both commands only if both roles were enrolled and lost. After
+retiring links, reopen and unlock the desktop on the approved network
+to send the signed withdrawals. Contacts can continue delivering until
+they receive a notice or their grant expires. Previously delivered
+copies can still exist on a lost device.
+
+Replace the [separate filesystem](#keep-permissions-on-a-separate-linux-filesystem)
+or provision a fresh [TPM allocation](#protect-linked-permissions-on-a-single-linux-disk)
+for each retired role. Keep the same storage type. Reconnecting lost
+storage cannot restart retired sessions on the current vault. **Never
+combine the lost storage with an older snapshot.** Retirement cannot
+change either missing copy. Restoring them together can bring back old access.
+
+#### Check for a missed revocation
+
+If you know a device was lost or revoked, [revoke it again](#revoke-a-device-link)
+immediately on the restored original. If you are unsure about an approval,
+the Linux preview can ask a verified contact for a copy of your earlier
+signed revocation. Check before sharing history or approving new inboxes.
+
+1. On the restored original, open **Account and Vault → Approve a device
+   or revoke a link**. Find the full ID of the device still listed as approved.
+2. Ask a verified contact who accepted that device’s inbox to leave their
+   updated Linux app unlocked. Connect both desktops to the same pinned
+   test router used for that inbox.
+3. Choose **Linked inbox · Preview → Check for a missed revocation**.
+   Select that contact, enter the device ID and router, confirm the check
+   and enter your vault passphrase. The check lasts up to seven seconds.
+4. When your signature verifies, the original permanently revokes the
+   device again and queues notices for affected contacts. Use **Recently
+   revoked → Show notice** to update the linked device if it is available.
+
+**No signed revocation received** leaves the approval unchanged. A paused
+device stays paused. Try another previously approved contact or revoke
+the device yourself. An offline
+contact, an older build or a backup from before the inbox grant may have
+no usable record. A contact can return only a withdrawal your account
+signed for that contact, device and router. The updated contact app saves
+an encrypted copy when it receives a withdrawal through the router.
+Blocking, removing or unverifying the contact, changing their identity
+or enabling a deletion timer discards that copy. If no copy survives,
+the check cannot reconstruct the withdrawal.
+
+### Revoke a device link
+
+On the original device, open **Account and Vault → Approve a device or
+revoke a link**. Select **Manage device…** beside the lost device.
+On clients without the history review shortcut, select **Name or revoke…**
+or **Revoke…** for a paused device. Check the full
+device ID, enter the original vault passphrase and choose **Revoke
+permanently**. The original vault removes that key from its approvals
+and refuses to approve it again, even after a restart. Other devices keep
+their approvals. This works while the lost device is offline.
+
+If a chat still had shared history when you revoked the link, leave the
+original desktop unlocked on the approved router. The next successful
+**Sync shared history** for that chat can deliver the signed notice instead
+of texts. This also works when checking an inbox with history sync selected.
+The linked app verifies the account signature and device ID, closes the
+chats and locks the entire link across restarts. It leaves saved copies
+on disk. Stopping history sharing for one chat alone never locks a device.
+
+This requires updated clients and a route that was active at revocation.
+An offline device or one that never checks may still show its saved
+confirmation and history. To lock it manually or clear remaining local
+copies after an automatic lock, reopen its saved link. Transfer the signed
+notice privately, enter that device's passphrase and choose **Record
+revocation on this device**. To get another copy, use **Recently revoked →
+Show notice** on the original. The list shows the last 16 revocations.
+Older revoked keys remain blocked. **Refresh notice status** reads the
+original vault without sending anything. Each device shows how many
+contacts still have a pending notice, counting each contact once across
+routers. When the original learns a newer verified route for a contact,
+it retries that contact’s pending notices without waiting for the usual
+timer. Delivery still requires the approved router. A signed receipt
+can clear a notice. Blocking or removing a
+contact can also clear it, so zero pending does not prove everyone
+received the notice or the device locked.
+
+For an [offline text session](#exchange-offline-texts-from-a-linked-device),
+also give the signed notice to the contact. They must apply it separately.
+The Linux [router preview](#test-linked-texts-through-one-router) can also
+send a signed notice automatically to a verified contact. There is no
+remote wipe. Recording the notice manually removes the saved copy and
+pending request locally.
+
+After the linked device verifies a notice manually or during history sync,
+it keeps an encrypted copy beside its database. Leave the
+`withdrawal-….local` file in place. If you restore only `vault.db` on that
+installation, the app checks the notice before showing chats. A restored
+pending request for the withdrawn key reopens as revoked even if the
+old approval has time left.
+
+A full backup from before the notice can still open previously saved
+chats offline if it also rolls back or omits that file. Revocation cannot
+retract exported data. An older copy of the original vault can also
+predate the revocation. Do not use a saved confirmation as proof of
+current access.
+
+### Link this device again after revocation
+
+Use this only if you still trust the device and its separate passphrase.
+If the device was compromised, use a fresh installation and a new
+passphrase instead.
+
+1. On the linked device, choose **Reopen saved link or renew expired
+   request**. Check the revoked device ID and account ID. If the link
+   still appears active, [record the signed notice](#revoke-a-device-link)
+   from the original desktop first.
+2. Expand **Link this device again**. Confirm removal of this link’s
+   saved chats, drafts and inbox settings. Enter the device passphrase
+   and choose **Clear local copies and request a new link**. Clearing
+   these copies is permanent, even if you stop before approval.
+3. [Approve the new device ID](#link-a-second-device-in-the-app-preview)
+   on the original desktop and confirm the account on this device.
+   If you close the app, reopen the pending request with the same
+   passphrase. The request expires after 15 minutes.
+
+The old ID stays revoked. Share the conversations you want again and
+request new inbox permissions separately. Other devices keep their links.
+
+### Link a second device in the Linux preview
+
+Use a current development build of `wbg` on both Linux devices and a
+disposable test account. This preview proves the account link and saves
+an approval. The second device can read a selected copy and, with separate permission,
+exchange [offline texts](#exchange-offline-texts-from-a-linked-device) or
+[test a pinned router](#test-linked-texts-through-one-router). The
+[saved chat option](#save-linked-texts-in-both-accounts) returns delivered
+texts to the original conversation. The desktop can also
+[share later updates](#sync-desktop-texts-to-linked-devices) with each
+approved Linux device. The linked device cannot
+recover the account or approve more devices.
+Keep the original vault.
+
+1. On the **new device**, run `wbg device request "$HOME/wbg-link" --qr`.
+   Choose a new directory and a separate passphrase. The request lasts
+   15 minutes. Use `wbg device show "$HOME/wbg-link" --qr` to redisplay
+   it without extending the deadline. For an expired request, start in
+   another new directory.
+2. On the **original device**, use `wbg vault list` to locate the original
+   vault. Close the client and stop its headless service if running.
+   Run `wbg device approve /path/to/original-vault --qr`. Scan the request
+   as text or paste it at the hidden prompt. Check the full device ID
+   directly on the new device and enter it separately. Only type `LINK`
+   for your own device. Enter the original vault passphrase here only.
+3. On the **new device**, run `wbg device finish "$HOME/wbg-link"`.
+   Enter its passphrase, paste the approval, then enter the full account ID
+   from the original screen. Use `wbg device show "$HOME/wbg-link"` to
+   check both IDs later. Keep this folder separate from your chat vaults.
+4. On the **original device**, `wbg device list /path/to/original-vault`
+   lists approvals and recent revocations while the client is stopped.
+   An approval can appear before the new device finishes. The preview
+   stores up to 16 active approvals.
+5. To [revoke a link](#revoke-a-device-link), run
+   `wbg device revoke /path/to/original-vault --qr` on the stopped original.
+   Check the full device ID before typing `REVOKE`. Running the command
+   again for that ID reprints its signed notice. If you have the linked
+   device, run `wbg device apply-revocation "$HOME/wbg-link"` there and
+   enter the notice at the prompt.
+
+Use private terminals. Codes and IDs can remain in scrollback and clipboard
+history. Each QR code contains just the request, approval or notice. Compare IDs
+independently. Never exchange vault files or passphrases.
+
+#### Update a device list or conversation between Linux terminals
+
+The [same limits](#copy-selected-text-history) apply. Use the CLI on both
+ends for a folder transfer. The app uses a text code instead.
+
+1. On the linked device, run `wbg device history-request "$HOME/wbg-link" --qr`.
+2. Stop the original client. To send only the device list, run
+   `wbg device roster-export /path/to/original-vault "$HOME/wbg-copy"`.
+   To add names and IDs without texts, use
+   `wbg device contacts-export /path/to/original-vault "$HOME/wbg-copy"`.
+   To include recent texts, use
+   `wbg device history-export /path/to/original-vault "$HOME/wbg-copy"`.
+   To include recent texts for some contacts and just names and IDs for
+   others, use `wbg device mixed-export /path/to/original-vault "$HOME/wbg-copy"`.
+   Choose a new folder. Provide the request and independently verified
+   device ID. Enter verified contact IDs separated by commas when prompted.
+   For a mixed update, enter the chats to copy first, then the names-only
+   contacts. Include at least one in each list and up to 16 distinct contacts
+   in total. Review both lists and type `MIXED`. For a contacts-only transfer
+   type `CONTACTS`. For a device list or recent chats alone type `COPY`.
+   Enter the original passphrase.
+3. Privately transfer the entire encrypted folder to the linked device.
+   Run `wbg device history-import "$HOME/wbg-link" "$HOME/wbg-copy"`
+   there and type `IMPORT`. Names-only entries preserve any saved texts.
+4. Run `wbg device roster-show "$HOME/wbg-link"` to review the last received
+   list or `wbg device history-show "$HOME/wbg-link"` to read the first
+   chat from the most recent conversation update. Use
+   `wbg device history-list "$HOME/wbg-link"` to list saved contacts.
+   Select a contact by ID at the prompt for
+   `wbg device history-open "$HOME/wbg-link"` to read it or
+   `wbg device history-forget "$HOME/wbg-link"` to remove its copy and
+   cancel any pending update. Use a private terminal.
+   The displayed texts can remain in terminal scrollback.
+
+#### Catch up from the Linux CLI
+
+The [full conversation limits](#catch-up-on-a-full-conversation) apply.
+Use private terminals and stop the original client before exporting.
+
+1. On the linked device run `wbg device history-start "$HOME/wbg-link" --qr`.
+2. On the original device run
+   `wbg device history-export /path/to/original-vault "$HOME/wbg-page"`.
+   Paste the request and enter the device ID and a single contact ID.
+   Verify both IDs. Type `FULL` to authorize this page of older history.
+3. Transfer the encrypted folder privately. On the linked device run
+   `wbg device history-import "$HOME/wbg-link" "$HOME/wbg-page"`.
+4. Use `wbg device history-continue "$HOME/wbg-link" --qr` with the
+   same contact ID for the next page or later changes. Repeat steps 2
+   and 3 with a new folder each time. Use
+   `wbg device history-page "$HOME/wbg-link"` to read saved texts.
+   Page 1 contains the newest 50.
+
+### Sync desktop texts to linked devices
+
+This development preview keeps a **read-only** copy of each chosen
+conversation. It includes eligible older and future texts, edits, deletions
+and the signed device list. Use disposable profiles. A Linux loopback
+TCP test caught up after the original desktop unlocked.
+The desktop can see when a linked device checks for changes. The router
+sees connection addresses and timing.
+
+If you rename a verified contact on the original desktop, the next
+successful history sync for that chat updates the name on the linked
+device, even with no new messages. The full account ID stays the same.
+For contacts without shared history, use [a contacts-only update](#copy-contacts-without-texts).
+
+First [link each device](#link-a-second-device-in-the-linux-preview) and
+choose the same [pinned test router](#test-linked-texts-through-one-router).
+Open the original Linux client once to initialize its network identity.
+Choose a verified DM with an established session and no deletion timer.
+
+#### Set up shared history in the app
+
+Use the private Linux launcher on the original desktop. The linked
+device can use the private Linux launcher or the Android development
+WebView in Phone only mode. Use disposable profiles. History sharing
+is separate from permission to [receive and reply while the desktop is off](#receive-ordinary-texts-while-the-desktop-is-off).
+
+1. If you requested sync while confirming the link, give the displayed
+   request privately to the original desktop and continue to step 2.
+   After a restart, use **Reopen pending request** to keep the same code
+   and the original 15-minute deadline.
+   Otherwise, on a **newly linked device**, choose **Set up shared history**. If
+   that shortcut is absent, open **Update devices or read a conversation
+   → Catch up on a full conversation**. Enter this device’s passphrase.
+   Choose **Request full text history** for one new chat or **Request
+   several shared chats** for two to four. For an unfinished transfer,
+   select the saved chat and choose **Continue catch-up** instead.
+   Send the request privately to your original desktop.
+2. On the **original desktop**, compare the full device ID on the approval
+   screen and choose **Review sync for this device**.
+   If you closed that screen, open **Account and Vault → Approve a device
+   or revoke a link**. Choose **Manage device…** beside your phone or
+   tablet, compare the full device ID and choose **Review shared chats**.
+   Confirm the local review. Under **Share a chat with this device**,
+   choose the first verified contact, check the full contact ID and
+   choose **Set up sharing**. For a group request, check one to three
+   more contacts under **Share more conversations**. Check the device
+   ID, each contact and the router key. Enter the router specification
+   and request, then confirm again with the original vault passphrase.
+   This grants continuing access to the selected chats and the signed
+   device list. To start from the verified chat instead, open **Security
+   → Linked devices · Preview → Shared history**. Check the preselected
+   contact ID, confirm the local review and choose **Set up sharing**
+   beside the correct device. Sharing requires separate confirmation.
+3. Privately return the encrypted copy to the **linked device**.
+   [Scan the copy on Android](../wobbegong-android/README.md#scan-an-encrypted-update) when available or paste it
+   under **Encrypted copy from the original device** and choose **Import
+   update** within 15 minutes of the request. Use the linked passphrase.
+   One encrypted copy includes the first page of each selected chat.
+   On Android, [scan the shared router](../wobbegong-android/README.md#scan-the-shared-router)
+   from **Show router QR code** on the original desktop before closing
+   the copy. Switching between the two QR displays stops automatic
+   paging. Reopening the copy starts at part one. Compare the address
+   and key before confirming sync or requesting an inbox.
+   If any chat already has a full copy on this device, the entire import
+   is refused. Request only new chats and update existing ones separately.
+   To receive new texts while the original is off, you can now choose
+   **Set up 2 inboxes** below the saved chat. The number varies with the
+   eligible chats in this transfer. Send the requests to the original
+   desktop. There, [review the inbox requests](#review-a-request-on-either-desktop)
+   and confirm each chat separately. History sync alone needs no inbox.
+4. Keep the original desktop unlocked on that router. On the linked
+   device, choose **Sync this conversation** on a saved copy or open
+   **Linked inbox · Preview → Sync shared history** and select a saved
+   contact marked **shared history**. Under **Sync other shared chats**,
+   select up to three more conversations on the same router. Check the
+   full contact IDs and router key. For a large transfer, select **Keep
+   syncing for up to 30 seconds this time** before entering your linked
+   passphrase and confirming.
+5. Keep the app open while it fetches pages. The default check lasts up
+   to seven seconds. With the longer option, each chat normally stops
+   when it finishes or waits seven seconds for a page. If you’re unlocking
+   the original desktop or expecting a reply from another device, also
+   select **Wait for changes**. The app checks again after an unchanged
+   page or a timeout. Each chat stops once it catches up on a new text,
+   edit or deletion. All selected chats share the same 30-second limit.
+   Both choices clear after this request. For several chats, you get
+   a summary for each contact.
+   To open one unread page with the same passphrase entry, select
+   [Read new texts if only one selected chat has them](#find-a-saved-conversation)
+   before confirming. Otherwise, choose
+   **Read saved copy** to open one conversation or **Select this chat**
+   to continue from its last saved page. If one chat is waiting for the
+   desktop, the others can still update.
+
+   To receive texts while the desktop is off, choose **Set up inbox for**
+   a contact or **Set up 2 inboxes** after sync. The number varies.
+   The app selects only chats that finished syncing and need new
+   inboxes. A group must share one original desktop and router. The
+   form keeps the router you just checked, even if you did not save it.
+   Review the full IDs and duration, enter the device passphrase and
+   confirm to send the requests. Your desktop and each contact still
+   need to approve delivery separately.
+6. If history is waiting or only partly saved, choose **Review history
+   sync** or **Review sync for 2 chats** (the number varies). This selects
+   just those shared chats on the router you used. After a group sync
+   through **Sync shared history**, the selection also includes chats
+   that failed to sync. Check the IDs and router, enter your passphrase
+   and confirm. This follow-up only fetches history. An inbox failure
+   alone never selects a chat for history sync.
+
+When you reopen the link, **Unfinished history transfers** groups up
+to four partial chats with the same saved history router. Chats without
+a saved router still have individual controls. A chat waiting for its
+first update may have no partial page to show there.
+
+This refresh works without an inbox and leaves pending replies queued.
+The shared history label reflects the last local setup. If the original
+desktop stopped sharing, the saved copy stays readable. If a selected
+chat is missing local permission or uses another router, the app refuses
+the selection before connecting. Try those chats separately.
+
+#### Remember a shared history router
+
+1. Under **Sync shared history**, select one to four shared chats and
+   enter the pinned router. Check **Save this router** before entering
+   your passphrase and confirming. Each chat that receives a verified
+   page saves the address in this device’s encrypted vault.
+2. Reopen the link. Under **Shared history**, choose **Review chat** or
+   the review button for a group. The app fills in chats with the same
+   saved address and router key. To choose a different combination,
+   select the chats manually and choose **Use saved router**. Review
+   the full contact IDs and key, enter the passphrase and confirm.
+   Reviewing the group alone sends nothing.
+3. To remove a shortcut, choose **Forget history router** for one chat
+   and confirm. This works with the original desktop switched off.
+   You keep the saved texts, permission to sync and any inbox settings.
+
+If you saved only the inbox router, unlock the original desktop on
+that router. You can use the shortcut as soon as the device saves
+the inbox address. With an older daemon, reopen the link to check
+for a match. Under **Saved inboxes**, choose
+**Review history sync** or **Review sync for 2 chats** (the count
+varies). Check the full IDs and router key, choose **Use matching
+inbox router**, then enter your passphrase and confirm. This fetches
+shared history and keeps queued replies on this device. For one chat,
+the form starts with a summary so unread texts stay unread.
+
+This shortcut requires an established, unexpired inbox whose router
+key matches the shared history grant. A chat with a saved history
+address can join the group if the address and key match. A different
+history address takes priority for that chat. Check **Save this router**
+only if you want the history shortcut to outlast inbox access.
+
+History shortcuts work independently of inbox expiry. They follow the
+current network settings and disappear when you disconnect sharing
+locally, remove the chat or replace its grant. After importing a history
+transfer, you can keep using shortcuts and setup groups for unaffected
+chats. Reopen the link to reload any saved addresses for the imported
+chats. With an older daemon you may need to reopen for all shortcuts.
+A shortcut cannot restore permission that the original desktop withdrew.
+
+With an active inbox, choose **Check inbox** to retry queued replies or
+**Receive only** to keep them queued. Select **Also catch up on the
+selected chats**. To fetch a large backlog, select **Keep syncing for up
+to 30 seconds this time**. If the original is still unlocking, also
+select **Wait for changes**. Enter the device passphrase and confirm.
+
+History and inbox checks run together. The longer history check leaves
+the inbox timer unchanged. To listen longer for incoming texts too,
+choose the longer wait under **Receive only**. Switching to background
+checks clears the history options. If the desktop is offline, the
+contact can still deliver new texts to the approved inbox. If the inbox
+check fails after the desktop returns a verified page, the app shows
+both outcomes. The history update can finish even while an inbox reply
+is still pending. Check the inbox again before writing another reply.
+History checks run only while requested. The original can see when
+checks arrive.
+
+#### Review history access on the original desktop
+
+Open **Account and Vault → Approve a device or revoke a link** and
+choose the view that answers your question.
+
+- **Which chats can my phone sync?** Select **Manage device…** beside
+  the phone, compare its full ID and choose **Review shared chats**.
+  Confirm **Review shared chats by device** with the original vault
+  passphrase. The list includes ongoing history permissions across
+  all routers. To add a new chat, choose a verified contact under
+  **Share a chat with this device**. **Set up sharing** prepares a
+  separate form. It requires a request from the linked device and
+  fresh approval. Paused devices cannot start new shares.
+- **Which devices can sync this chat?** Under **Linked inbox · Preview**,
+  choose **Review history access**, select the verified contact and
+  confirm with the original vault passphrase. Check each device ID
+  marked **History shared**.
+
+Both reviews read local permissions without contacting another device.
+A paused device cannot sync. A device with permission may still need to
+import its first page or may have disconnected locally.
+
+**Sync requested** means the original accepted a signed history request
+from that device for this permission. It does not confirm that the update
+arrived or that the device is online. If you see **No sync request
+recorded**, open the linked device and sync the chat with the original
+online. Then repeat the review. Transferring a first copy alone does
+not count. Moving a chat to a new router starts a separate record.
+
+To retry or move one chat, choose **Update sharing** beside it in
+**Review shared chats**. Check the device and contact IDs again.
+
+- **The first copy never arrived.** On the linked device, choose
+  **Request full text history** again. Approve the request with the
+  same router key on the desktop. A retry keeps the existing permission
+  and saved router, even if the transfer is lost.
+- **The linked device already saved a page.** Select that chat and
+  choose **Continue catch-up**. To move the chat, verify the new router
+  key before approving **Share history updates**. Approval immediately
+  disables the old route for this chat on this device. Import the
+  encrypted update, then save the new router on the linked device.
+
+If you need to change keys before the first page arrives, stop sharing
+that chat and set it up again with a fresh request.
+
+To stop updates for one chat on one device, choose **Review withdrawal**.
+Check both full IDs, then confirm **Stop sharing history** with fresh
+consent and your passphrase. Other chats and devices keep their permissions.
+Saved copies may remain readable. Live inbox access is separate.
+
+On the linked device, **Disconnect shared
+history** removes local permission. Both actions keep existing copies
+and leave inbox access unchanged. Use **Remove a saved copy** to delete
+the conversation locally. Disconnecting requires a new sharing transfer
+before the linked device can sync that chat again.
+
+#### Set up shared history in a Linux terminal
+
+1. On the linked device run `wbg device history-start "$HOME/wbg-link"`.
+   If this conversation already has a full catch-up checkpoint, use
+   `wbg device history-continue "$HOME/wbg-link"` and select that contact.
+2. Close the original client. On the desktop run
+   `wbg device history-share /path/to/original-vault "$HOME/wbg-share"`.
+   Use a new output folder. Enter the request, full linked device ID,
+   contact ID and router specification at the prompts. Check the IDs
+   and router key before typing `SHARE`. Approval lasts until withdrawn
+   or replaced. A regular `history-export` only authorizes one transfer.
+3. Transfer the encrypted folder privately. Within 15 minutes of the
+   request, run `wbg device history-import "$HOME/wbg-link" "$HOME/wbg-share"`
+   on the linked device. Repeat steps 1–3 for each device and conversation.
+4. Reopen and unlock the original desktop on the approved router. On the
+   linked device run `wbg device history-sync "$HOME/wbg-link"`. Enter the
+   same router specification and check its key before typing `SYNC`.
+   The command fetches missing pages for all conversations configured
+   on that router. It checks again 15 seconds after each round. Press
+   Enter to stop. Add `--once` to finish after one catch-up pass.
+5. Use `wbg device history-list "$HOME/wbg-link"` to check local settings
+   and `wbg device history-open "$HOME/wbg-link"` to read a conversation.
+   The last saved page remains readable offline. After an interruption,
+   restart the sync command to resume from the last committed page.
+
+**Stop sharing on the desktop** with the client closed by running
+`wbg device history-stop /path/to/original-vault`. Select the device and
+contact, then type `STOP`. Blocking, removing or unverifying the contact,
+adding a deletion timer or revoking the device also ends authorization.
+Previously issued pages and saved copies cannot be recalled.
+
+On the linked device, `wbg device history-disconnect "$HOME/wbg-link"`
+stops checks for a selected chat and keeps its texts. Reconnecting needs
+a new sharing transfer. Use `history-forget` to remove the local copy too.
+Neither local action withdraws the desktop grant. A local setting can
+remain visible after the desktop stops sharing.
+
+### Exchange offline texts from a linked device
+
+This Linux CLI preview uses three disposable profiles. Alice has an
+original desktop and a linked device. Bob is an existing contact. Alice
+and Bob must have verified each other and established a regular DM
+without a deletion timer. Restricted profiles cannot participate. An
+older confirmed link needs one [device list update](#copy-selected-text-history)
+before its first request.
+
+**The exchange lasts 15 minutes from the request.** This development
+limit bounds the time an offline contact may miss a revocation. Use
+accurate clocks, private terminals and the same development build. Stop
+the regular client and headless service for any vault you use here.
+Keep each passphrase on its own device. Share only the named encrypted
+folders through a private channel. Choose a fresh output folder each time.
+
+1. On Alice's **linked device**, run
+   `wbg device chat request "$HOME/wbg-link" request-folder`. Enter Bob's
+   verified account ID. Give the request folder to Alice's desktop.
+2. On Alice's **desktop**, run
+   `wbg device chat approve /path/to/alice-vault request-folder approval-folder`.
+   Enter Bob's account ID and check the full device ID directly against
+   the linked screen using `wbg device show "$HOME/wbg-link"`. Enter
+   `ALLOW` only for the intended device and contact. Give the approval
+   folder to Bob. Alice's desktop can now stay off.
+3. On **Bob's computer**, run
+   `wbg device peer accept /path/to/bob-vault approval-folder`. Enter
+   Alice's verified account ID and independently check her linked device
+   ID before accepting. Bob sends the first text with
+   `wbg device peer send /path/to/bob-vault first-folder`. Give that
+   folder to Alice's linked device.
+4. On Alice's **linked device**, run
+   `wbg device chat read "$HOME/wbg-link" first-folder`, then
+   `wbg device chat send "$HOME/wbg-link" reply-folder`. Pass the reply
+   folder to Bob. Bob reads it with
+   `wbg device peer read /path/to/bob-vault reply-folder`.
+
+Enter text only at the hidden prompt. Each line can contain up to 2,048
+UTF-8 bytes. Use `chat show` or `peer show` with the same profile directory
+to see up to 50 recent texts in local processing order. They stay separate
+from the regular DM timeline. Terminal scrollback can retain displayed
+texts. A successful export says nothing about delivery. If writing the
+folder fails, use `chat retry` or `peer retry` with the profile directory
+and a new folder before sending another message. A retry reuses the last
+encrypted packet. Importing the same packet twice fails.
+
+To end access early, [revoke the link](#revoke-a-device-link) on Alice's
+desktop. Bob runs `wbg device peer revoke /path/to/bob-vault` and enters
+Alice's account ID, device ID and signed notice. Apply the notice on
+Alice's linked device too if it is available. **Until the notice arrives
+or the session expires, the offline endpoints can still exchange texts.**
+Expiry relies on local clocks. Restoring an old vault can undo recorded
+state. This preview has no automatic delivery or remote wipe.
+Start a new request after expiry for another exchange.
+
+#### Transfer a code between Linux and Android
+
+For the [private Android preview](../wobbegong-android/README.md#exchange-offline-texts-on-a-linked-phone),
+convert a request, approval or text folder to one encrypted line. Use a
+private directory and a new filename. Transfer the entire line privately.
+
+```sh
+umask 077
+set -C
+wbg device to-code request-folder --consent > request.txt
+```
+
+For the reverse direction, save the phone's line in a private file and
+convert it to a new folder. Pass that folder to the corresponding
+`chat` or `peer` command above.
+
+```sh
+wbg device from-code reply-folder --consent < reply.txt
+```
+
+Conversion opens no vault. The receiving command checks the sender and
+session. Never put a code in a command argument. Keep device enrollment
+codes, signed revocation notices and regular DM codes in their own flows.
+
+### Test linked texts through one router
+
+This Linux development preview uses the same three disposable profiles,
+verified contact and 15-minute limit as the [offline exchange](#exchange-offline-texts-from-a-linked-device).
+Wait for any previous grant to expire. Stop the clients using these
+profiles. Use private terminals. Live text is visible as you type and
+may stay in scrollback. Linux loopback TCP delivery passed on a test VM.
+
+For a single-host trial, start a separate [test router](../../docs/ROUTER_LINKS.md#keep-router-storage-separate-from-chat)
+with `wbgd --relay --data-dir "$HOME/wbg-test-router"`. On that same host,
+run `wbg --data-dir "$HOME/wbg-test-router" router status` and check
+`relay_peer_spec`. Enter the complete `127.0.0.1:port#key` at each router
+prompt. Check the public key and account and device IDs independently
+before typing `LIVE`. The router sees connection addresses and timing.
+Default builds allow only IPv4 loopback. Disposable Linux builds with
+`experimental-remote` also accept private IPv4 addresses. Offline, strict
+forwarding and managed profiles cannot participate. Saved-only and
+relay-only profiles require the exact saved router.
+
+1. On Alice's **linked device**, run
+   `wbg device chat request-live "$HOME/wbg-link" request-folder`.
+   Enter Bob's verified account ID. Transfer the encrypted folder privately
+   to Alice's original desktop.
+2. On **Alice's desktop**, run
+   `wbg device chat approve-live /path/to/alice-vault request-folder approval-folder`.
+   Confirm Bob's ID and Alice's linked device ID. Give the new encrypted
+   folder to Bob. Alice can close the original vault.
+3. On **Bob's computer**, run
+   `wbg device peer accept-live /path/to/bob-vault approval-folder`.
+   Check Alice's account and linked device IDs.
+4. Start `wbg device chat live "$HOME/wbg-link"` on the linked device and
+   `wbg device peer live /path/to/bob-vault` on Bob's computer. Bob sends
+   the first line. Wait for **Delivered** before sending another line in
+   that direction. A receipt confirms storage on the other device.
+5. Enter `/quit` to close the tunnel. Reopen the same command before expiry
+   to retry an unconfirmed text. The sender retries every four seconds
+   while connected. A duplicate prompts another receipt without storing
+   another copy. Use `chat show` or `peer show` to check the last 50 texts
+   in this session. They stay separate from ordinary DMs.
+
+To [revoke a device](#revoke-a-device-link), revoke the link on Alice’s
+desktop. Keep Alice’s regular Linux client unlocked on the approved
+router. Both accounts need a verified route through that router.
+
+- **While Bob’s terminal is open**, it checks for a signed revocation
+  every 12 seconds in both temporary and saved chats. These checks let
+  Alice’s desktop infer when Bob’s chat is active. On receipt, Bob’s
+  terminal blocks that device, cancels pending copies and ends the chat.
+- **While Bob is offline**, Alice’s regular client keeps the notice queued.
+  Bob can receive it by unlocking his regular client on the same router.
+  Once applied, the notice prevents use of the old approval even if Bob
+  never opened it. Blocking or removing the contact cancels retries.
+
+**A missing reply does not confirm that the device is still approved.**
+If the desktop is offline, a route is unavailable or delivery fails,
+the chat can continue until a notice arrives or the 15-minute grant
+expires. A Linux loopback test verified delivery to an active terminal
+and another covered a locked contact reopening the client. For immediate
+manual action, give Bob the signed notice privately. Bob closes the chat
+and runs `wbg device peer revoke` as in the
+[offline exchange](#exchange-offline-texts-from-a-linked-device).
+Apply the notice separately on the linked device if available. Keep real
+accounts out of this trial.
+
+### Receive ordinary texts while the desktop is off
+
+This Linux development preview lets Bob send from his regular conversation
+with Alice. Alice can receive and reply on a linked device while her
+original desktop is off. **Use disposable accounts only.** A Linux TCP
+test verified both directions with the original locked and checked each
+text appeared once after unlock. The [GrapheneOS emulator test](../wobbegong-android/README.md#test-a-direct-connection-between-disposable-guests)
+also used an independent guest with the original app closed.
+
+In a [24-hour Linux test](../../crates/wbg-daemon/README.md#test-a-day-with-the-original-desktop-powered-off),
+both of Alice’s virtual machines were powered off for a full day.
+Her linked device then received Bob’s queued text and a new one.
+Bob confirmed her reply before Alice started the original desktop.
+Both desktops showed each text once. This used **24 hours + 15 minutes**
+and four guests on one host. A physical phone and independent computers
+still need the same full-day check.
+
+When Alice’s desktop receives a verified copy of her reply, it shows
+**Sent from a linked device** beside the timestamp. This label appears
+only on her original desktop. It does not identify a specific phone or
+tablet. Bob’s conversation shows the usual message.
+
+Use the [three profiles and pinned test router](#test-linked-texts-through-one-router).
+Wait for older grants to expire. Verify the account IDs, device ID and
+router key independently. Approve each device and contact separately.
+Existing saved chats do not grant this access.
+
+If several texts are waiting, Bob’s client sends the next one as soon
+as it verifies a receipt from that linked device. Each device catches up
+in order at its own pace. A lost receipt can cause another delivery
+attempt. The linked device keeps one copy, and only the original desktop
+can confirm delivery for the regular conversation.
+
+Choose **15 minutes** (default), **24 hours** or **24 hours + 15 minutes**
+for ordinary inbox access. The last option leaves a full day after the setup window.
+Use it only when all three profiles support it. For example, a request
+at 09:00 must be accepted before 09:15. The longer option ends at 09:15
+the next day, while the 24-hour option ends at 09:00.
+
+Use the same option on the linked device, the original and the contact’s
+desktop. All three steps must finish within 15 minutes. Access runs from
+the original request and never renews automatically. A device that misses a
+revocation may keep receiving messages until expiry. If setup times out
+during a longer grant, [renew the inbox](#renew-a-linked-inbox).
+Use the short option when trying the setup for the first time.
+
+#### Share linked replies while the original is off
+
+Alice can send Bob a reply from her phone and see it on her tablet
+before her original desktop returns. Bob’s regular desktop delivers an
+encrypted copy to each participating device. Each inbox can allow
+sharing for **15 minutes**, **24 hours** or **24 hours + 15 minutes**
+from its request. Upgrade all participating clients before using the
+longer sharing options. Existing approvals keep their original scope.
+
+1. Link both devices separately. After adding the last device, refresh
+   each device’s list from the original. If a device already has shared
+   history, [sync one shared chat](#set-up-shared-history-in-the-app)
+   while the original is online. A successful sync includes the signed
+   device list even when there are no new messages. Otherwise, transfer
+   a fresh [device list](#copy-selected-text-history) using **Device list
+   only**. Choose **View saved device list** and verify the device IDs.
+2. [Set up an inbox](#set-up-the-linked-inbox-in-the-linux-app) for Bob
+   on each linked device using the same pinned router. Choose a duration
+   marked **+ share linked replies**. For each request, the linked device,
+   Alice’s original desktop and Bob’s desktop must select the same option
+   within 15 minutes. For an existing inbox, use a
+   [renewal](#renew-a-linked-inbox). Selecting the ordinary option on
+   renewal stops sharing for that inbox once confirmed.
+3. Once both inboxes are active, Alice can close her original desktop.
+   Bob keeps his regular desktop unlocked on the router. Send a reply
+   from Alice’s phone. The phone can disconnect after Bob receives it.
+4. On the tablet, choose **Receive only** for Bob to collect the reply
+   without sending queued drafts. Check the saved chat. The tablet shows
+   **You · Another linked device** beside a verified copy of the phone’s
+   reply. This leaves the unread count unchanged.
+
+The label stays on the receiving device after restart. A history update
+alone cannot add it. If history arrives first, receiving the matching
+signed copy adds the label without duplicating the text. Editing the
+text on the original desktop removes the label on the next update.
+**You** alone does not identify which device sent the text. Older
+copies may lack the label.
+
+Check the saved conversation on either linked device to see whether
+reply sharing is still waiting for setup or allowed for this inbox.
+The label describes this device’s permission. It cannot tell you whether
+another device is online or has received a copy.
+If no copies arrive, ask Bob to [compare the two accepted inboxes](#review-delivery-devices)
+on his desktop.
+
+Sharing ends at the earlier deadline, including for queued copies. For
+example, if the phone has access until 09:00 tomorrow and the tablet
+until 09:15 tomorrow, both can exchange copies until 09:00. The tablet
+can still receive ordinary texts for the last 15 minutes. Delivery requires
+the same signed device list, contact and router key.
+
+#### Resume replies after a device list change
+
+When a linked device learns that you added or revoked a device, an inbox
+with reply sharing pauses sends and retries. **Receive only** still works.
+An ordinary inbox keeps its existing permissions. Messages already in
+transit can still arrive. A device or contact that misses a revocation
+may continue using an old approval until it expires.
+
+1. On each remaining device, sync one shared chat with the original and
+   choose **View saved device list**. Compare the full device IDs. If the
+   list matches, continue to step 2. For a device without shared history,
+   or if the sync did not update the list, choose **Request an update**.
+   On the original
+   desktop, choose **Manage device… → Prepare device list update**.
+   Compare the full device ID. The form selects **Device list only** and
+   clears any previous request, contacts and passphrase. Paste the new
+   request, enter your passphrase and choose **Create encrypted copy**.
+   [Transfer the copy privately](#copy-selected-text-history) to that
+   device and import it.
+2. For a lost device, also send the [revocation notice](#revoke-a-device-link)
+   to your contacts. On the linked device, choose **Review affected inboxes**
+   after sync, import or reopening the link.
+   This clears the search and lists paused chats first without opening
+   their messages. You can also use **Find a saved conversation** after
+   reopening the app. If there is no queue, choose **Renew
+   this inbox**. For unsent drafts, choose **View queued replies** and
+   **Renew and keep unsent replies** before the old deadline.
+3. If a reply is awaiting a receipt, use **Receive only** and
+   [sync shared history](#set-up-shared-history-in-the-app). If the exact
+   text appears on the original desktop and the app offers **Stop retry…**,
+   review it and stop that retry before renewing. Without a receipt or a
+   matching synced copy, the reply stays unresolved until expiry. Check
+   with the contact before resending.
+4. [Complete renewal](#renew-a-linked-inbox) on each affected device.
+   Choose a sharing option again if you want copies. Review retained
+   drafts and choose **Check inbox** when ready to send.
+
+#### Find a saved conversation
+
+On a linked Linux desktop or a phone in **Phone only** mode, enter the
+device passphrase. Press Enter for the directory with messages hidden,
+or choose **Read saved activity** to open the oldest new text or unseen
+reply from another device. If several chats have updates, choose a chat
+first. You can use this offline even if you received no alert.
+
+Choose **Reopen last chat** to return to the
+latest saved page of the conversation you last opened on this device.
+This works offline even when the chat has no new texts. The encrypted
+vault remembers the contact ID. A background delivery or an import
+that does not display messages cannot change the selection. If you
+removed that chat or have yet to open one, the directory opens instead.
+The shortcut sends no read receipt and never retries a reply.
+
+Expand **Choose which kind of update to read** for two more options.
+Choose **Reopen and read new texts** to go straight
+to the first new text when only one chat has new texts. The reader opens
+the saved page containing that text, including surrounding messages.
+If several chats have new texts, the app lists them and waits for you
+to choose. If there are none, it opens the directory without a message.
+This shortcut works with the router disconnected.
+
+If you share replies between devices, choose **Reopen and read linked
+replies** with the same device passphrase. When just one chat has unseen
+replies from your other devices, the reader takes you to the oldest one
+and shows the surrounding page. Opening it clears reminders for that
+page on this device, including incoming texts. Unread incoming texts in
+other chats stay untouched. If multiple chats have unseen linked replies,
+choose **Select chat** and check the contact ID first. This works offline
+and sends no read receipt.
+
+To keep messages hidden, use **Reopen saved link or renew expired
+request**. This also lets you renew an expired link request.
+
+In the linked inbox preview, reopen the link to see which chats have
+new texts on this device. Choose **Select chat**, check the full ID
+and enter the device passphrase. **Read new texts** opens the page
+containing the oldest unopened text and takes you to the first **New**
+label. If more texts remain, **Continue in this chat** at the end of
+the page takes you back to the passphrase field. The page stays open.
+Enter the passphrase and press Enter to continue from the oldest unread
+activity in this chat, including unseen replies from your other devices.
+Choose **Read new texts** to follow incoming texts only. **Read saved
+copy** opens the latest page. Switching chats clears the Enter shortcut.
+
+At the end of a saved page, **Select next unread chat** shows the
+next contact with new texts or unseen replies from your other devices
+in saved conversation order. It wraps back to the first contact when
+needed. Selecting it clears the old page and passphrase. Check the full
+ID, enter the device passphrase and choose **Read new texts** or
+**Read linked replies**. When the selected chat has both, choose
+**Read oldest activity** to start with whichever came first. Other
+chats keep their reminders. The directory shows both counts separately.
+**Continue in this chat** also works when only linked replies remain.
+
+For one chat, choose what to display under **After this check** when
+using **Sync shared history**, **Receive only** or **Check inbox**.
+
+- **Open latest messages** normally shows the most recent 50 texts.
+- **Read oldest activity** starts on the page with the first unread text
+  or unseen reply from another device, including messages saved before
+  this check. If none remain, the chat stays closed. Use **Browse saved
+  pages** and then **Newer saved texts** to continue offline.
+- **Show the summary only** keeps both kinds of reminders on this device.
+  **Read saved copy** selects the chat for a separate passphrase entry.
+
+**Check inbox** can still send queued replies. Choose **Receive only** to
+leave them queued. Each choice applies once. When a group retry narrows
+to one chat, the form defaults to a summary. A follow-up wait or history
+sync from a summary or oldest activity check also defaults to a summary.
+
+When you select two to four chats for **Sync shared history**, **Receive
+only** or **Check inbox**, choose what to display under **After this check**.
+The default is **Show the summary only**. To open a saved page with the
+same passphrase entry, choose one of the following options.
+
+- **Read new texts or linked replies if only one selected chat has activity**
+  opens the oldest page with either kind of reminder. If one chat has a
+  new text and another has an unseen reply, both stay closed.
+- **Read new texts if only one selected chat has them** opens the page
+  with the oldest unread incoming text. Choose **Go to first new text**.
+- **Read unseen replies from my other devices if only one selected chat
+  has them** opens the page with the oldest unseen linked reply. Choose
+  **Go to first linked reply** and look for **You · Another linked device**.
+  Incoming texts in other chats do not affect this choice.
+- **Read oldest activity in** followed by a contact’s name or ID opens
+  that chat even when several have updates. Check the full ID before
+  confirming. If the chosen chat has no unread texts or unseen linked
+  replies, all chats stay closed.
+
+All four options include messages saved before the check. Other chats
+keep their reminders. Each
+page holds up to 50 messages. Opening it clears both kinds of reminders
+for that page on this device. The choice resets after each check. When
+receiving after renewal, only a confirmed inbox with a successful check
+can open automatically.
+
+If the opened chat spans several pages, **Browse saved pages** keeps
+your place and selects that chat in the offline reader. Page 1 holds
+the newest saved texts. Choose **Newer saved texts** to move toward it.
+
+After **Check inbox** or **Receive only**, use **Reply in this chat**
+below the opened messages to keep that page above a blank draft.
+**Wait for texts** prepares a receive-only check for the same chat
+with the next result set to summary only. These controls appear when
+that inbox is ready to send and has no pending reply or renewal. Both
+keep the router you just checked. Verify the contact ID and router,
+enter the device passphrase and confirm. Other inboxes and queued
+replies stay separate.
+
+The encrypted vault keeps these counts across restarts. Incoming live
+texts count immediately, including background copies. The first history
+sync for a chat can take several pages. It skips reminders for old
+history. Once it finishes, incoming texts first seen in later updates
+count as new, even if they were sent earlier. Edits, duplicate copies
+and your own replies from another device do not raise the count.
+
+Opening a single chat or importing an encrypted update shows **New**
+beside incoming texts you just opened. **Read new texts** takes you to
+any that are still on older pages. Opening a saved page sends no read
+receipt and leaves your other devices' reminders unchanged.
+
+If you enabled [linked reply sharing](#share-linked-replies-while-the-original-is-off),
+the directory lists new verified replies from your other devices separately.
+Choose **Select chat**, check the full contact ID, enter your device
+passphrase and choose **Read linked replies**. The reader takes you to
+the oldest unseen reply, marked **You · Another linked device**. Repeat
+if a count remains. Closing the app before opening the page keeps the
+reminder. Opening the page clears reminders for the messages on it.
+Replies already in your saved history do not trigger a new reminder.
+
+If you closed the app before setup finished, reopen the link and look
+for **Finish inbox setup**. After both approvals, choose **Review inbox
+setup** or **Review setup for 2 inboxes** while your contacts are online.
+Check the full IDs. You can check up to four inboxes on the same pinned
+router together. Any that still need setup stay on the list.
+
+Chats on one router can have different approval deadlines. You can
+check for incoming setup together. Under that check, use **Review
+request retry** for a request still inside its approval window or
+**Renew missed setup** for one that missed it. Check the names above
+each button and verify the contact IDs in the form before confirming.
+
+If your original desktop missed several requests, unlock it and reconnect
+it to the shared router. Under **Finish inbox setup**, choose **Review
+retry for 2 requests** (the count varies). This appears for requests with
+the same shared route, duration and deadlines. Check each ID and the
+router key, deselect any requests already received, then enter your
+passphrase and confirm. Each transfer can succeed or fail independently.
+Retrying keeps the original approval and access deadlines. After the
+approval deadline you can still check for approvals given in time.
+
+If **Use matching history router** appears, compare the displayed address
+and key, then tap the button to fill the router field. This option requires
+the same saved history address for every selected chat and a matching
+inbox key for each request. This also works if you reopened the app
+after **Renewal confirmed** but before setup arrived. If the history
+router changed to another key, enter the verified inbox router instead.
+Confirm **Receive only** with this device’s passphrase. Queued replies
+stay on this device. Syncing history or saving the address for future
+inbox checks requires a separate choice.
+
+For individual options, expand **Find a saved conversation**. Search by
+name or any part of the contact’s account ID. Check the full ID when
+names match. Actions apply to that contact alone unless the button
+lists a number of inboxes.
+
+In the linked inbox preview, the list shows local access deadlines
+even if you never saved a router. An inbox without a saved chat
+appears by full ID. **Waiting for setup** means this device has yet
+to receive a verified setup packet or text.
+
+For a new inbox, the original desktop and your contact must both approve
+within 15 minutes. The app shows that deadline separately from the end
+of day-long access. If the request never reached your desktop, check
+the full ID in the saved conversation list or on the saved page.
+Both views update the available actions when the deadline passes.
+Leaving a chat open never resends a request.
+
+- Before the deadline, choose **Review request retry** to resend one
+  request over its matching shared history route. Check the router and
+  original duration, then enter the device passphrase and confirm. To
+  pass the code privately instead, choose **Review private request code**
+  and enter the original inbox router. This also works without shared
+  history. Neither option extends the deadline.
+- After the deadline, check whether both people approved in time. If
+  either missed it and the longer access window is still open, choose
+  **Renew missed setup**. With shared history on the same router, this
+  selects that contact in **Send renewal request**. Follow the
+  [renewal steps](#renew-a-linked-inbox) and get both approvals within
+  15 minutes. Without a matching route, use the
+  [private renewal codes](#use-private-renewal-codes). Once access
+  expires, reopen the link and request a new inbox instead.
+
+If several chats missed approval, open **Finish inbox setup** and choose
+**Renew missed setup for 2 inboxes** (the count varies). You can select
+up to four waiting chats with the same shared route, original duration
+and deadlines. Leave out contacts who approved in time. Check their
+inboxes first if you’re unsure. Choose a new duration, verify the IDs
+and router key, and confirm with the device passphrase. Each contact
+can approve separately. Access changes only when the phone verifies
+that contact’s confirmation.
+
+If both approved in time or you see **Renewal confirmed**, choose
+**Review inbox** in the directory or **Check this inbox** on the saved
+page while your contact is online. If you missed
+the first minute, ask your contact to [retry setup](#retry-missed-inbox-setup)
+and check again. The original desktop can stay offline for this step.
+
+- **Select saved copy** opens the local reader. Enter the device
+  passphrase and choose **Read saved copy** to see messages offline.
+- **Set up this inbox** prepares a request for a saved contact without
+  inbox access. If you share history, you can send the request to the
+  original desktop. Otherwise use the private code. Both the original
+  and the contact must approve.
+- **Set up 2 inboxes** prepares a group of two to four eligible chats.
+  After reopening the link, these may come from different transfers
+  through the same original desktop and router. Review the full IDs
+  and uncheck anyone you want to leave out. Enter the verified router
+  and confirm with the device passphrase. The shortcut itself sends
+  nothing. Each contact still decides independently.
+- **Write a message** opens a blank draft for an active inbox without
+  reading past messages. It appears after setup when no reply or renewal
+  is pending. Check the contact and router before sending.
+  If only the history router is saved, reopen the link and look for
+  **Use matching history router**. Compare the address and key, then
+  tap to use it for this contact. Your draft stays in place. Choose
+  whether to send now or queue it, then enter your passphrase and
+  confirm. The original desktop can stay offline.
+- **Wait for texts** prepares a receive-only check for this contact alone,
+  even if other contacts share the saved router. Confirm the contact and
+  router, then keep the app open for up to 30 seconds. Without a saved
+  router, choose **Receive only**, enter the router and select the longer
+  wait if needed.
+- **View queued replies** appears beside a pending reply’s deadline.
+  Check the router and confirm with the device passphrase to review
+  the local queue without connecting or retrying delivery.
+- **Review inbox** prepares a check. Enter the pinned router if the
+  field is empty. Confirming the check can retry pending replies.
+- **Review setup for 2 inboxes** starts the same receive-only review
+  with the selected contact first. Uncheck any others you want to skip.
+- **Receive only** appears when a reply is pending. It selects this
+  contact alone, even when other inboxes use the same router.
+- **Renew this inbox** prepares a [renewal](#renew-a-linked-inbox)
+  for an established inbox with no pending reply. Select the duration
+  again. A shared chat offers to send the request through its router.
+  Otherwise, give the signed request code privately to the original.
+- **Check for confirmation** stays available until the renewal deadline,
+  even if the original inbox has expired.
+- **Review history sync** appears when the original shares this chat.
+  Enter the pinned history router if you have not saved it. Confirm while
+  the original is online to catch up without retrying inbox replies.
+
+Searching and selecting stay on this device. Before connecting, review
+the router, enter your passphrase and confirm. Closing the device link
+clears the search and results. The result and the list show the saved
+deadline when you request an inbox or confirm a renewal. Retrying preserves
+its original deadline. If the deadline is missing, reopen the link or
+check the new inbox.
+
+#### Use the inbox from a saved conversation
+
+On a linked desktop or a phone in **Phone only** mode, open **Update
+devices or read a conversation**. Select a chat, enter the device
+passphrase and choose **Read saved copy**. Below the texts, the app
+shows the local inbox status for that contact.
+
+Once the device has saved more than 50 texts, choose **Older saved
+texts** or **Newer saved texts** with the device passphrase to move
+between local pages. You can browse these pages offline even if the
+original desktop has never shared full history. **Continue catch-up**
+is available only for a conversation with a full-history transfer.
+
+After a single inbox check, reply or history sync, **Browse saved pages**
+appears when another page is available. It keeps the page you just saw.
+Enter the device passphrase and choose **Older saved texts** or **Newer
+saved texts**. Browsing does not check the router or retry a reply.
+
+- **Set up this inbox** prepares a request through shared history when
+  available. Otherwise it prepares a private code. The original desktop
+  and contact must each approve before delivery starts.
+- **Check this inbox** prepares a check for this contact alone.
+- **Wait for texts** fills in this chat’s saved router and selects a
+  longer **Receive only** check. Review the address and confirm with
+  your device passphrase. The saved page stays visible while you wait.
+  The original desktop can stay off.
+- After setup, **Reply from this device** keeps the saved page visible
+  above a new draft. **Use matching history router** keeps that page and
+  draft together and clears earlier consent. Changing contacts clears
+  the draft. An older page may omit recent replies. Check the inbox
+  first if you need the latest texts.
+- **Renew this inbox** starts a separate request for continued access.
+- **Review pending reply** prepares a check to retry the saved packet.
+- **Receive only** collects texts and acknowledges them while leaving
+  queued replies on this device. Confirm the contact and router first.
+- **View queued replies** lets you review the local queue before retrying.
+  During renewal, use **Check for confirmation**. Read the saved copy
+  again to refresh an expired status.
+
+These buttons select the displayed contact without contacting a router.
+Switching to the inbox clears the previous draft, passphrase and
+consent. A shortcut can fill in the selected chat’s saved router.
+Changing contacts clears the displayed texts. Verify the
+selected contact, enter or select the pinned router and confirm the
+action with this device’s passphrase. The saved status cannot tell
+whether the contact is online or a revocation is on its way.
+
+#### Remember a router for selected inboxes
+
+For a single chat, you can save the pinned router while sending your
+first reply. Check the contact and address, select **Save this router**
+and send. The device saves the address only after the contact confirms
+delivery and the inbox is ready. **Send and wait** uses the same rule.
+A queued reply or missing receipt leaves any previous address in place.
+If delivery succeeded but the address could not be saved, use an inbox
+check to save it without sending the message again.
+
+1. On the linked device, choose **Check inbox** or **Receive only** and select one to four
+   contacts using the same router. Enter and verify the address and
+   public key, select **Save this router** and confirm the check. The
+   device saves a separate entry for each successful inbox that has
+   received its signed setup or first text. Check each result.
+2. Look under **Saved inboxes** now or after reopening the link. Each group has
+   up to four inboxes with the same saved address and key. Groups show
+   the earliest expiry and flag pending replies. Inboxes waiting for
+   renewal stay separate. Choose the review button for **Check inbox**
+   to retry pending replies or **Receive only** to hold them for the
+   whole group. If no replies are pending, **Wait for texts** prepares
+   a longer receive-only check. These shortcuts fill in the contacts and
+   router, clear the draft field and leave history sync and background
+   checks off. Review every
+   contact ID and the router key, enter the device passphrase and
+   confirm to connect.
+3. To remove the saved details, choose **Forget saved router** for
+   that contact and confirm. Other contacts keep their own entries.
+   Messages, pending replies and inbox access stay intact.
+
+To check a different combination, choose **Check inbox** and select
+the contacts manually. **Use saved router** appears only when every
+selection has the same unexpired address and key.
+
+If at least one chat has only a saved history router, look under
+**Shared history**. As soon as a history sync saves that address,
+**Receive only** can check up to four matching active inboxes together.
+Chats with a saved inbox router can join when the address and key
+match the history router. Check chats with a different saved address
+separately under **Saved inboxes**.
+
+Review the selected IDs and the router address, then tap **Use matching
+history router**, enter your passphrase and confirm. The original
+desktop can stay off. This leaves replies queued and shows a summary.
+After the check, you can choose **Receive only** again if the vault
+still confirms the match. Review the selection and confirm each time.
+With an older daemon, reopen the link to refresh the shortcut.
+You can separately choose to save the address for future inbox checks.
+Use **Review chat** to sync history when the original desktop is back
+online.
+
+The address and key stay in the encrypted vault on this device. The
+shortcut ends when access expires, is renewed or is revoked locally.
+It is available in the private Linux launcher and the Android app in
+**Phone only** mode. The current network settings must allow that router.
+
+#### Review inbox approvals on the original desktop
+
+Open **Account and Vault → Approve a device or revoke a link**. Choose
+**Manage device…** beside your phone or tablet, compare its full ID and
+select **Review inbox approvals**. Enter the original vault passphrase
+and confirm the local review. No router connection is needed.
+
+Each verified chat shows the latest unexpired deadline you approved for
+that device across all routers. Check the full contact IDs if names
+match. If you approved linked reply sharing, its deadline appears
+separately. It may end before ordinary inbox access.
+
+To compare your phone and tablet at once, open the verified chat on
+the original desktop and choose **Security → Linked devices · Preview
+→ My devices**. Check the preselected contact’s full ID, enter your
+vault passphrase and confirm. You can also choose **Review my devices
+for this chat** from **Linked inbox · Preview** and select the contact.
+
+Compare each device’s full ID, history permission, inbox deadline
+and reply sharing deadline. **Sync requested** means the desktop
+received a request for the current history permission. The device
+may still be waiting for its messages. An inbox can expire while
+history stays shared, and a device can receive new texts without
+access to older ones.
+
+**Set up history sharing** and **Review stopping history sync** open
+a separate form for the selected device and chat. Check both IDs
+again and confirm with your passphrase to make a change. These actions
+leave inbox approvals alone.
+
+For a new inbox or renewal code from your linked device, choose
+**Use private inbox request** on its row. Check the selected chat and
+full device ID. Enter the pinned router, match the requested duration
+and paste the code before entering your passphrase and confirming.
+Changing the code clears your passphrase and consent. Changing the
+contact also clears the device, router and code.
+
+A paused device may still receive texts under an earlier approval.
+A missing deadline means this desktop has no unexpired record for that
+device and chat. Older versions may lack records for 15-minute approvals.
+Neither review extends access or confirms whether the contact accepted
+an approval or stopped delivery.
+
+**Earlier device list** marks a sharing approval issued before the
+latest device list recorded here. When approvals overlap, the review
+shows separate deadlines for the earlier and current lists. Neither
+deadline confirms which approval the contact accepted. If an active
+device has only an earlier sharing approval for a chat, choose **Prepare
+device list update** in either review. The [update form](#resume-replies-after-a-device-list-change)
+selects that device and leaves out contacts and messages. It creates no
+copy until you supply the new request and confirm.
+
+For a lost device, [revoke the link](#revoke-a-device-link).
+Use [Review shared chats](#review-history-access-on-the-original-desktop)
+to check history access separately.
+
+#### Review delivery devices
+
+On the **sender’s Linux desktop**, open the verified chat and choose
+**Security → Linked devices · Preview → Their delivery devices**.
+The chat is already selected. You can also open **Account and Vault → Approve a
+device or revoke a link → Linked inbox · Preview → Review delivery devices**.
+Select the conversation if needed, check the contact ID and confirm with
+your desktop passphrase. This reads the local vault without connecting
+to a router, retrying delivery or changing access.
+
+Each row shows a linked device you accepted for this contact, its full
+ID, when access ends and how many texts are pending for that device.
+**Prepared** copies are sealed for delivery. A copy stays in this count
+until its receipt arrives, so the device may already have it.
+**Waiting** copies have yet to be prepared or sent. If the counts
+stay the same, ask the recipient to unlock that device and check the
+inbox while both clients can reach the approved router.
+
+Each device keeps its own delivery queue. If one approved router
+disconnects, the sender can keep delivering through other approved
+routers even when the disconnected queue fills a batch. Pending
+copies stay on their original route and can resume when it reconnects
+while access is still valid. Reconnecting does not extend access.
+
+A new day-long approval on updated clients can have two ordinary
+texts prepared together. Both receipts must arrive before the next
+pair can start. Short previews keep one outstanding text per device.
+For **Linked reply sharing allowed**, the totals include queued reply
+copies. The regular conversation has separate receipts. Setup signals
+and renewal confirmations do not count as texts.
+
+If two or more inboxes allow reply sharing, compare their numbered rows.
+With three or more, expand **Compare reply sharing**. Check the full
+device IDs each time because the numbers only apply to this review.
+
+- **Approvals match until** shows the earlier of the two deadlines.
+  The accepted inboxes use the same router and signed device list.
+  A device may still be offline or have learned of a revocation.
+- **Different device lists** means the account owner should
+  [update the device lists and renew affected inboxes](#resume-replies-after-a-device-list-change).
+- **Different routers** requires fresh setup to change routers. Renewal
+  keeps the existing router. Let the affected inbox expire and set it up
+  on the other device’s verified router. If the device lists also differ,
+  update both lists before setup and renew any remaining stale approval.
+- If only one inbox allows sharing, the account owner can request it
+  on another device during setup or renewal. The contact must approve it.
+
+This is a snapshot across all routers. It cannot tell you which devices
+are online or which have already read a text. Review again to refresh it.
+A revocation takes effect here when this desktop receives it. Access
+also ends at the deadline. For your own devices, use the account’s
+device list and [review history access](#review-history-access-on-the-original-desktop).
+
+##### Stop one linked inbox
+
+If you no longer want to exchange texts with one of your contact’s
+linked devices, choose **Review stop** beside that device. Check the
+full device ID, contact, deadline and queued count. To leave delivery
+unchanged, choose **Cancel**. To end the inbox, enter your desktop
+passphrase again, confirm the selection and choose **Stop delivery
+to this device**. If the queue or grant changed, review the current
+list before trying again.
+
+This ends both directions of that inbox on your desktop. It discards
+queued copies for this device, including retries. Texts already sent
+may still arrive, and saved copies remain readable. The regular DM,
+other linked inboxes and the contact’s device enrollment stay intact.
+The owner can still share history with that device.
+
+To tell the linked device, copy the encrypted stop notice before
+closing the result and share it privately with your contact. Nothing
+is sent automatically. If no code appears, the local stop still holds.
+Without the code, the linked device can keep showing the old deadline
+and trying to send until then.
+
+On the **affected linked device**, open **Linked inbox · Preview**,
+select the sender and choose **Apply stop notice**. Paste the code,
+enter this device’s passphrase and confirm. No router is needed. If
+there are unsent drafts, save anything you need and remove those drafts
+in **View queued replies**. Resolve any pending renewal before applying
+the code. A notice for a previous approval cannot close a renewed inbox.
+
+After verification, retries stop. A reply still awaiting a receipt
+has unknown delivery status. Saved chats show when you can request a
+fresh inbox. Wait until the original deadline and repeat both approvals.
+
+#### Review a request on either desktop
+
+On your **original desktop**, wait for the linked device to import the
+encrypted copy and request inboxes over the shared route. Choose
+**Review inbox requests for this device** below the copy. This clears
+the copy and fills in the same device ID and router for review.
+
+If you closed the copy, open **Account and Vault → Approve a device or
+revoke a link**. Choose **Manage device… → Review inbox requests** beside
+your linked device and enter the pinned router. You can also start from
+**Linked inbox · Preview → Review requests by device** and select the
+device under **Choose an approved device**.
+
+Compare the full device ID and router key with the linked screen. Confirm
+the review with your desktop passphrase. The desktop lists recent requests and
+renewals for that device across shared chats on that router, earliest
+deadline first. Previously forwarded requests can appear until they
+expire. Only approve requests you recognize.
+
+If a request to share linked replies uses an **earlier device list**,
+the original desktop offers **Prepare device list update** in place of
+approval. This can happen when you link another device before finishing
+setup. Compare the full ID, then [update the requesting device](#resume-replies-after-a-device-list-change).
+For a private code, use the same option under **Manage device…**.
+
+- For a new inbox, choose **Renew this inbox** on the updated device.
+  If the old request expired, start setup again. Retrying an old code
+  cannot change the device list it used.
+- For a pending renewal, check whether the contact already accepted.
+  If so, [finish the renewal](#renew-a-linked-inbox) before requesting
+  a fresh approval. Otherwise wait for the 15-minute setup window to
+  close before discarding an unaccepted renewal.
+
+Ordinary requests without linked reply sharing can still be approved
+separately. Updating the list never accepts a request.
+
+On **either desktop**, open the verified chat and choose **Security →
+Linked devices · Preview → Inbox requests**. Check the selected contact
+ID and [choose or enter the pinned router](#choose-a-connected-router-for-device-setup).
+You can also select the contact in
+**Account and Vault → Approve a device or revoke a link → Linked inbox
+· Preview → Review received requests**. Under **Review other contacts
+too**, you can select up to three more contacts on that router. Confirm
+with the desktop passphrase to see received requests and available
+retries for those chats. This local check does not send or approve anything.
+
+If a contact missed setup or renewal confirmation, look for **No receipt
+yet** after the first minute. The contact may have received the signal
+even if its receipt was lost. Compare the full device ID with the contact
+and choose **Review retry**. This fills in the ID and selects the matching
+retry. Check the router and access deadline, enter your passphrase again
+and confirm. A receipt, another retry or a replacement grant can make
+your selection stale. Open **Review received requests** again if it changes.
+
+Compare the full device ID with the one on the linked device. Choose
+**Review this device** to fill the ID and select the matching action.
+Check the contact, router and duration again. The form defaults to 15
+minutes, even for a longer request. Choose the requested duration and
+confirm with fresh consent and the desktop passphrase. If a newer
+request replaces your selection, review it again before confirming.
+
+For a group, match the full contact ID as well as the device ID. After
+you handle one request, save its fallback code privately if needed.
+**Review remaining requests** clears that code and returns to the other
+requests from this review. Confirm each separately with fresh consent
+and your passphrase. Run a new review for requests received since then.
+
+The owner can resend an approval until the setup deadline. Seeing a
+request on the owner’s desktop does not tell you whether the contact
+has accepted it. The contact’s desktop removes the approval request
+after acceptance. A missed delivery can then appear as a separate retry.
+
+#### Choose a connected router for device setup
+
+On the original Linux desktop or the contact’s desktop, open **Choose
+a saved, connected router** above the empty router field. Compare the
+full address and public key with the other devices, then choose **Use**
+beside the matching address. Choose the duration and paste any private
+request code after selecting the router. Enter the vault passphrase
+and confirm separately. Selecting a router sends nothing.
+
+The list shows saved connections that still match the key in Mesh.
+It excludes temporary recommendations, blocked keys and disconnected
+routers. The desktop checks the connection and saved key again when
+you confirm. If either changed, clear the field and verify the router
+again. You can also type the full address and key. For a loopback
+address, all profiles need access to that router on their own machine
+or through the test tunnel. Private LAN addresses require the Linux
+development build with `experimental-remote`.
+
+On the linked device, use the separate [saved inbox router](#remember-a-router-for-selected-inboxes)
+or [shared history router](#remember-a-shared-history-router) for the selected chats.
+
+#### Set up the linked inbox in the Linux app
+
+Launch each profile through the regular Linux desktop launcher. A manually
+paired browser cannot use the inbox. On one test machine, use a different
+profile directory for each launch and the same pinned router for all three.
+
+```sh
+wobbegong --data-dir /path/to/profile --no-relay-discovery --relay '127.0.0.1:port#key'
+```
+
+Replace the profile path and router specification with your test values.
+Alice and Bob must first verify each other’s safety codes. Alice should
+[link the second profile](#link-a-second-device-in-the-app-preview).
+For each inbox action, [choose or enter the router](#choose-a-connected-router-for-device-setup), check the IDs and
+confirm with that profile’s passphrase. If Alice already
+[shares this chat’s history](#set-up-shared-history-in-the-app) with the
+linked device, she can use the same router for inbox setup. Keep all
+three profiles unlocked and connected. Check the full device ID and
+router key independently. Choose the same duration on each profile and
+finish within 15 minutes of the request.
+
+1. On the linked device, choose **Send new inbox request** for Bob.
+   Under **Request other inboxes too**, you can select up to three more
+   shared chats on the same router. If each selected chat has the same
+   saved history address and key, choose **Use saved router**. Starting
+   setup from a saved chat or group fills in that router for review.
+   This does not fetch history or save a new inbox address.
+   Check each full account ID and choose
+   one duration for the group. Each chat needs a new inbox. If any chat
+   already has an inbox or the router key differs, reopen the link and
+   check the selection. The app creates all the requests together, then
+   reports delivery separately. This step fetches no messages.
+2. On the original desktop, [review requests by device](#review-a-request-on-either-desktop).
+   Find Bob’s full contact ID and choose **Review this device**. Confirm
+   **Approve and send new inbox** only for the device Alice just requested.
+3. On Bob’s desktop, review received requests for Alice and verify
+   the same device ID. Confirm **Accept received inbox**. Delivery starts only when Bob accepts.
+   Continue with step 4 below.
+
+Repeat steps 2 and 3 for each selected conversation. Each contact can
+accept independently. Choose **Review inboxes after approval** on the
+linked device to select the same chats and router for **Check inbox**.
+Uncheck any contacts still waiting for approval and confirm with your
+device passphrase. Checking an inbox can send queued replies.
+
+For one missing request, choose **Review retry or private code** beside
+that contact. After reopening, use **Review request retry** in
+[Find a saved conversation](#find-a-saved-conversation). You can select
+up to three other matching requests before you confirm. Check the IDs,
+duration and router again. Private codes are available one chat at a time.
+
+A successful send leaves delivery unconfirmed. If either message is
+missing, retry or transfer the displayed fallback code privately to the
+next person. The shared route carries no history during setup. Without
+a shared route, use the private codes for both transfers as follows.
+
+1. On **Alice’s linked device**, open the confirmed link and choose
+   **Linked inbox · Preview → Request a linked inbox**. Enter Bob’s full
+   account ID and router. Choose the duration and give the request code
+   and duration to Alice’s original desktop.
+2. On **Alice’s original desktop**, open Bob’s verified chat. Choose
+   **Security → Linked devices · Preview → My devices** and confirm the
+   local review. Compare the full ID with the linked screen, then choose
+   **Use private inbox request** on that device. Alternatively, choose
+   **Approve my linked inbox** in **Linked inbox · Preview** and select
+   Bob and the approved device manually. Enter the router, choose the
+   same duration, paste the request and confirm the approval.
+   Give Bob the approval code, duration and device ID. Alice can now close
+   the original app.
+3. On **Bob’s desktop**, open the same panel and choose **Accept a
+   contact’s inbox**. Select Alice, check her linked device ID, enter
+   the router, choose the same duration and paste the approval.
+   Leave Bob’s client open, unlocked and connected. For up to one minute
+   after acceptance it sends an encrypted setup signal over the approved
+   router. This lets the linked device send first without putting a
+   placeholder in anyone’s chat.
+4. On **Alice’s linked device**, choose **Review inbox after approval**
+   on the request result to fill in Bob’s ID and the router. This clears
+   the private code. If you already closed the result, select **Check
+   inbox** and enter the same details. Confirm the check right away. Keep
+   the app open during the seven-second check. Once it says you can
+   reply, choose **Reply in this chat** or **Write a message** for an
+   empty chat. The checked texts stay above the composer while you type.
+   Check the full contact ID and router, enter your device passphrase
+   and confirm **Send from this device**. By default the send finishes
+   as soon as the linked vault verifies Bob’s receipt. To stay in this
+   chat, select **Wait for new texts after delivery** before entering
+   the passphrase and confirm **Send and wait**. Keep the app open for
+   up to 30 seconds total. After delivery the app only receives and
+   acknowledges texts. It can reconnect to the same router without
+   sending the reply again. If the wait ends disconnected after delivery,
+   **Recheck 1 inbox · Receive only** checks for an answer without
+   resending the original reply. If no receipt arrives, the normal
+   seven-second send limit still applies. This choice resets after
+   each send and is unavailable when queuing a draft.
+   On the [Android lab build](../wobbegong-android/README.md#check-linked-inboxes-while-the-app-is-closed),
+   **After confirmed delivery** lets you request background checks for
+   this chat with the same send. If Bob’s device confirms delivery,
+   Android asks whether to close the app and check this inbox. You can
+   decline without affecting the delivered reply. A queued reply
+   leaves background checks off.
+   **Check inbox** still listens
+   for the full seven seconds, even after a retry succeeds. Changing the
+   contact clears the draft and conversation. If the first minute has
+   passed and the app still says **Waiting for setup**, ask Bob to
+   [retry setup](#retry-missed-inbox-setup). The result shows when access ends.
+5. Reopen Alice’s original profile and unlock it on the same router.
+   Check for one copy of each text. Only the original can confirm regular
+   delivery to Bob.
+
+##### Retry missed inbox setup
+
+After Bob has accepted the inbox, Alice’s original desktop can stay off.
+On **Bob’s desktop**, [review received requests](#review-a-request-on-either-desktop)
+for Alice and choose **Review retry**, or select **Retry inbox setup**
+and enter the ID manually. Verify her full linked device ID and the original
+pinned router, then confirm with Bob’s passphrase. Keep Bob’s desktop unlocked
+and connected. On **Alice’s linked device**, choose **Check inbox** before
+the displayed retry deadline.
+
+The retry lasts up to one minute and keeps the original access deadline.
+It sends only the encrypted setup signal. The app rejects retries after
+setup is acknowledged or a text is queued for that grant. If Bob has already
+sent a text, check the inbox for it. On older builds that discarded the
+signal, a new plain text from Bob’s regular chat can finish setup.
+
+##### Queue a reply
+
+To write while disconnected, select **Queue for next check** below
+your text. Verify the contact and pinned router, re-enter the device
+passphrase, confirm and choose **Queue reply**. This saves the text in
+the encrypted vault without contacting the router. It requires an established
+inbox with time remaining. You can edit or remove the first reply until
+a check connects and prepares it for delivery.
+When connected, confirm **Check inbox** before the deadline. Checking
+a group that includes this contact also attempts delivery.
+
+When you choose **Send from this device**, the linked vault saves
+the encrypted packet before connecting. If the router is unreachable,
+**Saved on this device** means the reply is queued. Choose **Review
+retry** to fill in **Check inbox** with the same contact and router.
+Check both, enter your passphrase and confirm before access ends.
+
+In development builds, a single pending inbox also offers **Queue another
+reply**. Enter the next text, review the contact and confirm with your
+passphrase. This saves it in the linked vault without connecting. Up to
+eight replies can wait per contact, including the one awaiting a receipt.
+**Check inbox** sends them in order as each receipt arrives. Check again
+if replies are still pending after seven seconds. Unsent replies are
+discarded when access expires. Only the reply awaiting a receipt may
+already have reached the contact.
+
+If the linked app closes before delivery is confirmed, reopen the link.
+**Reply pending** on the linked inbox means the device has a queued
+text or is waiting for a receipt. Under **Pending replies**, check the
+full contact ID, the number of unsent drafts and the access deadline.
+Only the first reply can be awaiting a receipt. Its text stays hidden.
+If all replies are drafts, choose **Select to send**. If the first reply
+is awaiting a receipt, choose **Select for retry**. Both prepare
+**Check inbox** without sending anything. Enter the same
+pinned router and device passphrase, review the selection and confirm.
+The app sends the queue in order and reuses any packet awaiting a receipt.
+Opening the link or selecting a contact
+alone sends nothing.
+
+To get new texts while keeping drafts on this device, choose **Receive
+only** in **Linked inbox · Preview** or under **Pending replies**.
+Confirm the pinned router and device passphrase.
+The app normally listens for seven seconds and acknowledges incoming texts.
+It never sends or retries queued replies. A receipt for an
+earlier send can still arrive. The next draft stays editable, and
+the original expiry time still applies. Use **Check inbox** when
+you want to send the remaining replies.
+
+If you’re expecting a text, select **Wait up to 30 seconds for new
+texts this time** before entering your passphrase. Keep the app open.
+The original desktop can stay off. Each selected inbox listens for up
+to 30 seconds, in parallel. After receiving a new text or a copy of a
+reply from another linked device, it finishes after four quiet seconds
+or at the time limit. It keeps at least the usual seven-second window
+while access remains valid. Setup and receipts alone do not end the wait.
+If a connection attempt times out or is interrupted, the app tries the
+same address and router key again after four seconds. This does not
+extend the wait or grant. A different key stops the check. If you see
+**Connection lost**, check again for missed texts.
+Changing contacts or routers clears the choice. The longer wait and
+background scheduling are separate choices. Selecting one clears the other.
+
+After sending a reply or checking one ready inbox, choose **Wait for
+texts** on the result to listen for the next reply. The form uses the
+contact and router you just checked, even if you saved a different
+router earlier. Verify both and enter your device passphrase again.
+The conversation stays visible while you wait. Changing chats or
+routers clears it. When the check ends, the new result replaces it.
+The shortcut leaves other inboxes, background checks and history sync
+off. It disappears if a reply is pending or access needs renewal.
+
+To read the queue first, choose **View queued replies** instead. Confirm
+the router and device passphrase. The app checks the key locally without
+connecting. If you saved only the history router, check the displayed
+ID and key, then choose **Use matching history router**. You can edit
+an unsent draft offline, even while a device list change pauses sending.
+After queuing a draft or follow-up, choose **View queued replies**
+beside the result to keep the same contact and router. Enter the device
+passphrase again to read the queue locally. You can also choose
+**Receive only** without reopening the link. The app offers
+the address again only if the vault still matches it to this inbox.
+Sending requires a separate confirmation. A reply marked
+**Awaiting receipt** may already have reached the contact. You cannot
+edit it or remove it as a draft.
+
+If the receipt is missing, sync shared history with your original
+desktop, then open **View queued replies** again. When the exact reply
+is in the saved history, **Saved on desktop · Awaiting receipt** offers
+**Stop retry…**. Review the text, enter the device passphrase and confirm
+**Stop retry** to stop sending this packet. This keeps the saved copy
+and leaves later drafts unsent. It cannot recall a message or confirm
+delivery. Choose **Keep retry** to leave the queue unchanged.
+
+For each **Unsent** reply, including the first, you can choose either action.
+
+- **Edit reply** shows the original text above the editor. Make your
+  changes, enter the device passphrase, confirm and choose **Save
+  edited reply**. The text keeps its place in the queue. **Cancel edit**
+  leaves the original intact.
+- **Review removal** shows the text you selected. Choose **Keep reply**
+  or enter the passphrase and confirm **Remove unsent reply**.
+
+Both actions are local. To send the replies you just reviewed, choose
+**Review send** or **Review retry**. Check the contact, router and
+messages shown in order. Enter the device passphrase again and confirm
+**Send reviewed replies** or **Retry reviewed replies**. If the queue
+changed, open **View queued replies** again. **Keep queued** cancels
+the send without changing any replies. To add a follow-up, open
+**View queued replies** again and choose **Queue another reply**.
+Review the new list before sending.
+
+**Check inbox to send pending replies** opens the general **Check inbox**
+action. It sends whatever is pending at the time of the check.
+If the connection drops, check how many replies were confirmed. Even
+the first reply may have arrived before its receipt was lost. Leave it
+in the queue instead of typing it again. **Recheck 1 inbox · Receive only**
+can collect late receipts without sending drafts. **View queued replies**
+shows what remains so you can review it before retrying.
+
+When access ends, the app clears the open queue,
+including any removal preview and unsaved edits. For a reply that was
+awaiting a receipt, reopen the link to check for **Delivery unknown**.
+
+Before switching to an older build, send or remove all unsent replies.
+Older builds cannot open an inbox session with an unsent first reply.
+Previously sealed replies remain locked.
+
+If access expires, unsent replies disappear without a delivery warning.
+**Delivery unknown** means a packet was prepared and no receipt was saved.
+The contact may have received it. The warning also appears on the
+saved page and beside the reply field for that contact. For a chat
+with shared history, choose **Review shared history** in the warning
+list or **Sync this conversation** on the saved page. Confirm the router,
+passphrase and sync when the original desktop is online. Reviewing
+the selection sends nothing. Syncing history cannot
+retry an expired reply. If the reply is still missing, ask the contact
+before sending it again.
+
+If several affected chats share a saved history router, choose **Review
+shared history for 2 chats** (up to four per group). Check the selected
+contacts and router. You can deselect extra chats before confirming.
+Chats with no warning stay out of the selection. A history sync leaves
+queued replies on this device.
+
+The warning shows how many replies remain unconfirmed for each contact
+on this device and the latest of their deadlines. A successful new send
+leaves earlier warnings visible. The vault discards the retry packet at
+expiry and keeps only a receipt identifier and deadline for each warning.
+Matching signed history clears each warning separately. Removing the local
+chat clears its warnings. An upgrade cannot recover warnings already
+replaced by older builds, so a missing warning alone does not prove delivery.
+
+The [GrapheneOS emulator test](../wobbegong-android/README.md#previous-test-build-results)
+started a chat from the phone while Alice’s original app was closed.
+It also recovered a pending reply after a forced app stop. After retry
+and a second restart, the phone showed one copy and no reminder. The
+phone used ADB reverse to reach the test router.
+
+#### Restore a contact’s desktop
+
+If Bob restores his desktop from backup, keep using the regular chat
+with Alice. Check the safety codes again before accepting a new inbox.
+Bob’s desktop checks a separate local permission file,
+`device-inboxes.local`, before using an accepted device session. Leave
+that file on its original installation. A normal restart keeps access.
+
+If the permission is missing or no longer matches, Bob’s desktop stops
+using the saved sessions for other people’s devices. It drops queued
+copies for those devices while preserving the regular outbox. This also
+applies to grants from older previews without the permission file.
+An empty inbox check on Alice’s phone cannot tell her why delivery stopped.
+
+For immediate access, Alice can revoke the old link, link a fresh
+profile and [set up a new inbox](#set-up-the-linked-inbox-in-the-linux-app)
+with Bob. To keep the same device, wait for the old grant to expire
+and then repeat setup with a new request. Never reuse an old approval
+code. This check cannot detect every rollback. Restoring a full system
+snapshot or overwriting the same database while the permission still
+matches can revive stale state. Reapply known revocations. The Linux
+preview can [keep permissions on a separate filesystem](#keep-permissions-on-a-separate-linux-filesystem).
+
+#### Check several linked inboxes together
+
+Each contact needs a separate inbox approval for this device. Use the
+same pinned router for the inboxes you want to check together.
+
+Choose **Receive only** in place of **Check inbox** below to hold
+replies in all selected chats. You can still use a saved router
+and choose to catch up on shared history.
+
+1. Reopen the confirmed link. In **Linked inbox · Preview → Check inbox**,
+   choose a **Saved contact** or enter the full account ID. The picker
+   includes local copies and recent inbox requests, even before the
+   first text arrives. A saved name alone grants no access.
+2. Enter the router. Under **Check other inboxes too**, choose up to
+   three more contacts. Check every full account ID. Each selected
+   inbox retries its own pending reply. To also retrieve shared history,
+   choose **Also catch up on the selected chats**.
+   Under **After this check**, leave **Show the summary only** selected
+   or choose **Read oldest activity in** beside one contact’s full ID.
+3. Enter the device passphrase and confirm. The app checks the inboxes
+   together for seven seconds by default. A wrong router key or expired inbox
+   stops the group before it connects. Try the inboxes separately if
+   needed. Reopen the link to refresh the list.
+4. The summary shows each contact’s result without message bodies.
+   If you opted to [read new texts or linked replies](#find-a-saved-conversation), a
+   single chat’s saved page can appear below it.
+   When several new texts arrive in one inbox, it shows how many.
+   Choose **Write a message** on a ready inbox to start a blank draft
+   for that contact alone. Check the ID and router, enter the device
+   passphrase and confirm the send. To see the conversation first,
+   choose **Read saved copy** and re-enter the passphrase. **Select this
+   inbox** prepares another check for just that contact.
+5. If a check fails, setup is unfinished or the connection drops before
+   a wait finishes, choose **Recheck 2 inboxes · Receive only** (the
+   number varies). The count of completed checks excludes interrupted
+   waits, even when texts arrived before the disconnect. Review the
+   affected contacts and router, remove any chat you want to skip, enter
+   the device passphrase and confirm. The recheck defaults to seven
+   seconds and a summary. It leaves replies queued. Shared
+   history has a separate review so you can catch up on missing pages
+   without repeating an inbox check.
+
+#### Set up the linked inbox in a Linux terminal
+
+Stop each client before using its profile in a command. At each of the
+first three prompts, enter the same choice from the table. For step 4,
+type `INBOX` to open the approved inbox.
+
+| Access from request | Ordinary inbox | With [linked reply sharing](#share-linked-replies-while-the-original-is-off) |
+| --- | --- | --- |
+| 15 minutes | `INBOX` | `REPLIES` |
+| 24 hours | `DAY` | `DAYREPLIES` |
+| 24 hours + 15 minutes | `FULLDAY` | `FULLDAYREPLIES` |
+
+1. On **Alice’s linked device**, run
+   `wbg device chat request-inbox "$HOME/wbg-link" request-folder`.
+   Enter Bob’s verified account ID. Give the encrypted request folder
+   privately to Alice’s desktop. The setup and access periods start here.
+2. On **Alice’s desktop**, run
+   `wbg device chat approve-inbox /path/to/alice-vault request-folder approval-folder`.
+   Confirm Bob’s account and the linked device. Give Bob the encrypted
+   approval folder privately. Alice can now turn off her desktop.
+3. On **Bob’s computer**, run
+   `wbg device peer accept-inbox /path/to/bob-vault approval-folder`.
+   Check Alice’s account and device IDs. Reopen Bob’s regular Linux
+   client, unlock it and connect to the same pinned router.
+4. On **Alice’s linked device**, run
+   `wbg device chat inbox "$HOME/wbg-link"`. Wait for **Inbox ready** or
+   an incoming text before sending. If the first minute passes without
+   setup, have Bob send a plain text in his regular conversation with
+   Alice. Wait for **Delivered** before sending another text.
+   Type `/quit` to exit. Reopen the same command before expiry to retry.
+5. Reopen Alice’s original desktop and unlock both regular clients on the
+   same router. Check that each message appears once. Bob’s ordinary
+   delivery status still depends on Alice’s original desktop. A linked
+   receipt clears only that device’s copy.
+
+The grant covers new plain texts up to 8,192 bytes. Attachments, embeds
+and disappearing messages are excluded. Linked replies are limited to
+2,048 bytes. A signed reply saved by Bob can return to Alice after the
+grant expires. For earlier texts, edits, deletions and replies from
+another device, use [history updates](#sync-desktop-texts-to-linked-devices).
+For example, if your phone and tablet both reply while your desktop
+is offline, each can initially see only its own reply. Reopen the
+desktop and let it receive both signed copies from the contact. Refresh
+the conversation on each linked device. If you start syncing before the
+copies arrive, use [**Wait for changes**](#set-up-shared-history-in-the-app).
+A reply already saved there appears once. If both replies have the same
+timestamp, linked devices use a consistent order. The desktop can
+display ties differently.
+
+If the desktop deletes a text before the first history update, run
+catch-up on the linked device. Once it receives the deletion, a late
+reply receipt or inbox delivery cannot bring the text back. For a
+15-minute inbox approved on an older desktop version, renew access
+after upgrading so the desktop can tell which devices were eligible
+for new ordinary texts. This change cannot recover deletions missed
+before the upgrade.
+
+An offline contact can miss a revocation until the notice arrives or
+the grant expires. Saved messages remain. Repeat the approval steps
+for a new session. To use a linked phone in place of the Linux terminal,
+follow the [Android inbox setup](../wobbegong-android/README.md#check-a-linked-inbox-with-the-desktop-off).
+
+#### Renew a linked inbox
+
+Use this before access ends, including when a 24-hour request missed
+its 15-minute setup deadline. If the old grant has expired and there
+is no pending renewal, start with **Request a linked inbox** instead.
+Use the same contact, linked device and pinned router. Send codes
+privately. Choose the same duration in steps 1–3 and complete them
+within 15 minutes. The new expiry is measured from step 1.
+
+1. On the **linked device**, choose **View queued replies** if any are
+   pending. If you see **Device list changed**, follow the
+   [steps to resume replies](#resume-replies-after-a-device-list-change).
+   Otherwise, if the first says **Awaiting receipt**, use **Check inbox**
+   to finish delivery first. If all are unsent, choose **Renew and keep
+   unsent replies**, select the duration and confirm. Finish step 4 before
+   the **old** deadline or those replies expire. Edits and sending pause
+   during renewal. Checking the old inbox can still collect incoming texts.
+
+   If the desktop already [shares this conversation’s history](#set-up-shared-history-in-the-app)
+   with this device, keep it unlocked on the same router. Use **Send
+   renewal request** to send the signed request without fetching history.
+   Otherwise use **Renew inbox** for a private code. The queue review
+   selects the appropriate action for you. Replies stay on this device.
+
+   Reopen the link and look under **Saved inboxes**. Choose **Renew
+   1 inbox** or **Renew 2 inboxes** (up to four). Check the names beside
+   **Ready to renew** when only some chats qualify. The shortcut selects
+   ready inboxes that use the same router key as their shared history.
+   It skips chats with pending replies or renewals. If a saved inbox and
+   its history use different keys, **Renew this inbox** in the conversation
+   directory prepares a private code instead.
+
+   If any chat has only a saved history router, reopen the link and
+   look under **Shared history**. Choose **Renew 1 inbox** or **Renew
+   2 inboxes** (up to four). Chats can renew together when they share
+   the same original desktop and router key. A chat with a saved inbox
+   address can join if that address also matches. Review the selected
+   IDs and choose **Use matching history router**. Choose a duration,
+   enter your passphrase and confirm. This sends the renewal requests
+   without fetching history or sending queued replies.
+
+   When access expires, the app updates the shortcuts without changing
+   a form you already opened. If you’re reading a saved conversation,
+   the page stays visible. Read the saved copy again to see the current
+   options for that chat.
+
+   To choose chats manually, use **Send renewal request**. Under **Renew
+   other inboxes too**, select up to three more chats with shared
+   history on the same router. Check each full ID, choose one
+   duration and confirm. Handle chats with pending replies or renewals
+   separately. If any selected inbox is ineligible, the app saves no new
+   requests. Once saved, each request travels separately. If one is
+   missing, choose **Review retry or private code** beside that contact.
+   Repeat steps 2 and 3 for each chat. The linked device keeps each old
+   deadline until it verifies that chat’s confirmation in step 4.
+
+   If the original desktop missed several renewals, reconnect it and
+   reopen the link on the phone. Under the pending renewals, choose
+   **Review retry for 2 renewals** (the count varies). Review up to four
+   requests on the same shared route with matching durations and
+   deadlines. Deselect contacts who already received the request.
+   Check the router key, enter your passphrase and confirm. The phone
+   resends the same requests without extending either deadline. Handle
+   renewals with queued replies individually.
+
+   If the old inbox has expired, look under **Finish inbox setup**.
+   While approval is still possible, **Review renewal retry** or
+   **Review retry for 2 renewals** can use a history router that
+   matched when you requested renewal. Compare the address and key,
+   choose **Use matching history router**, then confirm with your
+   passphrase. Once the approval deadline passes, you can still
+   check for confirmations from contacts who approved in time.
+2. On the **original desktop**, [review requests by device](#review-a-request-on-either-desktop)
+   and find the verified contact. Choose **Approve and send renewal** only
+   if you just requested it. Match the
+   full device ID, router and duration. Have the contact unlock their
+   desktop on the same router. Confirm with your desktop passphrase.
+   The app sends the signed approval once. Keep the fallback code
+   private until the contact confirms receipt.
+3. On the **contact’s desktop**, open **Review received requests** for the
+   original account. Find the full device ID and choose **Review this device**.
+   Verify the ID independently and check the router and requested duration.
+
+   - For an active inbox, choose **Accept received renewal**. If old texts
+     are waiting, have the linked device check its inbox and retry.
+   - **Renewal without an active inbox** means accepting will start
+     delivery to that device. Confirm with your contact that they requested
+     it. Choose the matching duration and **Start inbox and confirm**.
+     Receiving the request alone starts no delivery.
+
+   Both options require consent and the contact’s passphrase. The original
+   desktop can now go offline. Keep the contact’s desktop unlocked on that
+   router for up to one minute while it sends confirmation.
+4. On the **linked device**, choose **Check for confirmation** within
+   that minute. Enter the same pinned router. To collect the setup
+   signal and incoming texts in the same visit, select **Receive setup
+   and new texts after renewal**. You can also select **Save this router**
+   for the new grant. Enter the device passphrase, review and confirm.
+   Keep the app open for up to seven seconds for confirmation and up to
+   seven more for the optional inbox check. **Finish renewal** offers
+   the same check after verifying a private confirmation code.
+
+   A missing confirmation leaves that renewal pending. Each verified
+   renewal takes effect even if its inbox check fails. **Ready to send**
+   means you can choose **Write a message**. The app can save the router
+   only after receiving verified setup or a text. It leaves queued replies
+   unsent.
+
+   Texts stay unread by default. To read immediately, also select **Read
+   new texts if only one selected chat has them**. This works for one
+   inbox or a group. If exactly one selected chat has unread texts and
+   its renewal and receive both succeed, the app opens the page containing
+   its first unread text. Only that page is marked read on this device.
+   For a group, you can instead choose **Read oldest activity in** for one
+   contact. That inbox must also finish renewal and receive successfully.
+
+   To check later, choose **Review renewed inbox**. If you kept unsent
+   replies, **View queued replies** lets you review them locally first.
+   **Receive only** keeps them queued. Confirm **Check inbox** with a
+   fresh passphrase entry to collect texts and send retained replies in order.
+
+   If you see both **Reply pending** and **Waiting for setup**, the
+   renewal kept your drafts and the contact’s setup signal has yet to
+   arrive. Choose **Receive only** to finish setup while keeping the
+   drafts. If you missed the first minute, ask the contact to
+   [retry setup](#retry-missed-inbox-setup). When setup finishes,
+   **Reply pending** stays visible until the queue clears.
+
+   To collect several confirmations, choose **Review pending confirmations**
+   after sending the renewal requests. After a restart, look under
+   **Saved inboxes** for **Review 2 confirmations** (up to four).
+   This selects pending chats with the same unexpired inbox router
+   address and key. Review the IDs and router.
+
+   If only some chats have a saved inbox address, look under **Finish
+   inbox setup** after reopening the link. Chats with the same saved
+   history router can stay together while the old inbox is still active.
+   Each chat keeps its old deadline until its own confirmation arrives.
+   Also look here if you missed the first approvals or the old inbox
+   address expired. Choose
+   **Review 2 confirmations** or **Review confirmation**. If **Use
+   matching history router** appears, compare the address and key
+   before selecting it. The field stays empty until you select it.
+   Enter your passphrase and confirm. This check leaves history sync
+   off and queued replies on this device.
+
+   After the old inbox expires, this shortcut requires a matching
+   history router saved when you requested renewal. Forgetting or
+   replacing that saved router removes the shortcut. The pending
+   renewal remains available for a manual check.
+
+   The shortcut can expire before the renewal does. If it is missing,
+   choose **Check for confirmation** beside a pending chat, then select
+   up to three more under
+   **Check other confirmations too**. Check the full IDs and use the same
+   pinned router for all of them. Confirm with your device passphrase.
+   The app listens for all selected contacts at once. No replies are sent.
+
+   Each chat shows its own result. **Review pending confirmations** selects
+   only the unfinished chats from this check. If all confirmed and none
+   has a queued reply, **Review renewed inboxes** prepares the next inbox
+   check. If all confirmed and any chat has queued replies, choose
+   **Receive only for 2 inboxes** (up to four) to listen without sending
+   those replies. If setup is still pending or a receive failed, choose
+   **Recheck 1 inbox · Receive only** (or the count shown) to select just
+   those confirmed inboxes. Review the selection and enter the passphrase
+   again. Use **Review pending confirmations** for unconfirmed renewals.
+
+##### Retry a missed renewal confirmation
+
+If the linked device still says **No confirmation received** after the
+first minute, the contact can retry even after restarting the app.
+The original desktop can stay off.
+
+1. On the **contact’s desktop**, [review received requests](#review-a-request-on-either-desktop)
+   for the conversation. Choose **Review retry** beside **Retry renewal
+   confirmation**, or select that action manually. Compare
+   the full linked device ID and enter the original pinned router.
+   Confirm with the desktop passphrase. Stay connected and unlocked.
+2. On the **linked device**, choose **Check for confirmation** before
+   the retry deadline, then **Check inbox**. If you kept unsent replies,
+   finish confirmation before the old inbox expires.
+
+This resends the same encrypted confirmation and any missed setup
+signal for up to one minute. Queued texts and the new inbox’s original
+expiry stay in place. A verified setup or text receipt ends the retry.
+This works for **Accept received renewal** and **Accept and send
+confirmation**. If the contact used **Accept an inbox renewal** for a
+private exchange, use the private confirmation code instead.
+
+##### Use private renewal codes
+
+If sharing is off, choose **Renew inbox** in step 1. Give the request
+code privately to the original desktop and enter it under **Approve my
+linked inbox** in step 2. The same fallback code appears when sending
+over the router. Sending does not confirm receipt. If no matching request
+arrives, retry with the same settings or use that code. Retrying keeps
+the original deadline. Stopping history sharing removes any request
+waiting on that route.
+
+If the approval is missing, retry step 2 while the previous inbox is
+active. To skip delivery, choose **Approve received renewal** in step 2.
+Give the approval code privately to the contact. They can enter it under
+**Accept and send confirmation** or use **Accept an inbox renewal** for
+a private code exchange. All three acceptance options show a confirmation
+code. Enter it under **Finish renewal** on the linked device before the
+new grant expires if the confirmation does not arrive.
+
+If you close the app between steps, reopen the link with the device
+passphrase. Under **Linked inbox · Preview → Pending inbox renewals**,
+check the full contact ID and choose **Check for confirmation** or
+**Finish renewal** beside it. Re-enter the router and device passphrase
+and confirm consent. Only **Finish renewal** needs the code.
+
+The contact must accept within **15 minutes** of the original request.
+**Finish by** is the deadline to confirm an accepted renewal. For a day
+request you can still finish after the old inbox leaves the saved list.
+Older pending requests may show only **Finish by**.
+
+If the original desktop missed the request, choose **Review renewal
+retry** while the approval window is open. For a private exchange use
+**Review private renewal code** or select **Renew inbox** for that chat.
+Check the contact and router, then enter the device passphrase and
+confirm. The app keeps the original duration, sharing choice and any
+reviewed drafts. Retrying never extends either deadline. If the device
+list changed, [check whether the contact already accepted](#review-a-request-on-either-desktop)
+before requesting fresh sharing approval.
+
+If the confirmation is lost, have the owner share the **same approval**
+code privately. The contact can enter it again while the new grant is
+valid. This preserves queued texts and the expiry.
+**Accept and send confirmation** starts another minute of retries. The
+separate one-minute setup signal starts only on first acceptance. If
+you miss it, have the contact send a new plain text and check again.
+
+If the contact **never accepted**, wait until the 15-minute setup window
+ends. Choose **Review discard** beside the pending day request or select
+**Discard renewal**. Check the contact and router, confirm that the
+contact never accepted, then discard and start again.
+A pending 15-minute request expires on its own. Discarding an
+accepted request can interrupt delivery until expiry.
+
+The Linux terminal uses the private code exchange and stopped profiles.
+Run one command per step on the indicated device.
+
+```sh
+wbg device chat renew-inbox "$HOME/wbg-link" renewal-request
+wbg device chat approve-inbox /path/to/alice-vault renewal-request renewal-approval
+wbg device peer replace-inbox /path/to/bob-vault renewal-approval renewal-confirmation
+wbg device chat finish-inbox "$HOME/wbg-link" renewal-confirmation
+```
+
+Use `wbg device chat cancel-inbox "$HOME/wbg-link"` only for an
+unaccepted draft after the setup deadline.
+
+### Save linked texts in both accounts
+
+This Linux development option saves delivered texts on Alice’s linked
+device and in Bob’s ordinary conversation. Bob’s account also queues
+an encrypted copy for Alice’s original desktop. **Use disposable accounts.**
+Storage, retry and delivery after unlock passed through a Linux loopback
+router on a test VM.
+
+Use the same [three profiles and pinned test router](#test-linked-texts-through-one-router).
+Choose this option at the start of a new exchange. All three terminals
+must agree to save the conversation. Check the router key, verified
+account and linked device IDs before typing `SAVE`. A temporary session
+cannot be converted into a saved one.
+
+1. On **Alice’s linked device**, run
+   `wbg device chat request-sync "$HOME/wbg-link" request-folder`.
+   Give the encrypted request folder to Alice’s original desktop.
+2. On **Alice’s desktop**, run
+   `wbg device chat approve-sync /path/to/alice-vault request-folder approval-folder`.
+   Give the approval folder to Bob. Alice can close her original vault.
+3. On **Bob’s computer**, run
+   `wbg device peer accept-sync /path/to/bob-vault approval-folder`.
+4. Run `wbg device chat sync "$HOME/wbg-link"` on the linked device
+   and `wbg device peer sync /path/to/bob-vault` on Bob’s computer.
+   Bob sends first. **Delivered** means the other endpoint saved the
+   text. Alice’s original desktop may still be offline.
+5. Enter `/quit` before reopening a profile. On the linked device, use
+   `wbg device history-open "$HOME/wbg-link"` and select Bob. On Bob’s
+   computer, reopen the ordinary conversation with Alice.
+6. Reopen and unlock both regular Linux clients on the same pinned
+   router. The sender of the account copy is Bob’s regular client.
+   It retries automatically while both sides have permitted tunnel
+   routes. Check Alice’s regular conversation for each text once.
+
+The grant allows new texts for 15 minutes. Both the linked device and
+the verified contact sign each saved text. Queued copies can arrive
+after the grant expires. The original must still recognize the grant
+and approve the device. Blocking a contact or applying a signed
+revocation cancels pending copies at the affected endpoint. Ordinary
+history already saved on either account remains. Forgetting a linked
+copy ends its saved session on that device.
+
+To receive new texts while the desktop is off, use a separate
+[inbox grant](#receive-ordinary-texts-while-the-desktop-is-off).
+To refresh another authorized device,
+enable [automatic history updates](#sync-desktop-texts-to-linked-devices)
+for that device and contact, or use [manual catch-up](#catch-up-on-a-full-conversation).
+Both reconcile matching IDs. Android supports offline codes and a
+separate [foreground inbox check](../wobbegong-android/README.md#check-a-linked-inbox-with-the-desktop-off).
+
 ### Switch browsers on an existing desktop or headless host
 
 **Keep your last working browser and Wobbegong open.** If the vault is

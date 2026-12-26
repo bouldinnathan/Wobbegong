@@ -145,6 +145,60 @@ links, filesystem boundaries or the scan budget can cause this. The scanner
 stops after 100,000 entries, 16 levels or two seconds between checks.
 It never reads file contents. Only one scan runs at a time, on request.
 
+## Test a day with the original desktop powered off
+
+Run [the offline day test](tests/offline_day.py) as an unprivileged user
+inside a disposable x86-64 Linux guest. It creates four nested Linux VMs
+with separate disks for the original desktop, linked profile, contact
+and pinned router. Their Ethernet frames travel over private socket pairs.
+The coordinator passes invitation and device handoffs over dedicated
+virtio ports. No VM needs a host interface or an Internet connection.
+The test uses the daemon and foreground inbox directly. It does not
+exercise a phone, optical scanning or background notifications.
+
+Use a trusted local checkout, a static BusyBox, Python 3.11 or later, GNU cpio,
+QEMU with KVM access, `mkfs.ext4` and a readable Linux kernel with
+virtio PCI, block, network, console and ext4 built in. Allow 4 GiB of
+memory and 2 GiB of scratch space. Keep the outer guest running.
+The experimental remote feature is for this isolated test only.
+
+```sh
+cargo test --locked -p wbg-daemon --lib --features experimental-remote \
+  --no-run --message-format=json >target/offline-build.jsonl
+runner=$(python3 -c 'import json
+print(next(row["executable"] for row in map(json.loads, open("target/offline-build.jsonl"))
+           if row.get("executable") and row["target"]["name"] == "wbg_daemon"))')
+python3 crates/wbg-daemon/tests/offline_day.py --runner "$runner" \
+  --kernel "$TEST_KERNEL" --rehearse
+```
+
+Set `TEST_KERNEL` to the kernel image before running the example.
+For the short boot permission check, replace `--rehearse` with
+`--boot-permissions`. It boots a single 768 MiB guest twice from
+one disposable disk without a TPM. A vault reopen must keep the
+approval. A cold boot must pause the link and prevent release of a
+queued copy while preserving the ordinary outbox entry. After fresh
+approval, only the new copy should be ready to send.
+
+The rehearsal uses a 15-second wait. The driver checks clock agreement
+at boot and allows four seconds for each signed handoff. The app
+rejects a request issued ahead of the approving guest’s clock.
+Repeat with `--full-day` in place
+of `--rehearse` to wait 86,400 seconds after both owner VMs shut down
+and the contact queues a message. Each run creates fresh accounts.
+Do not suspend or reset the outer guest. Keep the coordinator running
+until it reports the result. An interrupted run must start over.
+
+The driver checks the pinned route, compares safety codes, imports a
+selected chat and requires matching 24 hours + 15 minutes consent.
+It checks guest shutdown events and process exits, measures elapsed
+time with a monotonic clock and checks the guest send and reply times
+against the signed deadline. The linked device must recover the queued
+message, receive a new one and confirm a reply before the original boots.
+Both desktops must then show each expected text exactly once and clear
+their ordinary and linked receipt queues. Only the final
+`24-hour delivery passed` result verifies the long run.
+
 ## Architecture & Security Boundaries
 
 - **Strict Numeric IPv4 Loopback IPC (`127.0.0.1` ONLY)**:

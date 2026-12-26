@@ -57,6 +57,17 @@ async fn start() -> Result<(), ()> {
     // a profile, listen for IPC, start a WebView or acknowledge queued mail.
     if let Some(mode) = mode {
         match mode.to_str() {
+            #[cfg(feature = "android-inbox-lab")]
+            Some("--linked-mailbox-pipe") => {
+                let mut ticket = Zeroizing::new([0_u8; 48]);
+                io::stdin().read_exact(ticket.as_mut()).map_err(|_| ())?;
+                // No buffered std::io reads after this point. The parent
+                // waits for the endpoint before sending any network bytes.
+                let result = wbg_daemon::copy_linked_mailbox(&path, &ticket, mailbox_pipe)
+                    .await
+                    .map_err(|_| ())?;
+                print_mailbox_result(result);
+            }
             Some("--mailbox-target") => {
                 let id = wbg_daemon::mobile_mailbox_target(&path).map_err(|_| ())?;
                 println!("{id}");
@@ -87,14 +98,7 @@ async fn start() -> Result<(), ()> {
                         })
                 }
                 .map_err(|_| ())?;
-                println!(
-                    "{}",
-                    match result {
-                        MobileMailboxResult::Empty => "empty",
-                        MobileMailboxResult::Waiting => "waiting",
-                        MobileMailboxResult::Copied => "copied",
-                    }
-                );
+                print_mailbox_result(result);
             }
             _ => return Err(()),
         }
@@ -124,7 +128,32 @@ async fn start() -> Result<(), ()> {
             return Err(());
         }
     };
+    #[cfg(feature = "android-inbox-lab")]
+    let mut grants = daemon.linked_mail_pipe().ok_or(())?;
+    #[cfg(feature = "android-inbox-lab")]
+    println!("WLM2");
     println!("http://{ui}/");
+    #[cfg(feature = "android-inbox-lab")]
+    tokio::spawn(async move {
+        use tokio::io::AsyncWriteExt;
+        let mut pipe = tokio::io::stdout();
+        while let Some(tickets) = grants.recv().await {
+            if !(1..=4).contains(&tickets.len())
+                || pipe.write_all(b"WLM2").await.is_err()
+                || pipe.write_u8(tickets.len() as u8).await.is_err()
+            {
+                break;
+            }
+            for ticket in tickets {
+                if pipe.write_all(ticket.as_ref()).await.is_err() {
+                    return;
+                }
+            }
+            if pipe.flush().await.is_err() {
+                break;
+            }
+        }
+    });
 
     // Only the native activity can grant this short-lived allowance. An old
     // wrapper that never sends observations leaves optional traffic paused.
@@ -145,4 +174,16 @@ async fn start() -> Result<(), ()> {
     .map_err(|_| ())?;
     daemon.shutdown().await;
     Ok(())
+}
+
+fn print_mailbox_result(result: wbg_daemon::MobileMailboxResult) {
+    use wbg_daemon::MobileMailboxResult;
+    println!(
+        "{}",
+        match result {
+            MobileMailboxResult::Empty => "empty",
+            MobileMailboxResult::Waiting => "waiting",
+            MobileMailboxResult::Copied => "copied",
+        }
+    );
 }

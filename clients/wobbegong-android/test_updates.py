@@ -1,4 +1,4 @@
-"""Local trial packaging, updater, export and Wi-Fi checks. No device, keystore or network involved."""
+"""Local wrapper checks. Cache the pinned ZXing JAR for offline JVM tests."""
 
 from argparse import Namespace
 import json
@@ -15,6 +15,36 @@ import build
 
 
 class TrialTests(unittest.TestCase):
+    def test_direct_router_is_limited_to_disposable_emulator_builds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "router.pin"
+            address = "192.168.1.8:19410#"
+            key = "B" * 42 + "A"
+            pin = address + key
+            path.write_text(pin + "\n")
+            self.assertEqual(build.lab_router(path, ["x86_64"], False), pin)
+            for abis, trial in [(None, False), (["arm64-v8a"], False),
+                                (list(build.ABIS), False), (["x86_64"], True)]:
+                with self.subTest(abis=abis, trial=trial), self.assertRaises(ValueError):
+                    build.lab_router(path, abis, trial)
+            for invalid in ("localhost:1#" + key, "127.0.0.1:1#" + key, "203.0.113.7:1#" + key,
+                            "10.0.0.1:0#" + key, "10.0.0.1:65536#" + key, pin + "\n" + pin,
+                            address + "A" * 43, pin[:-1], pin[:-1] + "B"):
+                path.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    build.lab_router(path, ["x86_64"], False)
+
+    @patch.object(build, "need", side_effect=lambda path: path)
+    @patch.object(build, "cargo_build_packages", return_value=[])
+    @patch.dict(os.environ, {build.LAB_ROUTER_ENV: "ambient"})
+    def test_regular_build_ignores_ambient_lab_configuration(self, cargo, _need):
+        for pin in ("explicit", None):
+            build.build_engine("x86_64", Path(), Path(), 1, "digest", None, pin)
+            args, kwargs = cargo.call_args
+            self.assertEqual(kwargs["env"].get(build.LAB_ROUTER_ENV), pin)
+            self.assertIn("android-inbox-lab" if pin else "android-app", args[0])
+            self.assertNotIn("experimental-remote", args[0])
+
     def test_explicit_trial_only(self):
         args = Namespace(trial_version=None, version_code=None, keystore=None,
                          key_alias=None, cert_sha256=None, abi=None, previous_trial_apk=None)
@@ -119,11 +149,24 @@ class TrialTests(unittest.TestCase):
         receiver = trial.find("application/receiver")
         self.assertEqual(receiver.get(ns + "exported"), "false")
 
+    def test_wrong_qr_dependency_is_never_staged(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(build, "ROOT", Path(directory)):
+            cached = Path(directory) / "target/android-deps" / f"core-{build.QR_VERSION}.jar"
+            cached.parent.mkdir(parents=True)
+            cached.write_bytes(bytes(build.QR_SIZE))
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                build.qr_core(Path(directory))
+            self.assertFalse((Path(directory) / cached.name).exists())
+
     def test_android_update_policy(self):
         manifest = ET.parse(build.APP / "AndroidManifest.xml")
         permissions = {p.get(build.ANDROID + "name") for p in manifest.findall("uses-permission")}
         self.assertEqual(permissions, {"android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE",
-                                       "android.permission.POST_NOTIFICATIONS"})
+                                       "android.permission.POST_NOTIFICATIONS", "android.permission.CAMERA"})
+        features = {p.get(build.ANDROID + "name"): p.get(build.ANDROID + "required")
+                    for p in manifest.findall("uses-feature")}
+        self.assertEqual(features["android.hardware.camera"], "false")
+        self.assertEqual(features["android.hardware.camera.autofocus"], "false")
         service, = manifest.findall("application/service")
         self.assertEqual(service.get(build.ANDROID + "exported"), "false")
         self.assertEqual(service.get(build.ANDROID + "permission"), "android.permission.BIND_JOB_SERVICE")
@@ -135,9 +178,10 @@ class TrialTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             check = Path(directory) / "Check.java"
             check.write_text(JVM_CHECK, encoding="utf-8")
-            subprocess.run(["javac", "--release", "8", "-classpath", jar, "-d", directory,
+            classpath = os.pathsep.join([jar, str(build.qr_core(Path(directory)))])
+            subprocess.run(["javac", "--release", "8", "-classpath", classpath, "-d", directory,
                             *sorted((build.APP / "src").rglob("*.java")), check], check=True)
-            subprocess.run(["java", "-ea", "-classpath", os.pathsep.join([directory, jar]),
+            subprocess.run(["java", "-ea", "-classpath", os.pathsep.join([directory, classpath]),
                             "org.wobbegong.android.test.Check"], check=True)
 
 
@@ -472,6 +516,110 @@ public class Check {
         assert "--mailbox-target".equals(new MailboxProcess(true).childMode(true));
         byte[] digest = (target + "\n").getBytes(StandardCharsets.US_ASCII);
         byte[] requests = frames(1024, 65536);
+        byte[] ticket = new byte[48];
+        java.nio.ByteBuffer.wrap(ticket).putLong(100).putLong(1000).putLong(14);
+        MailboxCheckService.LinkedGrant grant = new MailboxCheckService.LinkedGrant(ticket, 50, 150);
+        assert grant.current(50, 51, 151);
+        assert !grant.current(49, 51, 151);
+        assert !grant.current(50, 900, 151);
+        assert !grant.current(50, 51, 1000);
+        assert !grant.current(50, 51, 149);
+        // A scheduler deadline can relax system constraints, never consent.
+        byte[] longTicket = ticket.clone();
+        java.nio.ByteBuffer.wrap(longTicket).putLong(8, 1_000_150);
+        MailboxCheckService.LinkedGrant scheduled = new MailboxCheckService.LinkedGrant(longTicket, 50, 150);
+        assert scheduled.remaining(50, 150) == 1_000_000;
+        assert scheduled.remaining(60_050, 60_150) == 940_000;
+        assert scheduled.remaining(60_050, 90_150) == 910_000;
+        assert scheduled.remaining(90_050, 60_150) == 910_000;
+        assert scheduled.remaining(60_050, 149) == 0;
+        assert scheduled.remaining(1_000_050, 150) == 0;
+        assert !grant.authorize(50, 150);
+        assert scheduled.delayBeforeCheck(50, 60_050, 60_150) == -1;
+        assert scheduled.authorize(60_050, 60_150);
+        assert !scheduled.authorize(60_051, 60_151);
+        assert scheduled.delayBeforeCheck(50, 60_050, 60_150) == 20_000;
+        assert scheduled.delayBeforeCheck(49, 60_050, 60_150) == -1;
+        assert !scheduled.mayCheck(50, 80_049, 80_149, () -> {throw new AssertionError();});
+        assert !scheduled.mayCheck(50, 80_050, 80_150, () -> false);
+        assert scheduled.mayCheck(50, 80_050, 80_150, () -> true);
+        assert scheduled.mayCheck(50, 920_050, 920_150, () -> true);
+        assert !scheduled.mayCheck(50, 920_050, 920_150, () -> false);
+        assert !scheduled.mayCheck(50, 920_050, 1_000_150, () -> true);
+        assert !scheduled.mayCheck(50, 1_000_050, 920_150, () -> true);
+        assert !scheduled.scheduleNext(80_050, 80_150);
+        scheduled.clear();
+        assert scheduled.remaining(920_050, 920_150) == 0;
+        assert !scheduled.mayCheck(50, 920_050, 920_150, () -> true);
+        // The same JobScheduler ID is reused for later checks. A callback
+        // from the first check must lose authority after it finishes.
+        byte[] repeatTicket = ticket.clone();
+        java.nio.ByteBuffer.wrap(repeatTicket).putLong(8, 5_000_150);
+        MailboxCheckService.LinkedGrant repeat = new MailboxCheckService.LinkedGrant(repeatTicket, 50, 150);
+        assert !repeat.matches(50, 0);
+        assert repeat.authorize(50, 150);
+        assert repeat.matches(50, 20_050);
+        assert !repeat.scheduleNext(20_049, 20_149);
+        assert repeat.scheduleNext(30_050, 30_150);
+        assert !repeat.matches(50, 20_050);
+        assert !repeat.matches(49, 1_830_050);
+        assert repeat.matches(50, 1_830_050);
+        assert !repeat.mayCheck(50, 1_830_049, 1_830_149, () -> {throw new AssertionError();});
+        assert !repeat.mayCheck(50, 1_830_050, 1_830_150, () -> false);
+        assert repeat.mayCheck(50, 1_830_050, 1_830_150, () -> true);
+        // At the repeat job's deadline, Android may relax constraints.
+        // The app still checks the battery and counts from actual completion.
+        assert !repeat.mayCheck(50, 2_730_050, 2_730_150, () -> false);
+        assert !repeat.mayCheck(50, 2_730_050, 5_000_150, () -> true);
+        assert repeat.mayCheck(50, 2_730_050, 2_730_150, () -> true);
+        assert repeat.scheduleNext(2_730_051, 2_730_151);
+        assert repeat.matches(50, 4_530_051);
+        assert !repeat.scheduleNext(4_530_051, 4_530_151);
+        repeat.clear();
+        assert !repeat.matches(50, 4_530_051);
+        MailboxProcess linked = new MailboxProcess(grant.ticket);
+        assert "--linked-mailbox-pipe".equals(linked.childMode(false));
+        grant.clear();
+        assert !grant.current(50, 51, 151) && Arrays.equals(grant.ticket, new byte[48]);
+        JobSocket linkedSocket = new JobSocket(frames(4096, 131072));
+        ByteArrayOutputStream privatePipe = new ByteArrayOutputStream();
+        linked.exchange(null, () -> {
+            assert Arrays.equals(privatePipe.toByteArray(), ticket);
+            return linkedSocket;
+        }, pipe(new byte[]{10, 0, 0, 1}, 3000, requests), privatePipe);
+        assert Arrays.equals(linkedSocket.sent.toByteArray(), requests);
+        assert linkedSocket.isClosed();
+        byte[] group = Arrays.copyOf(ticket, 96);
+        java.nio.ByteBuffer.wrap(group, 48, 48).putLong(100).putLong(700).putLong(15);
+        MailboxCheckService.LinkedGrant batch = new MailboxCheckService.LinkedGrant(group, 50, 150);
+        assert batch.count() == 2 && batch.expires == 700 && batch.duration == 550;
+        assert batch.remaining(599, 699) == 1 && batch.remaining(600, 699) == 0;
+        assert batch.current(50, 599, 699) && !batch.current(50, 600, 699) && !batch.current(50, 599, 700);
+        for (int i = 0; i < 2; i++) {
+            final byte[] expected = Arrays.copyOfRange(group, i * 48, (i + 1) * 48);
+            java.nio.ByteBuffer.wrap(expected).putLong(8, 700);
+            ByteArrayOutputStream workerPipe = new ByteArrayOutputStream();
+            JobSocket socket = new JobSocket(frames(4096, 131072));
+            assert batch.worker(i).exchange(null, () -> {
+                assert Arrays.equals(workerPipe.toByteArray(), expected);
+                return socket;
+            }, pipe(new byte[]{10, 0, 0, 1}, 3000, requests), workerPipe);
+            assert socket.isClosed();
+        }
+        linkedResponseLoss(batch, requests, target);
+        batch.clear();
+        assert Arrays.equals(batch.ticket, new byte[96]);
+        try { batch.worker(0); throw new AssertionError(); } catch (IllegalStateException expected) {}
+        for (byte[] invalid : new byte[][] {new byte[0], Arrays.copyOf(group, 95), Arrays.copyOf(group, 240),
+                java.nio.ByteBuffer.wrap(group.clone()).putLong(48, 101).array(),
+                java.nio.ByteBuffer.wrap(group.clone()).putLong(56, 150).array(),
+                java.nio.ByteBuffer.wrap(group.clone()).putLong(64, 14).array(),
+                java.nio.ByteBuffer.wrap(group.clone()).putLong(64, 0).array()}) {
+            try {
+                new MailboxCheckService.LinkedGrant(invalid, 50, 150);
+                throw new AssertionError();
+            } catch (IllegalArgumentException expected) {}
+        }
         byte[] loopback = {127, 0, 0, 1};
         byte[] loopback6 = new byte[16];
         loopback6[15] = 1;
@@ -552,6 +700,81 @@ public class Check {
         assert socket.sent.size() == 0;
     }
 
+    private static void linkedResponseLoss(MailboxCheckService.LinkedGrant batch, byte[] requests,
+                                           String target) throws Exception {
+        byte[] ip = {10, 0, 0, 1};
+        byte[] handshake = frames(4096);
+        String lost = MailboxProcess.LINKED_RESPONSE_LOST;
+        assert batch.worker(0).parseResult(false, (lost + "\n").getBytes(StandardCharsets.US_ASCII)) == null;
+        for (IOException error : new IOException[] {new EOFException(), new java.net.SocketException(),
+                new java.net.SocketTimeoutException()}) {
+            JobSocket broken = new JobSocket(handshake) {
+                @Override public InputStream getInputStream() {
+                    return new SequenceInputStream(replies, new InputStream() {
+                        @Override public int read() throws IOException { throw error; }
+                    });
+                }
+            };
+            ByteArrayOutputStream input = new ByteArrayOutputStream();
+            assert !batch.worker(0).exchange(null, () -> broken, pipe(ip, 3000, requests), input);
+            assert broken.isClosed() && Arrays.equals(broken.sent.toByteArray(), requests);
+            assert input.size() == 48 + handshake.length;
+        }
+        byte[] truncated = Arrays.copyOf(frames(4096, 1024), handshake.length + 8);
+        ByteArrayOutputStream partialPipe = new ByteArrayOutputStream();
+        assert !batch.worker(0).exchange(null, () -> new JobSocket(truncated),
+            pipe(ip, 3000, requests), partialPipe);
+        assert partialPipe.size() == 48 + handshake.length; // Never hand off a partial frame.
+        MailboxProcess cancelled = batch.worker(0);
+        JobSocket stopped = new JobSocket(handshake) {
+            @Override public InputStream getInputStream() {
+                return new SequenceInputStream(replies, new InputStream() {
+                    @Override public int read() {
+                        cancelled.cancel();
+                        return -1;
+                    }
+                });
+            }
+        };
+        try {
+            cancelled.exchange(null, () -> stopped, pipe(ip, 3000, requests), new ByteArrayOutputStream());
+            throw new AssertionError("Cancellation mistaken for a lost response");
+        } catch (InterruptedIOException refused) {}
+        // A broken handshake, invalid frame size, child failure or ordinary
+        // mailbox error must still abort rather than advancing to a sibling.
+        for (byte[] replies : new byte[][] {new byte[0], frames(4096, 2048)}) {
+            try {
+                batch.worker(0).exchange(null, () -> new JobSocket(replies),
+                    pipe(ip, 3000, requests), new ByteArrayOutputStream());
+                throw new AssertionError("Invalid router exchange continued");
+            } catch (IOException refused) {}
+        }
+        try {
+            batch.worker(0).exchange(null, () -> new JobSocket(handshake),
+                pipe(ip, 3000, frames(1024)), new ByteArrayOutputStream());
+            throw new AssertionError("Missing child request continued");
+        } catch (IOException refused) {}
+        try {
+            new MailboxProcess(true).exchange(target, () -> new JobSocket(handshake),
+                pipe(ip, 3000, requests), new ByteArrayOutputStream());
+            throw new AssertionError("Ordinary mailbox response loss continued");
+        } catch (EOFException refused) {}
+        for (String result : new String[] {"copied", "waiting", "empty"}) {
+            for (boolean first : new boolean[] {true, false}) {
+                MailboxCheckService.LinkedPass partial = new MailboxCheckService.LinkedPass();
+                assert partial.accept(first ? lost : result) && partial.accept(first ? result : lost);
+                assert !partial.canRepeat();
+                if ("empty".equals(result)) assert partial.outcome() == null;
+                else assert result.equals(partial.outcome());
+            }
+        }
+        MailboxCheckService.LinkedPass pass = new MailboxCheckService.LinkedPass();
+        assert pass.accept("empty") && pass.accept("empty") && pass.canRepeat();
+        assert "empty".equals(pass.outcome());
+        assert pass.accept("copied") && pass.canRepeat();
+        assert !pass.accept(null) && !pass.canRepeat() && "copied".equals(pass.outcome());
+    }
+
     private static void pickerDrafts() {
         DraftCheck check = new DraftCheck();
         Object paused = check.begin();
@@ -590,7 +813,121 @@ public class Check {
         assert late.afterCheck(late.begin(119999), true, 120000) == null;
     }
 
+    private static void rejectCopy(LinkScanner.CopyScan scan, String text) {
+        try {
+            scan.accept(text);
+            throw new AssertionError("Unexpected copy frame accepted");
+        } catch (IllegalArgumentException expected) { }
+    }
+
+    private static String decodeTestQr(String code) throws Exception {
+        int size = 720;
+        com.google.zxing.common.BitMatrix qr = new com.google.zxing.qrcode.QRCodeWriter()
+            .encode(code, com.google.zxing.BarcodeFormat.QR_CODE, size, size,
+                java.util.Collections.singletonMap(com.google.zxing.EncodeHintType.ERROR_CORRECTION,
+                    com.google.zxing.qrcode.decoder.ErrorCorrectionLevel.M));
+        byte[] frame = new byte[size * size];
+        for (int i = 0; i < frame.length; i++) frame[i] = (byte)(qr.get(i % size, i / size) ? 0 : 255);
+        String result = LinkScanner.decode(frame, size, size);
+        assert code.equals(result);
+        return result;
+    }
+
+    private static void linkScanner() throws Exception {
+        String body = String.join("", java.util.Collections.nCopies(171, "a"));
+        String account = "WBG0:" + body.substring(0, 42) + "A";
+        assert !LinkScanner.matches(account, NativeRequest.ACCOUNT);
+        assert !LinkScanner.matches("WBG-LINK-ACCOUNT-1:" + account.replace('A', 'B'), NativeRequest.ACCOUNT);
+        String pin = "#" + body.substring(0, 42) + "A";
+        for (String address : new String[]{"192.168.1.8:65535", "10.0.2.2:123", "172.31.0.1:1", "127.0.0.1:123"}) {
+            String invitation = decodeTestQr(address + pin);
+            for (NativeRequest action : NativeRequest.values())
+                assert LinkScanner.matches(invitation, action) == (action == NativeRequest.ROUTER);
+        }
+        for (String address : new String[]{"10.0.0.1:0", "10.0.0.1:65536", "10.0.256.2:12", "8.8.8.8:1",
+                "127.0.0.2:1", "172.32.1.1:1", "10.02.0.4:1", "localhost:1", "https://10.0.0.1:2"})
+            assert !LinkScanner.matches(address + pin, NativeRequest.ROUTER);
+        for (String malformed : new String[]{pin + "\n", pin + "?key", pin.replace('A', 'B'), pin.replace('a', 'A')})
+            assert !LinkScanner.matches("10.0.2.2:123" + malformed, NativeRequest.ROUTER);
+        for (NativeRequest kind : new NativeRequest[]{NativeRequest.APPROVAL, NativeRequest.REVOCATION, NativeRequest.ACCOUNT}) {
+            String code = kind == NativeRequest.ACCOUNT ? "WBG-LINK-ACCOUNT-1:" + account :
+                kind == NativeRequest.REVOCATION ? "WBG-REVOKED-1:" + body : "WBG-APPROVAL-2:" + body + "." + body.substring(0, 43);
+            String result = decodeTestQr(code);
+            rejectCopy(new LinkScanner.CopyScan(), result);
+            for (NativeRequest action : NativeRequest.values())
+                assert LinkScanner.matches(result, action) == (action == kind);
+            assert !LinkScanner.matches(result + "\n", kind);
+            assert !LinkScanner.matches(result.replace('a', '/'), kind);
+            assert !LinkScanner.matches(result.substring(0, result.length() - 1), kind);
+            assert !LinkScanner.matches("https://example.org", kind);
+            assert !LinkScanner.matches(null, kind);
+            assert LinkScanner.decode(new byte[500 * 500], 500, 499) == null;
+        }
+        String prefix = "WBG-HISTORY-COPY-2:";
+        byte[] wire = new byte[4096];
+        new java.util.Random(327).nextBytes(wire);
+        java.util.Base64.Encoder encoder = java.util.Base64.getUrlEncoder().withoutPadding();
+        String single = prefix + encoder.encodeToString(Arrays.copyOf(wire, 1024));
+        LinkScanner.CopyScan scan = new LinkScanner.CopyScan();
+        assert single.equals(scan.accept(decodeTestQr(single)));
+        for (NativeRequest action : NativeRequest.values()) assert !LinkScanner.matches(single, action);
+        rejectCopy(scan, single + "a");
+        String payload = encoder.encodeToString(wire);
+        String full = prefix + payload;
+        byte[] hash = java.security.MessageDigest.getInstance("SHA-256").digest(full.getBytes(StandardCharsets.US_ASCII));
+        String id = String.format(Locale.ROOT, "%064x", new java.math.BigInteger(1, hash));
+        String[] parts = new String[4];
+        for (int i = 0; i < 4; i++) {
+            parts[i] = decodeTestQr("WBG-HISTORY-PART-1:" + id + ":" + (i+1) + ":" +
+                payload.substring(1366*i, Math.min(1366*(i+1), payload.length())));
+        }
+        assert scan.accept(parts[2]) == null && scan.missing() == 1;
+        scan.clear();
+        assert scan.accept(parts[0]) == null && scan.accept(parts[0]) == null && scan.missing() == 2;
+        assert scan.accept(parts[3]) == null && scan.accept(parts[1]) == null && scan.missing() == 3;
+        assert full.equals(scan.accept(parts[2]));
+        scan.clear();
+        assert scan.accept(parts[0]) == null;
+        rejectCopy(scan, single);
+        rejectCopy(scan, parts[1].replace(id, new StringBuilder(id).reverse().toString()));
+        rejectCopy(scan, parts[1].replace(":2:", ":1:"));
+        rejectCopy(scan, parts[3] + "a");
+        assert scan.accept(parts[1]) == null && scan.accept(parts[2]) == null;
+        rejectCopy(scan, parts[3].replace(":4:", ":4:X").substring(0, parts[3].length()));
+        scan.clear();
+        assert scan.missing() == 1;
+        wire = new byte[16384];
+        new java.util.Random(328).nextBytes(wire);
+        payload = encoder.encodeToString(wire);
+        full = prefix + payload;
+        hash = java.security.MessageDigest.getInstance("SHA-256").digest(full.getBytes(StandardCharsets.US_ASCII));
+        String largeId = String.format(Locale.ROOT, "%064x", new java.math.BigInteger(1, hash));
+        String[] larger = new String[16];
+        for (int i = 0; i < larger.length; i++) {
+            larger[i] = decodeTestQr("WBG-HISTORY-PART-2:" + largeId + ":" + (i+1) + ":" +
+                payload.substring(1366*i, Math.min(1366*(i+1), payload.length())));
+        }
+        rejectCopy(scan, larger[15].replace(":16:", ":17:"));
+        rejectCopy(scan, larger[0].replace(":1:", ":01:"));
+        rejectCopy(scan, parts[0].replace(":1:", ":5:"));
+        rejectCopy(scan, larger[15] + "A");
+        assert scan.accept(larger[15]) == null && scan.count() == 16;
+        rejectCopy(scan, parts[0].replace(id, largeId));
+        rejectCopy(scan, larger[2].replace(largeId, id));
+        scan.clear();
+        assert scan.count() == 0;
+        for (int i = 14; i >= 0; i--) {
+            assert scan.accept(larger[i]) == null;
+            assert scan.accept(larger[i]) == null;
+        }
+        assert scan.missing() == 16;
+        assert full.equals(scan.accept(larger[15]));
+        scan.clear();
+        assert scan.accept(parts[0]) == null && scan.count() == 4;
+    }
+
     public static void main(String[] args) throws Exception {
+        linkScanner();
         foregroundHandoff();
         pickerDrafts();
         shareDraft();
@@ -668,8 +1005,7 @@ public class Check {
         assert !MailboxCheckService.current(10, 9, 23, 23);
         assert !MailboxCheckService.current(10, 10 + MailboxCheckService.LIFETIME, 23, 23);
         for (NativeRequest request : NativeRequest.values()) {
-            String path = request == NativeRequest.RESTART ? "/android/restart-network" :
-                request == NativeRequest.MAILBOX ? "/android/mailbox-notifications" : "/android/transfer-status";
+            String path = request.path;
             assert request.allowed(true, true, true, false, "GET", path, null, null);
             assert !request.allowed(false, true, true, false, "GET", path, null, null);
             assert !request.allowed(true, false, true, false, "GET", path, null, null);

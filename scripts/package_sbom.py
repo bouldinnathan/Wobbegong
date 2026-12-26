@@ -400,7 +400,7 @@ def file_component(ref, name, data, role):
 
 
 def write_sbom(artifact, artifact_name, revision, builds, *, root, ui_assets, payload,
-               native_imports, linux_abis=None, modified=False):
+               native_imports, linux_abis=None, modified=False, dex_libraries=()):
     workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]
     lockfile = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))
     registry_checksums = {
@@ -448,6 +448,16 @@ def write_sbom(artifact, artifact_name, revision, builds, *, root, ui_assets, pa
     bundled_dlls = {Path(name).name.lower(): f"payload:{name}" for name in payload
                     if name.lower().endswith(".dll")}
     dependencies = []
+    if dex_libraries:
+        if "classes.dex" not in payload:
+            raise ValueError("Android libraries require a packaged DEX file")
+        for library in dex_libraries:
+            ref = library["bom-ref"]
+            if ref in components:
+                raise ValueError("Duplicate Android library reference")
+            components[ref] = library
+        dependencies.append({"ref": "payload:classes.dex",
+                             "dependsOn": sorted(library["bom-ref"] for library in dex_libraries)})
     for name, (target, imports) in sorted(native_imports.items()):
         if name not in payload:
             raise ValueError("Native import records must identify a packaged file")
@@ -499,7 +509,8 @@ def write_sbom(artifact, artifact_name, revision, builds, *, root, ui_assets, pa
                 *([{"name": "wobbegong:embedded-ui-sha256", "value": ui_digest(ui_assets)}]
                   if ui_assets else []),
                 {"name": "wobbegong:scope",
-                 "value": "Cargo build packages, shipped files, "
+                 "value": "Cargo build packages, " + ("Android libraries, " if dex_libraries else "")
+                          + "shipped files, "
                           + ("embedded UI, and " if ui_assets else "and ")
                           + "direct native imports"},
             ],

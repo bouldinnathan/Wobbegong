@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T18:09:48Z",
+  "updated_at": "2026-12-26T03:20:08Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Linux 0.1.4-3 from 100fcc32 shipped through GitHub, APT, pacman and the portable channel. It includes DM delivery diagnostics, router controls and private group improvements. Earlier checks covered signed Space edits, scheduled storage repair and smaller video fallback. Hardware, device recovery, independent review and Android signing remain open."
+      "note": "MOB-02 and MOB-07 implemented in preview. ARM64 and x86-64 Android test APKs from 3976e4e. GrapheneOS 17 emulator recovered a late receipt, kept the next draft held and synced eight texts across two chats once. Linux passed 24h on one host. ARM64 live inboxes need ADB forwarding. Physical phone, optical QR, full backup, independent hosts, TPM, calls and signing remain open."
     },
     {
       "id": "B-02",

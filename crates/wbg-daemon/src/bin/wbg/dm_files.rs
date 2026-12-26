@@ -179,6 +179,19 @@ pub(super) fn run(dir: &Path, command: &str, args: &[String]) -> Result<ExitCode
 }
 
 #[cfg(target_os = "linux")]
+pub(super) fn write_envelope(
+    path: &Path,
+    envelope: &wbg_overlay::SealedEnvelope,
+) -> Result<(), &'static str> {
+    files::write(path, envelope)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn read_envelope(path: &Path) -> Result<wbg_overlay::SealedEnvelope, &'static str> {
+    files::read(path)
+}
+
+#[cfg(target_os = "linux")]
 mod files {
     use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, mkdirat, open, openat, statat};
     use std::fs::File;

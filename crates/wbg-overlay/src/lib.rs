@@ -23,7 +23,7 @@ mod byte_serde;
 pub mod envelope;
 pub mod error;
 mod mailbox;
-pub use mailbox::{MAX_MAILBOX_COPY_BYTES, mailbox_copy_frames};
+pub use mailbox::{MAX_MAILBOX_COPY_BYTES, MAX_MAILBOX_COPY_FRAMES, mailbox_copy_frames};
 pub mod node;
 pub mod onion;
 pub mod packet;

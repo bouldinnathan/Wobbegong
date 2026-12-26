@@ -55,8 +55,11 @@ a step clears prior credit. The implementation count includes verified
 and released work. The verified count includes released work. Recording
 a release requires verification first and never publishes anything.
 
-Each view shows verified steps divided by its total, including blocked
-steps in the denominator. A task may serve several goals. The full project
+Each view shows implemented and verified counts side by side. The bar
+and percentage show verified steps divided by the total, including
+blocked steps. Run `./watch-coverage --list MOBILE` to see which phone
+features have code in place and what still needs device testing.
+A task may serve several goals. The full project
 counts each ID once. The revised plan retains all 84 post-v0.1.1 steps and
 adds checks for daily use, missing workflows and later decisions. This expansion
 makes the path to everyday use visible separately from optional work. It

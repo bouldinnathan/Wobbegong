@@ -451,6 +451,7 @@
     vaultViewRequiresUnlock: false,
     unlocked: false,
     vaultStatus: "checking",
+    savedLinkPresent: false,
     vaultUnlockError: null,
     listenAddr: "127.0.0.1:0",
     homeDomain: "",
@@ -459,6 +460,8 @@
     relayPreviewEnabled: false,
     offlineLaunch: false,
     offlineDmCodes: false,
+    deviceTextMode: "",
+    desktopInboxLan: false,
     mobileMailWarningShown: false,
     network: null,
     networkUnavailable: false,
@@ -827,9 +830,12 @@
     if (typeof id !== "string" || !id) {
       return null;
     }
+    const original = typeof raw.alias === "string" && raw.alias.trim() ? raw.alias : shortId(id);
+    const custom = typeof raw.display_name === "string" && raw.display_name.trim();
     return {
       contact_id: id,
-      alias: typeof raw.alias === "string" && raw.alias.trim() ? raw.alias : shortId(id),
+      alias: custom || original,
+      originalAlias: custom ? original : null,
       safety_code: typeof raw.safety_code === "string" ? raw.safety_code : "",
       verified: raw.verified === true,
       identity_pk: raw.identity_pk || null,
@@ -1092,6 +1098,9 @@
       receipt_state: normalizeReceiptState(raw.receipt_state),
       retry_pending: typeof raw.retry_pending === "boolean" ? raw.retry_pending : null,
       retry_held: raw.retry_held === true,
+      sent_from_linked_device: !deleted && scopeKind === "dm" && raw.sent_from_linked_device === true,
+      dm_tie_order: scopeKind === "dm" && typeof raw.dm_tie_order === "string" &&
+        /^[0-9a-f]{16}$/.test(raw.dm_tie_order) ? raw.dm_tie_order : null,
       reactions: raw.reactions || {},
       deleted,
       edited_at_ms: choose(deleted, null, editedAtMs),
@@ -1417,12 +1426,14 @@
     const list = state.messagesByScope.get(key) || [];
     const idx = list.findIndex((m) => m.message_id === msg.message_id);
     const previousAttachments = list[idx]?.attachments || [];
+    const previousOrder = list[idx]?.dm_tie_order;
     let isBrandNew = false;
     if (idx >= 0) {
       const prev = list[idx];
       const mergedDeleted = Boolean(prev.deleted || msg.deleted);
       const version = keepExistingEdit(prev, msg, Boolean(historyRemovals)) ? prev : msg;
       list[idx] = Object.assign({}, prev, msg, {
+        dm_tie_order: msg.dm_tie_order ?? previousOrder,
         receipt_state: maxReceiptState(prev.receipt_state, msg.receipt_state),
         deleted: mergedDeleted,
         localExpiry: mergedDeleted ? null : (msg.localExpiry ?? prev.localExpiry),
@@ -1437,8 +1448,17 @@
     } else {
       isBrandNew = true;
       list.push(msg);
-      list.sort((a, b) => a.created_at_ms - b.created_at_ms ||
-        (a.message_id < b.message_id ? -1 : Number(a.message_id > b.message_id)));
+    }
+    if (isBrandNew || (msg.dm_tie_order && msg.dm_tie_order !== previousOrder)) {
+      // Cursors still come from the daemon. Only reorder the loaded rows.
+      list.sort((a, b) => {
+        const time = a.created_at_ms - b.created_at_ms;
+        if (time) return time;
+        const left = a.dm_tie_order ?? a.message_id;
+        const right = b.dm_tie_order ?? b.message_id;
+        if (left !== right) return left < right ? -1 : 1;
+        return a.message_id < b.message_id ? -1 : Number(a.message_id > b.message_id);
+      });
     }
     state.messagesByScope.set(key, list);
     const current = idx >= 0 ? list[idx] : msg;
@@ -2784,7 +2804,6278 @@
     if (request === mediaStorageRequest) label.textContent = "Encrypted block storage usage unavailable.";
   }
 
+  const deviceLinkPath = "/api/v1/account/device-link";
+  let linkRequest = null;
+  let rosterRequest = null;
+  let historyRequest = null;
+
+  let deviceTextRequest = null;
+  const approvedDeviceNames = new Map();
+  let replyQueue = null;
+  let queueReviewExpiry = null;
+  let reviewedInbox = null;
+  let reviewedSetup = null;
+  let missedSetupReview = null;
+  let usingConfirmationShortcut = false;
+  let offeredSetupRouter = null, pickedSetupRouter = null;
+  let pickedInboxRouter = null;
+  let deliveryStop = null;
+  let linkedTextIdentity = null;
+  let directoryDeadline, readerDeadline, renewalDeadline, savedInboxDeadline;
+  let linkDeadline;
+  const textActions = {
+    review_history: ["Review history access", "Choose a verified chat to see which of your approved devices have permission to sync it. This checks the original desktop only. Copies already saved on another device can remain there."],
+    review_device_history: ["Review shared chats by device", "Choose an approved device to see which chats you’ve allowed it to sync across all routers. This desktop can’t tell which messages the device has saved."],
+    share_history: ["Share history updates", "Choose one chat for a full history request or Continue catch-up, or two to four new chats for a group request. While this desktop is unlocked, the device can retrieve earlier and future eligible texts, edits, deletions and your device list until you stop sharing or revoke it.", "History request from your linked device"],
+    stop_history: ["Stop sharing history", "End history access for this device and conversation. Saved messages stay on the device. Its separate inbox approval is unchanged."],
+    sync_history: ["Sync shared history", "Choose up to four shared chats. Your original desktop must be unlocked on the same router and can see when you check. A signed revocation locks this link. The default check lasts up to seven seconds. No inbox approval is needed."],
+    disconnect_history: ["Disconnect shared history", "Remove this chat’s sync permission from this device. Saved messages remain readable. To reconnect, request another history transfer."],
+    forget_router_history: ["Forget history router", "Remove this chat’s saved history address from this device. This leaves shared history and inbox settings in place and makes no connection."],
+    review_inbox: ["Review received requests", "Choose up to four verified contacts and enter the pinned router. Review requests and missed setup signals on this desktop. Confirm each approval or retry separately."],
+    review_device_inbox: ["Review requests by device", "Choose one of your approved devices and enter the pinned router. See its recent inbox requests across shared chats, including requests you may have forwarded already. Approve each chat separately."],
+    review_approvals_inbox: ["Review inbox approvals", "See which chats you approved for this device while the desktop is off. This local review covers all routers. Only the contact can confirm acceptance."],
+    review_chat_approvals_inbox: ["Review my devices for this chat", "Compare shared history, inbox access and reply sharing on your devices for this verified chat. Only your contact can confirm inbox acceptance."],
+    review_destinations_inbox: ["Review delivery devices", "See which linked devices you accepted for this contact’s new texts. This local review covers all routers. It does not check whether a device is online."],
+    request_inbox: ["Request a linked inbox", "Give the encrypted request to your original desktop. Once both people approve, this contact’s new plain texts can reach this device."],
+    send_request_inbox: ["Send new inbox request", "Keep your original desktop unlocked on the shared history router. Your desktop and each contact must approve separately within 15 minutes. Retry matching requests together or get a private code for one chat."],
+    forward_request_inbox: ["Approve and send new inbox", "Only approve a request you just made. Check the linked device ID, contact, router and duration. Keep the contact’s app unlocked and connected. They decide whether to accept."],
+    accept_request_inbox: ["Accept received inbox", "Confirm your contact’s linked device ID and the requested duration with them. Accept to send and save new texts on that device."],
+    renew_inbox: ["Renew inbox", "Use before expiry or after a setup timeout. View queued replies first to keep unsent texts. Wait for receipts on sent texts. During renewal you can still check the previous inbox."],
+    send_renewal_inbox: ["Send renewal request", "Keep the original desktop unlocked on the shared history router. Replies pause for each selected chat until its renewal finishes. Retry one chat at a time or use its private code."],
+    approve_renewal_inbox: ["Approve received renewal", "Only approve a request you just made on your linked device. Check its full device ID and select the same contact, router and duration. Give the resulting approval privately to the contact."],
+    forward_renewal_inbox: ["Approve and send renewal", "Only approve a request you just made. Check your device ID and select the same contact, router and duration. Keep the contact’s app unlocked on that router. They must accept separately."],
+    accept_received_inbox: ["Accept received renewal", "Check your contact’s linked device ID and have them collect any waiting texts. Accept the matching renewal and send confirmation over the same router for up to one minute. Keep this app unlocked."],
+    replace_inbox: ["Accept an inbox renewal", "Have the device check its old inbox first. Switching keys sends an encrypted setup signal for up to one minute. Repeat with the same approval to recover a lost confirmation.", "Encrypted renewal approval from the original desktop"],
+    deliver_inbox: ["Accept and send confirmation", "Have the linked device check its old inbox first. Accept the renewal and send the encrypted confirmation through the approved router for up to one minute. Keep this app unlocked. A code is available if delivery fails.", "Encrypted renewal approval from the original desktop"],
+    fetch_inbox: ["Check for confirmation", "Listen for seven seconds. Each verified confirmation switches just that inbox. Pending replies stay on this device. You can also use Finish renewal with a private code."],
+    finish_inbox: ["Finish renewal", "Enter the confirmation from your contact to switch to the renewed inbox. Then check the inbox to start sending.", "Encrypted confirmation from your contact"],
+    cancel_inbox: ["Discard renewal", "Wait 15 minutes and confirm the contact never accepted the renewal. If they accepted, ask them for the confirmation again. Discarding it can interrupt delivery until expiry."],
+    approve_inbox: ["Approve my linked inbox", "Select the contact whose new plain texts you want on your linked device. Check your device ID, then give the approval to that contact.", "Encrypted request from your linked device"],
+    recover_inbox: ["Check for a missed revocation", "After restoring a backup, choose a verified contact who previously accepted this device’s inbox. Use the original router. Ask the contact to keep their updated desktop unlocked. A missing response cannot establish that the device is safe."],
+    accept_inbox: ["Accept a contact’s inbox", "Your new plain texts in this chat will also reach their linked device. This sends an encrypted setup signal for up to one minute so the device can send first while the original desktop is off.", "Encrypted approval from the contact’s original desktop"],
+    retry_setup_inbox: ["Retry inbox setup", "If a contact’s linked device missed setup, retry the encrypted signal after the first minute. Keep this desktop unlocked and connected. The inbox keeps its original expiry."],
+    retry_confirmation_inbox: ["Retry renewal confirmation", "Use this after the first minute if you accepted a renewal and sent confirmation over the router. Keep this desktop unlocked and connected. The original expiry stays in place."],
+    check_inbox: ["Check inbox", "Listen for seven seconds and send pending replies in order. Check within one minute of acceptance to send first. If you miss setup, ask your contact to choose Retry inbox setup."],
+    receive_inbox: ["Receive only", "Listen for seven seconds by default and acknowledge incoming texts. Leave queued replies on this device. A text sent earlier may still be delivered."],
+    review_queue_inbox: ["View queued replies", "Read pending replies on this device before retrying. The router key is checked locally. This does not connect or send anything."],
+    forget_router_inbox: ["Forget saved router", "Remove the saved address and key from this device. Your messages and inbox permission stay in place. This does not connect to the router."],
+    apply_stop_inbox: ["Apply stop notice", "Paste the encrypted notice from your contact. This ends their inbox on this device and stops retries. Saved messages and shared history stay available. Review unsent drafts and pending renewals first.", "Encrypted stop notice from your contact"],
+    reply_inbox: ["Send from this device", "This device saves one signed reply before connecting. If the router is unavailable, choose Check inbox to retry before access expires. Confirmed texts are saved in both accounts.", "Your text"],
+    set_offline: ["Use Offline mode", "Save Offline for this phone. Restart the app and reopen your saved link before exchanging texts."],
+    set_phone_only: ["Return to Phone only", "Keep this link and its saved history. After restarting, you can check an approved inbox again. No router is added or contacted by this change."],
+    request: ["Create a request", "Send the encrypted request to your original device for approval."],
+    approve: ["Approve my linked device", "Check your linked device ID and the contact who will receive the approval.", "Request code from your device"],
+    accept: ["Accept a contact’s linked device", "Check the linked device ID independently. After accepting, send the first text.", "Approval code from the original account"],
+    read: ["Read an incoming code", "Import one text. Each message can be imported once.", "Encrypted text code"],
+    send: ["Create a text code", "Enter up to 2,048 UTF-8 bytes. Creating a code does not deliver it.", "Your text"],
+    show: ["View recent texts", "Read up to 50 local texts from this session in the order they were processed."],
+    retry: ["Get the last outgoing code", "This retrieves the same encrypted text without sending another message."],
+    revoke: ["Record a revocation", "Permanently stop this contact’s linked device here. Enter the original account ID and check the device ID.", "Signed revocation notice"],
+  };
+
+  let reviewedThread = null;
+
+  function clearDeviceThread() {
+    reviewedThread = null;
+    el("device-text-thread").classList.add("hidden");
+    el("device-text-thread-contact").textContent = "";
+    el("device-text-thread-messages").replaceChildren();
+  }
+
+  function showReplyThread(contact, rows, savedPage, local = false) {
+    const thread = el("device-text-thread-messages");
+    thread.replaceChildren(...rows);
+    const action = el("device-text-action").value;
+    reviewedThread = {identity:linkedTextIdentity, contact, action,
+      router:local && action === "reply_inbox" ? null : el("device-text-router").value.trim()};
+    el("device-text-thread-contact").textContent = linkedContactLabel(contact) +
+      (savedPage ? " · Saved page " + savedPage : "");
+    el("device-text-thread").classList.remove("hidden");
+    thread.scrollTop = thread.scrollHeight;
+  }
+
+  function showCopyCodes(container, frames) {
+    container.replaceChildren();
+    if (!Array.isArray(frames) || ![1, 4, 16].includes(frames.length)) return;
+    const multiple = frames.length > 1;
+    const panel = makeEl("details");
+    const canvas = makeEl("canvas", "encrypted-copy");
+    const label = makeEl("p", "muted-note");
+    const back = makeEl("button", "btn btn-secondary", "Previous part");
+    const next = makeEl("button", "btn btn-secondary", "Next part");
+    const play = makeEl("button", "btn btn-secondary", "Play parts automatically");
+    let index = 0;
+    let timer = null;
+    function pause() {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = null;
+      play.textContent = "Play parts automatically";
+    }
+    function show(part) {
+      if (!panel.open || !container.contains(panel) || !frames[part]) return;
+      index = part;
+      label.textContent = multiple ? "Part " + (part + 1) + " of " + frames.length + ". Keep the phone centered or show the part it requests."
+        : "Choose Scan encrypted copy on the requesting phone.";
+      back.disabled = part === 0;
+      next.disabled = part === frames.length - 1;
+      paintLinkCode(canvas, frames[part]);
+    }
+    panel.append(makeEl("summary", "", multiple ? "Show " + frames.length + " QR codes" : "Show QR code"), label, canvas);
+    if (multiple) {
+      back.type = next.type = play.type = "button";
+      back.addEventListener("click", () => { pause(); show(index - 1); });
+      next.addEventListener("click", () => { pause(); show(index + 1); });
+      play.addEventListener("click", () => {
+        if (timer !== null) return pause();
+        if (!panel.open || !container.contains(panel)) return;
+        // Repeat missed parts within one 45-second camera session.
+        const until = Date.now() + 40000;
+        play.textContent = "Pause automatic paging";
+        function advance() {
+          if (!panel.open || !container.contains(panel) || document.hidden || Date.now() >= until) return pause();
+          show((index + 1) % frames.length);
+          timer = window.setTimeout(advance, 1200);
+        }
+        timer = window.setTimeout(advance, 1200);
+      });
+      panel.append(back, next, play);
+    }
+    panel.addEventListener("toggle", () => {
+      pause();
+      if (!panel.open || !container.contains(panel)) {
+        canvas.width = 0;
+        return;
+      }
+      if (container === el("device-text-qrs")) {
+        const router = el("device-text-router-qr").querySelector("details");
+        if (router) router.open = false;
+      }
+      show(0);
+    });
+    container.append(panel);
+  }
+
+  function showRouterInvitation(router, rows) {
+    const container = el("device-text-router-qr");
+    container.replaceChildren();
+    if (!router || !rows?.length) return;
+    const panel = makeEl("details");
+    const canvas = makeEl("canvas", "encrypted-copy");
+    const guidance = router.startsWith("127.0.0.1:")
+      ? "This address requires a local router or test tunnel on the phone."
+      : "Share privately. This code reveals the router address and public key.";
+    panel.append(makeEl("summary", "", "Show router QR code"), makeEl("p", "muted-note", guidance),
+      makeEl("code", "", router), canvas);
+    panel.addEventListener("toggle", () => {
+      if (!panel.open || !container.contains(panel) || !state.unlocked || !desktopInbox() ||
+          !el("device-text").open || el("device-text-action").value !== "share_history" ||
+          el("device-text-router").value.trim() !== router) {
+        canvas.width = 0;
+        return;
+      }
+      // A camera pointed at this screen should see only the requested code.
+      const copy = el("device-text-qrs").querySelector("details");
+      if (copy) copy.open = false;
+      paintLinkCode(canvas, rows);
+    });
+    container.append(panel);
+  }
+
+  function discardDeviceTextResult(routerChanged = false) {
+    if (queueReviewExpiry) window.clearTimeout(queueReviewExpiry.timer);
+    queueReviewExpiry = null;
+    el("device-text-reply-here").replaceChildren();
+    // A local page was opened before selecting any router. A live
+    // result belongs to the checked route and must clear on a change.
+    if (!routerChanged || reviewedThread?.router !== null || !privateInboxClient() ||
+        reviewedThread.identity !== linkedTextIdentity ||
+        el("device-text-action").value !== "reply_inbox" ||
+        el("device-text-contact").value.trim() !== reviewedThread.contact) {
+      clearDeviceThread();
+    }
+    el("device-text-messages").replaceChildren();
+    el("device-text-code").value = "";
+    el("device-text-qrs").replaceChildren();
+    el("device-text-router-qr").replaceChildren();
+    el("device-text-output").classList.add("hidden");
+    el("device-text-restart").classList.add("hidden");
+    el("device-text-status").textContent = "";
+  }
+
+  function clearDeviceText() {
+    window.clearTimeout(renewalDeadline);
+    pickedInboxRouter = null;
+    el("device-text-connected").open = false;
+    el("device-text-connected").classList.add("hidden");
+    el("device-text-router-options").replaceChildren();
+    usingConfirmationShortcut = false;
+    offeredSetupRouter = pickedSetupRouter = null;
+    replyQueue = null;
+    reviewedInbox = null;
+    reviewedSetup = null;
+    missedSetupReview = null;
+    deliveryStop = null;
+    deviceTextRequest?.abort();
+    deviceTextRequest = null;
+    const panel = el("device-text");
+    panel.open = false;
+    for (const field of panel.querySelectorAll("input, textarea")) field.value = "";
+    for (const field of panel.querySelectorAll("input, textarea, select, button")) field.disabled = false;
+    el("device-text-later").checked = false;
+    el("device-text-later-row").classList.add("hidden");
+    el("device-text-wait-after-reply-row").classList.add("hidden");
+    el("device-text-background-after-reply-row").classList.add("hidden");
+    el("device-text-consent").checked = false;
+    el("device-text-duration").value = "preview";
+    el("device-text-sync").checked = false;
+    el("device-text-contact-id").textContent = "";
+    el("device-text-action").replaceChildren();
+    showReplyWarning();
+    el("device-text-select").replaceChildren();
+    el("device-text-saved").replaceChildren();
+    el("device-text-choices").replaceChildren();
+    el("device-text-read-chats").replaceChildren();
+    el("device-text-remember").checked = false;
+    resetReadingOptions();
+    el("device-text-after-renewal").checked = false;
+    el("device-text-remembered").classList.add("hidden");
+    el("device-text-router-saved").textContent = "";
+    el("device-text-unconfirmed").replaceChildren();
+    el("device-text-retries").classList.add("hidden");
+    el("device-text-pending").replaceChildren();
+    el("device-text-renewals").classList.add("hidden");
+    discardDeviceTextResult();
+  }
+
+  function linkedContactLabel(id) {
+    const name = linkedTextIdentity?.contacts?.find(entry => entry.contact === id)?.alias;
+    return name && name !== id ? name + " · " + id.slice(-8) : id;
+  }
+
+  function selectSavedChat(contact, displayedRows, offset = 0, older = true) {
+    const identity = linkedTextIdentity;
+    const target = el("history-target");
+    const available = () => identity && identity === linkedTextIdentity && !state.unlocked &&
+      el("link-new").open && !linkRequest && !historyRequest && !deviceTextRequest &&
+      identity.contacts.some(item => item.contact === contact);
+    if (!available()) return;
+    clearDeviceText();
+    const choose = () => {
+      if (!target.open || !available()) return;
+      savedHistoryPicker(identity.contacts, contact);
+      el("history-target-pass").value = "";
+      if (displayedRows) {
+        const chat = identity.contacts.find(item => item.contact === contact);
+        showLinkedHistory({contact, alias:chat.alias, older,
+          catch_up:chat.history_incomplete ? true : undefined}, offset, displayedRows);
+        el("history-target-status").textContent = offset
+          ? "Enter the device passphrase and choose Newer saved texts to continue toward the latest messages."
+          : "Enter the device passphrase and choose Older saved texts to read page 2.";
+      }
+      el("history-target-pass").focus();
+    };
+    if (target.open) choose();
+    else {
+      target.addEventListener("toggle", choose, { once: true });
+      target.open = true;
+    }
+  }
+
+  function setUnopenedCount(contact, count) {
+    if (!linkedTextIdentity || !Number.isSafeInteger(count) || count < 0) return;
+    if (count) {
+      linkedTextIdentity.sealedChats ??= Object.create(null);
+      linkedTextIdentity.sealedChats[contact] = count;
+    } else if (linkedTextIdentity.sealedChats) {
+      delete linkedTextIdentity.sealedChats[contact];
+    }
+  }
+
+  function updateReplyReminders(counts, selected) {
+    const identity = linkedTextIdentity;
+    if (!identity || !counts || !privateInboxClient()) return;
+    identity.unseenReplies ??= new Map();
+    for (const id of selected) {
+      const count = counts[id];
+      if (!Number.isSafeInteger(count) || count < 0) continue;
+      if (count) identity.unseenReplies.set(id, count);
+      else identity.unseenReplies.delete(id);
+    }
+  }
+
+  function refreshImportedChats(result) {
+    const identity = linkedTextIdentity;
+    const counts = Object.entries(result.refreshed_unopened || {});
+    const ids = new Set(counts.map(([id]) => id));
+    const scoped = ids.size === result.refreshed && ids.has(result.history.contact) &&
+      counts.every(([id, count]) => Number.isSafeInteger(count) && count >= 0 &&
+        identity.contacts.some(item => item.contact === id));
+    if (scoped) {
+      for (const [id, count] of counts) setUnopenedCount(id, count);
+      updateReplyReminders(result.unseen_replies, ids);
+    }
+    // A mixed recent-copy and names transfer cannot replace shared grants.
+    if (result.contacts_only || result.kept_names) return;
+    // Older daemons don't identify every replaced grant. In that case
+    // discard all route shortcuts until the next private reopen.
+    const changed = id => !scoped || ids.has(id);
+    identity.history_routers = (identity.history_routers || []).filter(hint => !changed(hint.contact));
+    for (const hint of identity.inbox_routers || []) {
+      if (changed(hint.contact)) hint.shared_route = false;
+    }
+    for (const entry of identity.inbox_access || []) {
+      if (changed(entry.contact) && entry.setup?.shared_route) entry.setup.shared_route = false;
+    }
+    // Group only contacts explicitly shared together. Keep the remaining
+    // members of earlier groups separate until a fresh directory lookup.
+    const retained = (identity.setup_groups || []).map(group => group.filter(id => !changed(id)));
+    identity.setup_groups = [...(result.setup_groups || []), ...retained.filter(group => group.length > 1)];
+    if (changed(el("device-text-contact").value.trim())) el("device-text-router").value = "";
+  }
+
+  function unreadLabel(contact) {
+    const count = linkedTextIdentity?.sealedChats?.[contact];
+    return privateInboxClient() && Number.isSafeInteger(count) && count > 0
+      ? count + (count === 1 ? " new text" : " new texts") : "";
+  }
+
+  function savedUnreadLabel(contact) {
+    if (!privateInboxClient()) return "";
+    // A delivery report alone does not mean that a reply is still unseen.
+    const copies = linkedTextIdentity?.unseenReplies?.get(contact);
+    const replies = Number.isSafeInteger(copies) && copies > 0
+      ? copies + (copies === 1 ? " unseen linked reply" : " unseen linked replies") : "";
+    return [unreadLabel(contact), replies].filter(Boolean).join(" · ");
+  }
+
+  function showSealedChats() {
+    const list = el("link-saved-chats");
+    list.replaceChildren();
+    updateNewTextButton();
+    const identity = linkedTextIdentity;
+    for (const {contact} of identity?.contacts || []) {
+      const copies = privateInboxClient() && linkedReplyStatus((identity.unseenReplies ?? identity.sealedReplies)?.get(contact));
+      const label = [unreadLabel(contact), copies].filter(Boolean).join(" · ");
+      if (!label) continue;
+      const row = makeEl("div");
+      const button = makeEl("button", "btn btn-secondary btn-sm", "Select chat");
+      button.type = "button";
+      button.value = contact;
+      button.addEventListener("click", () => {
+        if (list.contains(row) && identity === linkedTextIdentity) selectSavedChat(contact);
+      });
+      row.append(makeEl("p", "", linkedContactLabel(contact) + " · " + label), button);
+      list.append(row);
+    }
+    list.classList.toggle("hidden", !list.children.length);
+  }
+
+  // Keep only reminder metadata. A queue review can contain plaintext
+  // and a revision that must never be retained in the directory.
+  function replyReminder(contact, result) {
+    const item = {contact, expires_at:result.expires_at};
+    if (Number.isSafeInteger(result.reply_count) && result.reply_count >= 1 && result.reply_count <= 8) {
+      item.reply_count = result.reply_count;
+      item.first_unsent = result.first_unsent === true;
+    }
+    return item;
+  }
+
+  function replyReminderNote(item) {
+    if (!item.reply_count) return "";
+    const drafts = item.reply_count - (item.first_unsent ? 0 : 1);
+    const receipt = item.first_unsent ? "" : "One reply awaits a receipt and may already have arrived.";
+    const unsent = drafts === 1 ? "One unsent draft expires when access ends."
+      : drafts ? drafts + " unsent drafts expire when access ends." : "";
+    return [receipt, unsent].filter(Boolean).join(" ");
+  }
+
+  function reapprovalHelp(item) {
+    const action = !item.reply_count ? "Renew this inbox to send again."
+      : item.first_unsent ? "View queued replies to renew and keep unsent drafts before access ends."
+      : "Check shared history for the pending reply. If it appears, review the queue to stop its retry before renewing.";
+    return "Device list changed. Sending and retries paused. " + action + " You can still receive texts.";
+  }
+
+  function pauseSharedInboxes() {
+    if (!privateInboxClient() || !linkedTextIdentity) return;
+    for (const entry of linkedTextIdentity.inbox_access || []) {
+      if (entry.share_replies) entry.needs_reapproval = true;
+    }
+    for (const entry of linkedTextIdentity.renewals || []) {
+      if (inboxChoices.get(entry.setup?.duration)?.sharing) entry.setup.needs_reapproval = true;
+    }
+    showSavedConversations();
+    if (el("device-text").open) {
+      showInboxReminders("pending_replies");
+      showInboxReminders("renewals");
+    }
+  }
+
+  function offerPausedInboxes(status, source) {
+    const identity = linkedTextIdentity;
+    const available = () => identity && identity === linkedTextIdentity && privateInboxClient() &&
+      (identity.inbox_access?.some(item => item.needs_reapproval && identity.inboxes.includes(item.contact) &&
+        item.expires_at * 1000 > Date.now()) ||
+       identity.renewals?.some(item => item.setup?.needs_reapproval && item.expires_at * 1000 > Date.now()));
+    if (!available()) return;
+    const review = makeEl("button", "btn btn-secondary btn-sm", "Review affected inboxes");
+    review.type = "button";
+    review.addEventListener("click", () => {
+      if (!status.contains(review) || !available() || !source.open ||
+          linkRequest || historyRequest || deviceTextRequest) return;
+      const directory = el("link-directory");
+      el("link-search").value = "";
+      directory.open = true;
+      showSavedConversations();
+      directory.querySelector("summary")?.focus();
+      directory.scrollIntoView({block:"nearest"});
+    });
+    status.textContent += " Device list changed. Sending and retries paused in shared inboxes. ";
+    status.append(review);
+  }
+
+  function renewalApproval(item) {
+    const by = item.setup?.approve_by;
+    return Number.isSafeInteger(by) && by > 0 && by <= item.expires_at ? by * 1000 : null;
+  }
+
+  function renewalGuidance(item, now = Date.now()) {
+    const by = renewalApproval(item);
+    if (!by) return "";
+    const changed = item.setup.needs_reapproval;
+    const timing = now < by
+      ? (changed ? "Approval window ends " : "Your contact must accept by ") + new Date(by).toLocaleString() + "."
+      : "Approval window closed. Check for confirmation before starting over.";
+    return (changed ? "Device list changed. Do not resend this request. If accepted, finish it and renew again to send replies. " : "") + timing;
+  }
+
+  function canReviewDiscard(item) {
+    const by = renewalApproval(item);
+    const now = Date.now();
+    return by !== null && by <= now && now < item.expires_at * 1000;
+  }
+
+  function pendingRenewal(contact) {
+    if (!privateInboxClient()) return null;
+    return linkedTextIdentity?.renewals?.find(item => item.contact === contact &&
+      renewalApproval(item) && inboxChoices.has(item.setup.duration)) || null;
+  }
+
+  function renewalRetry(item) {
+    if (!item || pendingRenewal(item.contact) !== item || item.setup.needs_reapproval ||
+        renewalApproval(item) <= Date.now()) return null;
+    return renewalAction(item.contact, linkedTextIdentity.contacts.some(chat =>
+      chat.contact === item.contact && chat.history_shared));
+  }
+
+  // The vault groups history grants by original desktop and relay. Saved
+  // addresses alone cannot establish that two renewals belong together.
+  function renewalRetryGroups() {
+    const identity = linkedTextIdentity;
+    const groups = new Map();
+    if (!privateInboxClient() || !identity || replyQueue) return groups;
+    const pending = new Map((identity.renewals || []).map(item => [item.contact, item]));
+    const queued = new Set((identity.pending_replies || []).map(item => item.contact));
+    for (const route of identity.setup_groups || []) {
+      const windows = new Map();
+      for (const id of route) {
+        const item = pending.get(id);
+        if (queued.has(id) || renewalRetry(item) !== "send_renewal_inbox") continue;
+        const key = [item.setup.duration, item.setup.approve_by, item.expires_at].join("/");
+        if (!windows.has(key)) windows.set(key, []);
+        const members = windows.get(key);
+        members.push(item);
+        groups.set(id, members);
+      }
+    }
+    return groups;
+  }
+
+  function renewalRetryContacts(contact) {
+    return (renewalRetryGroups().get(contact) || []).map(item => item.contact);
+  }
+
+  function canRetryRenewals(contacts) {
+    if (contacts.length === 1) return renewalRetry(pendingRenewal(contacts[0])) === "send_renewal_inbox";
+    const allowed = new Set(renewalRetryContacts(contacts[0]));
+    return contacts.every(id => allowed.delete(id));
+  }
+
+  function renewalAfterReview(item, body) {
+    // The reviewed retry reuses a signed request. Keep its exact shortcut
+    // binding only when the daemon reports the same approval and access.
+    if (body.action !== "send_renewal_inbox" || !body.reviewed_until) return item;
+    const previous = pendingRenewal(item.contact);
+    const hint = confirmationHistory(linkedTextIdentity, previous);
+    return hint && hint.router === body.router && previous.expires_at === item.expires_at &&
+      previous.setup.approve_by === body.reviewed_until && item.setup?.approve_by === body.reviewed_until &&
+      previous.setup.duration === item.setup.duration && item.setup.needs_reapproval === false ? previous : item;
+  }
+
+  function offerRenewalRecovery(item, offer) {
+    if (pendingRenewal(item.contact) !== item) return;
+    const resend = renewalRetry(item);
+    if (resend) {
+      offer(resend === "renew_inbox" ? "Review private renewal code" : "Review renewal retry",
+        resend, () => renewalRetry(item) === resend);
+    } else if (canReviewDiscard(item)) {
+      offer("Review discard", "cancel_inbox", () => pendingRenewal(item.contact) === item && canReviewDiscard(item));
+    }
+  }
+
+  function showInboxReminders(kind) {
+    const identity = linkedTextIdentity;
+    const retry = kind === "pending_replies";
+    if (!retry) window.clearTimeout(renewalDeadline);
+    const now = Date.now();
+    let next = Infinity;
+    const list = el(retry ? "device-text-unconfirmed" : "device-text-pending");
+    list.replaceChildren();
+    const retryGroups = !retry && renewalRetryGroups();
+    if (!state.unlocked && ["setup", "desktop_link"].includes(state.deviceTextMode)) {
+      for (const item of identity?.[kind] || []) {
+        if (retry && identity.renewals?.some(row => row.contact === item.contact)) continue;
+        const deadline = item.expires_at * 1000;
+        if (!Number.isFinite(deadline) || deadline <= Date.now()) continue;
+        const row = makeEl("article");
+        const name = linkedContactLabel(item.contact);
+        if (name !== item.contact) row.append(makeEl("strong", "", name));
+        row.append(makeEl("code", "", item.contact),
+          makeEl("p", "", (retry ? "Access ends " : "Finish by ") + new Date(deadline).toLocaleString()));
+        if (!retry) {
+          const by = renewalApproval(item);
+          next = Math.min(next, by > now ? by : deadline);
+          if (by) row.append(makeEl("p", "muted-note", renewalGuidance(item, now)));
+        }
+        if (retry && item.reply_count) row.append(makeEl("p", "muted-note", replyReminderNote(item)));
+        const changed = retry && identity.inbox_access?.some(entry =>
+          entry.contact === item.contact && entry.needs_reapproval && entry.expires_at === item.expires_at);
+        if (changed) row.append(makeEl("p", "muted-note", reapprovalHelp(item)));
+        const paused = !retry && identity.pending_replies?.find(entry => entry.contact === item.contact);
+        if (paused) row.append(makeEl("p", "", "Unsent replies expire " +
+          new Date(paused.expires_at * 1000).toLocaleString() + " unless you finish renewal first."));
+        const select = action => {
+          if (linkedTextIdentity !== identity || !identity[kind].includes(item) || state.unlocked ||
+              !["setup", "desktop_link"].includes(state.deviceTextMode) ||
+              !el("device-text").open || deviceTextRequest || linkRequest || historyRequest) return;
+          if (deadline <= Date.now()) {
+            showInboxReminders(kind);
+            el("device-text-status").textContent = retry
+              ? (item.first_unsent ? "Access expired. The unsent drafts expired with it."
+                : "Access expired. Check delivery with your contact before sending again.")
+              : "Renewal expired. Reopen the link to check your inboxes.";
+            return;
+          }
+          el("device-text-action").value = action;
+          el("device-text-contact").value = item.contact;
+          el("device-text-router").value = "";
+          resetDeviceTextAction();
+          el("device-text-router").focus();
+        };
+        if (!retry) offerRenewalRecovery(item, (label, action, current) => {
+          const review = makeEl("button", "btn btn-secondary btn-sm", label);
+          review.type = "button";
+          review.addEventListener("click", () => {
+            if (current()) select(action);
+          });
+          row.append(review);
+        });
+        const group = !retry && retryGroups.get(item.contact);
+        if (group && group.length > 1 && group[0] === item) {
+          const members = group.slice(0, 4);
+          const contacts = members.map(entry => entry.contact);
+          const button = makeEl("button", "btn btn-secondary btn-sm", "Review retry for " + contacts.length + " renewals");
+          button.type = "button";
+          const current = () => {
+            if (identity !== linkedTextIdentity || !list.contains(row)) return false;
+            const available = renewalRetryGroups().get(item.contact);
+            return available && members.every(entry => available.includes(entry));
+          };
+          button.addEventListener("click", () => {
+            if (current()) prepareLinkedAction(item.contact, "send_renewal_inbox", {contacts, current});
+          });
+          row.append(button);
+        }
+        for (const action of retry ? ["check_inbox", "receive_inbox", "review_queue_inbox"] : ["finish_inbox", "fetch_inbox"]) {
+          if (changed && action === "check_inbox") continue;
+          const button = makeEl("button", "btn btn-secondary btn-sm", action === "check_inbox"
+            ? (item.first_unsent ? "Select to send" : "Select for retry") : textActions[action][0]);
+          button.type = "button";
+          button.addEventListener("click", () => select(action));
+          row.append(button);
+        }
+        list.append(row);
+      }
+    }
+    if (Number.isFinite(next)) {
+      renewalDeadline = window.setTimeout(() => {
+        if (identity === linkedTextIdentity && el("device-text").open) showInboxReminders("renewals");
+      }, Math.max(0, next - Date.now()));
+    }
+    el(retry ? "device-text-retries" : "device-text-renewals").classList.toggle("hidden", !list.children.length);
+    if (retry) updateInboxTitle();
+  }
+
+  function updateInboxTitle() {
+    const pending = !state.unlocked && ["setup", "desktop_link"].includes(state.deviceTextMode) &&
+      linkedTextIdentity?.pending_replies?.some(item => item.expires_at * 1000 > Date.now());
+    el("device-text-title").textContent = desktopInbox() || state.deviceTextMode === "setup"
+      ? "Linked inbox · Preview" + (pending ? " · Reply pending" : "") : "Offline texts · Preview";
+  }
+
+  function resumedInboxAccess(result) {
+    // Keep membership on this window's setup hint. Replacing or
+    // establishing the grant drops the hint, even for the same contact.
+    const groups = new Map();
+    for (const group of result.setup_checks || []) {
+      for (const contact of group) groups.set(contact, group);
+    }
+    return (result.inbox_access || []).map(entry => {
+      const group = groups.get(entry.contact);
+      if (!group || entry.established || !entry.setup) return entry;
+      return {...entry, setup:{...entry.setup, checkGroup:group}};
+    });
+  }
+
+  function updatePendingReplies(checks) {
+    const pending = new Map((linkedTextIdentity.pending_replies || []).map(item => [item.contact, item]));
+    const access = new Map((linkedTextIdentity.inbox_access || []).map(item => [item.contact, item]));
+    for (const check of checks) {
+      if (check.failed || check.renewing) continue;
+      if (Number.isSafeInteger(check.expires_at) && typeof check.can_reply === "boolean") {
+        const previous = access.get(check.contact);
+        const entry = {contact:check.contact, expires_at:check.expires_at,
+          established:check.established === true || check.can_reply};
+        if (check.share_replies === true) entry.share_replies = true;
+        if (check.needs_reapproval === true) entry.needs_reapproval = true;
+        if (!entry.established && previous?.expires_at === entry.expires_at && previous.setup)
+          entry.setup = previous.setup;
+        access.set(check.contact, entry);
+      }
+      if (check.pending && check.expires_at) {
+        pending.set(check.contact, replyReminder(check.contact, check));
+      } else if (check.pending === false || check.delivered) {
+        pending.delete(check.contact);
+      }
+    }
+    linkedTextIdentity.inbox_access = [...access.values()];
+    linkedTextIdentity.pending_replies = [...pending.values()].sort((a, b) => a.expires_at - b.expires_at);
+    showInboxReminders("pending_replies");
+  }
+
+  function showLinkedContacts() {
+    showInboxReminders("pending_replies");
+    showInboxReminders("renewals");
+    const picker = el("device-text-saved");
+    const saved = linkedTextIdentity?.contacts || [];
+    const shared = new Set(saved.filter(entry => entry.history_shared).map(entry => entry.contact));
+    const ids = new Set(saved.map(entry => entry.contact));
+    for (const id of linkedTextIdentity?.inboxes || []) ids.add(id);
+    picker.replaceChildren(makeEl("option", "", "Enter an account ID"));
+    picker.children[0].value = "";
+    for (const id of ids) {
+      const option = makeEl("option", "", linkedContactLabel(id) + (shared.has(id) ? " · shared history" : ""));
+      option.value = id;
+      picker.append(option);
+    }
+    el("device-text-saved-row").classList.toggle("hidden", !ids.size);
+    selectLinkedContact();
+  }
+
+  function initialSetup(contact) {
+    const identity = linkedTextIdentity;
+    if (!privateInboxClient() || !identity?.inboxes?.includes(contact) ||
+        identity.renewals?.some(item => item.contact === contact) ||
+        identity.pending_replies?.some(item => item.contact === contact)) return null;
+    const entry = identity.inbox_access?.find(item => item.contact === contact);
+    const setup = entry?.setup;
+    return entry && !entry.needs_reapproval && !entry.established && setup?.kind === "requested" &&
+      Number.isSafeInteger(setup.approve_by) && inboxChoices.has(setup.duration)
+      ? entry : null;
+  }
+
+  // Only update visible choices. A timer never opens a form or submits a request.
+  function nextSetupChange(entry, now) {
+    if (entry?.setup?.kind !== "requested" || entry.established) return Infinity;
+    const approval = entry.setup.approve_by * 1000;
+    const end = entry.expires_at * 1000;
+    return end > now ? (approval > now ? Math.min(approval, end) : end) : Infinity;
+  }
+
+  function refreshInboxReader(contact, inbox, shared, status, now, renewal) {
+    const by = renewal && renewalApproval(renewal);
+    const next = Math.min(inbox.expires_at * 1000, by > now ? by : nextSetupChange(inbox, now));
+    if (!Number.isFinite(next)) return;
+    const identity = linkedTextIdentity;
+    readerDeadline = window.setTimeout(() => {
+      if (identity !== linkedTextIdentity || !privateInboxClient() || !el("history-target").open ||
+          (renewal && !identity.renewals.includes(renewal)) ||
+          el("history-saved").value !== contact || !el("history-inbox").contains(status)) return;
+      showSavedInbox({history:{contact}, inbox, history_shared:shared});
+    }, Math.max(0, next - Date.now()));
+  }
+
+  // The reader and the directory must select the same original request.
+  // Recheck after opening the form as its toggle runs asynchronously.
+  function offerSetupRecovery(contact, access, shared, offer) {
+    const session = initialSetup(contact);
+    if (!session || access.setup?.kind !== "requested") return;
+    const {expires_at, setup: {approve_by, duration, shared_route}} = access;
+    const current = () => initialSetup(contact) === session &&
+      session.expires_at === expires_at && expires_at * 1000 > Date.now() &&
+      session.setup.approve_by === approve_by && session.setup.duration === duration;
+    if (!current()) return;
+    const routed = () => shared && shared_route && session.setup.shared_route &&
+      linkedTextIdentity.contacts.some(item => item.contact === contact && item.history_shared);
+    const inTime = () => approve_by * 1000 > Date.now();
+    if (inTime()) {
+      if (routed()) offer("Review request retry", "send_request_inbox", () => current() && inTime() && routed());
+      offer("Review private request code", "request_inbox", () => current() && inTime());
+    } else {
+      const send = routed();
+      offer("Renew missed setup", send ? "send_renewal_inbox" : "renew_inbox",
+        () => current() && !inTime() && (!send || routed()));
+    }
+  }
+
+  function matchingSetupContacts(contact, missed = false) {
+    const identity = linkedTextIdentity;
+    const first = initialSetup(contact);
+    const group = first?.setup.checkGroup;
+    if (!first || (first.setup.approve_by * 1000 <= Date.now()) !== missed) return [];
+    const route = identity.setup_groups?.find(ids => ids.includes(contact));
+    const eligible = id => {
+      const item = initialSetup(id);
+      return canResumeSetup(identity, item, group) &&
+        item.setup.shared_route === true && item.setup.duration === first.setup.duration &&
+        item.setup.approve_by === first.setup.approve_by && item.expires_at === first.expires_at &&
+        identity.contacts.some(chat => chat.contact === id && chat.history_shared);
+    };
+    if (!eligible(contact)) return [];
+    // One chat needs its own pin match. Combining chats also requires
+    // the vault's shared history route and inbox pin groups.
+    return group && route ? group.filter(id => route.includes(id) && eligible(id)) : [contact];
+  }
+
+  function requestCandidates(contact) {
+    return initialSetup(contact) ? matchingSetupContacts(contact) : newSharedInboxes();
+  }
+
+  function currentMissedSetup(contact, others) {
+    const review = missedSetupReview;
+    if (!review || contact !== review.contact) return false;
+    const eligible = new Set(matchingSetupContacts(contact, true));
+    return [contact, ...others].every(id => {
+      const entry = initialSetup(id);
+      return eligible.delete(id) && entry && entry === review.entries.get(id) &&
+        entry.setup.approve_by === review.until;
+    });
+  }
+
+  function newSharedInboxes() {
+    if (!privateInboxClient() || !linkedTextIdentity) return [];
+    const active = new Set(linkedTextIdentity.inboxes || []);
+    for (const item of linkedTextIdentity.renewals || []) active.add(item.contact);
+    for (const item of linkedTextIdentity.pending_replies || []) active.add(item.contact);
+    for (const item of linkedTextIdentity.closed_inboxes || []) {
+      if (item.expires_at * 1000 > Date.now()) active.add(item.contact);
+    }
+    return linkedTextIdentity.contacts.filter(item => item.history_shared && !active.has(item.contact))
+      .map(item => item.contact);
+  }
+
+  function offerSharedSetup(container, contact, visible) {
+    const identity = linkedTextIdentity;
+    const route = identity?.setup_groups?.find(ids => ids.includes(contact));
+    if (!route || !privateInboxClient()) return;
+    const selection = () => {
+      const eligible = new Set(newSharedInboxes());
+      if (!eligible.delete(contact)) return [];
+      return [contact, ...route.filter(id => eligible.delete(id)).slice(0, 3)];
+    };
+    const contacts = selection();
+    if (contacts.length < 2) return;
+    const current = () => {
+      if (identity !== linkedTextIdentity || !identity.setup_groups.includes(route)) return false;
+      const next = selection();
+      return next.length === contacts.length && next.every((id, i) => id === contacts[i]);
+    };
+    const button = makeEl("button", "btn btn-secondary btn-sm", "Set up " + contacts.length + " inboxes");
+    button.type = "button";
+    button.addEventListener("click", () => {
+      if (!visible() || !container.contains(button) || identity !== linkedTextIdentity) return;
+      if (!current()) {
+        button.disabled = true;
+        el("link-new-status").textContent = "Access changed. Review your shared chats again.";
+        return;
+      }
+      // Switching to the request form closes the reader. Recheck the
+      // selected grants after the toggle without depending on its old DOM.
+      prepareLinkedAction(contact, "send_request_inbox", {contacts, current});
+    });
+    container.append(makeEl("p", "muted-note", "Also include " +
+      contacts.slice(1).map(linkedContactLabel).join(", ") + ". Review each ID before sending."), button);
+  }
+
+  function renewalAction(contact, shared) {
+    const differentRoute = linkedTextIdentity?.inbox_routers?.some(hint =>
+      hint.contact === contact && hint.expires_at * 1000 > Date.now() && hint.shared_route === false);
+    return shared && !differentRoute ? "send_renewal_inbox" : "renew_inbox";
+  }
+
+  function renewableSharedInboxes() {
+    const identity = linkedTextIdentity;
+    if (!privateInboxClient() || !identity || replyQueue) return [];
+    const ready = new Set((identity.inbox_access || []).filter(item =>
+      item.established && item.expires_at * 1000 > Date.now()).map(item => item.contact));
+    for (const item of identity.renewals || []) ready.delete(item.contact);
+    for (const item of identity.pending_replies || []) ready.delete(item.contact);
+    return identity.contacts.filter(item => ready.has(item.contact) &&
+      renewalAction(item.contact, item.history_shared) === "send_renewal_inbox")
+      .map(item => item.contact);
+  }
+
+  function pendingConfirmationContacts(identity = linkedTextIdentity) {
+    if (!privateInboxClient()) return [];
+    return (identity?.renewals || [])
+      .filter(item => Number.isSafeInteger(item.expires_at) && item.expires_at * 1000 > Date.now())
+      .map(item => item.contact);
+  }
+
+  function checksInbox(action) {
+    return action === "check_inbox" || action === "receive_inbox";
+  }
+
+  function reviewsDevices(action) {
+    return ["review_inbox", "review_history", "review_chat_approvals_inbox", "review_destinations_inbox"].includes(action);
+  }
+
+  function usesDeviceRouter(action) {
+    return (action.endsWith("_inbox") && !["forget_router_inbox", "review_destinations_inbox", "review_chat_approvals_inbox", "review_approvals_inbox", "apply_stop_inbox"].includes(action)) ||
+      action === "share_history" || action === "sync_history";
+  }
+
+  function selectLinkedContact() {
+    const id = el("device-text-contact").value.trim();
+    const picker = el("device-text-saved");
+    picker.value = id;
+    if (picker.value !== id) picker.value = "";
+    const choices = el("device-text-choices");
+    choices.replaceChildren();
+    const action = el("device-text-action").value;
+    const syncing = action === "sync_history";
+    const requesting = action === "send_request_inbox";
+    const renewing = action === "send_renewal_inbox";
+    const confirming = action === "fetch_inbox";
+    missedSetupReview = null;
+    if (id && !state.unlocked && !replyQueue?.sending && (requesting || renewing || confirming || syncing || checksInbox(action))) {
+      const missed = renewing && !replyQueue ? matchingSetupContacts(id, true) : [];
+      if (missed.length) {
+        missedSetupReview = {contact:id, until:initialSetup(id).setup.approve_by,
+          entries:new Map(missed.map(contact => [contact, initialSetup(contact)]))};
+      }
+      const candidates = confirming ? pendingConfirmationContacts()
+        : requesting ? requestCandidates(id) : missedSetupReview ? missed
+        : renewing ? (pendingRenewal(id) ? renewalRetryContacts(id) : renewableSharedInboxes()) : syncing
+        ? (linkedTextIdentity?.contacts || []).filter(item => item.history_shared).map(item => item.contact)
+        : linkedTextIdentity?.inboxes || [];
+      const options = !checksInbox(action) && !candidates.includes(id) ? [] : candidates;
+      for (const other of options) {
+        if (other === id) continue;
+        const label = makeEl("label");
+        const box = makeEl("input");
+        box.type = "checkbox";
+        box.value = other;
+        const name = linkedContactLabel(other);
+        const fallback = syncing || requesting ? "Shared chat" : "Linked inbox";
+        label.append(box, makeEl("span", "", name === other ? fallback : name), makeEl("code", "", other));
+        choices.append(label);
+      }
+    }
+    el("device-text-others").classList.toggle("hidden", !choices.children.length);
+  }
+
+  function additionalInboxes() {
+    return Array.from(el("device-text-choices").querySelectorAll("input:checked"), box => box.value);
+  }
+
+  function showSharedChoices(alreadyShared) {
+    const choices = el("device-text-choices");
+    const picker = el("device-text-select");
+    choices.replaceChildren();
+    if (["share_history", "review_inbox"].includes(el("device-text-action").value) &&
+        picker.value && !alreadyShared?.has(picker.value)) {
+      for (const item of picker.options || []) {
+        if (!item.value || item.value === picker.value || alreadyShared?.has(item.value)) continue;
+        const label = makeEl("label");
+        const box = makeEl("input");
+        box.type = "checkbox";
+        box.value = item.value;
+        label.append(box, makeEl("span", "", item.textContent), makeEl("code", "", item.value));
+        choices.append(label);
+      }
+    }
+    el("device-text-others").classList.toggle("hidden", !choices.children.length);
+  }
+
+  function limitInboxSelection() {
+    const full = additionalInboxes().length >= 3;
+    for (const box of el("device-text-choices").querySelectorAll("input")) box.disabled = full && !box.checked;
+  }
+
+  function desktopInbox() {
+    return state.pairedBrowser && ["desktop_account", "desktop_link"].includes(state.deviceTextMode);
+  }
+
+  let deviceReviewChat = null;
+
+  function reviewableChat() {
+    if (!state.unlocked || !state.account?.account_id || !desktopInbox() || state.deviceTextMode !== "desktop_account") return "";
+    const contact = dmBlockContact();
+    return contact?.verified && !dmBlocked(contact.contact_id) && !dmRemoved(contact.contact_id) ? contact.contact_id : "";
+  }
+
+  function renderChatDeviceReviews() {
+    const card = el("dm-device-review");
+    const contact = reviewableChat();
+    const account = state.account?.account_id;
+    if (contact && deviceReviewChat?.contact === contact && deviceReviewChat.account === account) return;
+    card.replaceChildren();
+    card.classList.toggle("hidden", !contact);
+    deviceReviewChat = contact ? {account, contact} : null;
+    if (!contact) return;
+    const selection = deviceReviewChat;
+    card.append(makeEl("div", "inspector-section-title", "Linked devices · Preview"),
+      makeEl("p", "muted-note", "Review permissions and inbox requests for this chat with your vault passphrase."));
+    for (const [action, label] of [
+      ["review_history", "Shared history"],
+      ["review_chat_approvals_inbox", "My devices"],
+      ["review_destinations_inbox", "Their delivery devices"],
+      ["review_inbox", "Inbox requests"],
+    ]) {
+      const button = makeEl("button", "btn btn-sm btn-secondary", label);
+      button.type = "button";
+      button.addEventListener("click", () => {
+        const owner = el("link-owner");
+        const panel = el("device-text");
+        const current = () => selection === deviceReviewChat && account === state.account?.account_id &&
+          contact === reviewableChat() && !linkRequest && !historyRequest && !deviceTextRequest;
+        if (!current() || activeModal || owner.open || panel.open) return;
+        openModal("modal-vault");
+        // Wait for the owner panel to move the form and the form to populate its verified contacts.
+        const visible = () => current() && activeModal === el("modal-vault") && owner.open;
+        owner.addEventListener("toggle", () => {
+          if (!visible() || panel.open || panel.classList.contains("hidden")) return;
+          panel.addEventListener("toggle", () => {
+            if (!visible() || !panel.open) return;
+            const select = el("device-text-select");
+            reviewedInbox = null;
+            el("device-text-key").value = el("device-text-router").value = "";
+            el("device-text-action").value = action;
+            select.value = contact;
+            resetDeviceTextAction();
+            if (select.value === contact && el("device-text-action").value === action) {
+              select.focus();
+              select.scrollIntoView({block:"center"});
+            }
+          }, {once:true});
+          panel.open = true;
+        }, {once:true});
+        owner.open = true;
+      });
+      card.append(button);
+    }
+  }
+
+  function privateInboxClient() {
+    if (state.unlocked) return "";
+    if (desktopInbox() && state.deviceTextMode === "desktop_link") return "desktop";
+    return !state.pairedBrowser && state.deviceTextMode === "setup" ? "android" : "";
+  }
+
+  // The native alert may precede the first daemon status. Both the alert
+  // and private startup hint can only select a blank form, never submit it.
+  let linkedAlertPending = false;
+  function offerLinkedSignIn(startup = false) {
+    if (state.vaultStatus === "checking") return;
+    const client = privateInboxClient();
+    const requested = (linkedAlertPending && client === "android") ||
+      (startup && client && state.savedLinkPresent);
+    linkedAlertPending = false;
+    const panel = el("link-new");
+    if (!requested || state.vaultStatus !== "missing" ||
+        panel.open || linkRequest || el("link-password").value || el("link-confirm").value ||
+        el("gate-create-passphrase").value || el("gate-create-alias").value !== el("gate-create-alias").placeholder ||
+        el("gate-create-domain").value) return;
+    panel.open = true;
+    setGateTab();
+    el("link-password").focus();
+  }
+
+  function savedInboxGroups(identity, kind = "inbox") {
+    if (!identity || !privateInboxClient()) return [];
+    const confirming = kind === "confirmations";
+    const history = !confirming && kind !== "inbox";
+    const now = Date.now();
+    const unconfirmed = kind === "unconfirmed"
+      ? new Set((identity.expired_replies || []).map(item => item.contact)) : null;
+    const eligible = new Set(history
+      ? identity.contacts.filter(item => item.history_shared && (kind !== "unfinished" || item.history_incomplete) &&
+          (!unconfirmed || unconfirmed.has(item.contact)))
+          .map(item => item.contact)
+      : confirming ? pendingConfirmationContacts(identity) : identity.inboxes);
+    if (kind === "inbox") for (const item of identity.renewals || []) eligible.delete(item.contact);
+    const byRouter = new Map();
+    for (const hint of (history ? identity.history_routers : identity.inbox_routers) || []) {
+      if (!history && (!Number.isSafeInteger(hint.expires_at) || hint.expires_at * 1000 <= now)) continue;
+      if (!hint.router || !eligible.delete(hint.contact)) continue;
+      if (!byRouter.has(hint.router)) byRouter.set(hint.router, []);
+      byRouter.get(hint.router).push(hint);
+    }
+    return inboxReviewGroups(byRouter);
+  }
+
+  function inboxReviewGroups(byRouter) {
+    const groups = [];
+    for (const entries of byRouter.values()) {
+      for (let i = 0; i < entries.length; i += 4) groups.push(entries.slice(i, i + 4));
+    }
+    return groups;
+  }
+
+  // Entering a router clears the longer wait. Only offer that shortcut
+  // when we can prepare the complete selection from a saved address.
+  function offerChatReceive(contact, hint, eligible, offer) {
+    if (!hint) return offer("Receive only", "receive_inbox", eligible);
+    const router = hint.router;
+    const current = () => eligible() && hint.contact === contact && hint.router === router &&
+      savedInboxGroups(linkedTextIdentity).some(group => group.includes(hint));
+    offer("Wait for texts", "receive_inbox", current, {waitForText:true});
+  }
+
+  function expiredReplySummary(item) {
+    const multiple = Number.isSafeInteger(item.count) && item.count > 1;
+    return (multiple ? item.count + " unconfirmed replies · Latest deadline " : "1 unconfirmed reply · Deadline ") +
+      new Date(item.expires_at * 1000).toLocaleString();
+  }
+
+  function deliveryWarning(contact) {
+    const item = linkedTextIdentity?.expired_replies?.find(entry => entry.contact === contact);
+    if (!item || !privateInboxClient()) return "";
+    const shared = linkedTextIdentity.contacts.some(entry => entry.contact === contact && entry.history_shared);
+    return "Delivery unknown · " + expiredReplySummary(item) + ". " +
+      (shared ? "Check shared history or ask your contact" : "Ask your contact") + " before sending the same text again.";
+  }
+
+  function showReplyWarning() {
+    const warning = el("device-text-delivery-warning");
+    warning.textContent = el("device-text-action").value === "reply_inbox"
+      ? deliveryWarning(el("device-text-contact").value.trim()) : "";
+    warning.classList.toggle("hidden", !warning.textContent);
+  }
+
+  function showExpiredReplies() {
+    showReplyWarning();
+    const identity = linkedTextIdentity;
+    const list = el("link-expired-replies");
+    list.replaceChildren();
+    if (identity?.expired_replies?.length > 1) appendRouterGroups(list, "unconfirmed");
+    for (const item of identity?.expired_replies || []) {
+      const row = makeEl("article");
+      const saved = identity.contacts.find(entry => entry.contact === item.contact);
+      if (saved?.alias) row.append(makeEl("strong", "", saved.alias));
+      row.append(makeEl("p", "", item.contact), makeEl("p", "muted-note", expiredReplySummary(item)));
+      if (saved?.history_shared && privateInboxClient()) {
+        const review = makeEl("button", "btn btn-secondary btn-sm", "Review shared history");
+        review.type = "button";
+        review.addEventListener("click", () => {
+          if (list.contains(row) && identity === linkedTextIdentity && identity.expired_replies?.includes(item) &&
+              privateInboxClient() &&
+              identity.contacts.some(entry => entry.contact === item.contact && entry.history_shared)) {
+            prepareLinkedAction(item.contact, "sync_history");
+          }
+        });
+        row.append(review);
+      }
+      list.append(row);
+    }
+    el("link-delivery-unknown").classList.toggle("hidden", !list.children.length);
+  }
+
+  function showUnfinishedHistory() {
+    const identity = linkedTextIdentity;
+    const list = el("link-unfinished-chats");
+    list.replaceChildren();
+    appendRouterGroups(list, "unfinished");
+    for (const chat of identity?.contacts || []) {
+      if (!chat.history_incomplete) continue;
+      const row = makeEl("article");
+      row.append(makeEl("p", "", linkedContactLabel(chat.contact)));
+      const current = () => identity === linkedTextIdentity && list.contains(row) &&
+        identity.contacts.includes(chat) && chat.history_incomplete;
+      if (chat.history_shared && privateInboxClient()) {
+        const review = makeEl("button", "btn btn-secondary btn-sm", "Review sync");
+        review.type = "button";
+        review.addEventListener("click", () => {
+          const shared = () => current() && chat.history_shared && privateInboxClient();
+          if (shared()) prepareLinkedAction(chat.contact, "sync_history", {contacts:[chat.contact], current:shared});
+        });
+        row.append(review);
+      }
+      const read = makeEl("button", "btn btn-secondary btn-sm", "Read or continue");
+      read.type = "button";
+      read.addEventListener("click", () => {
+        if (current()) selectSavedChat(chat.contact);
+      });
+      row.append(read);
+      list.append(row);
+    }
+    el("link-unfinished").classList.toggle("hidden", !list.children.length);
+  }
+
+  function canResumeSetup(identity, item, group, renewal = null) {
+    return privateInboxClient() && item && !item.established && !item.needs_reapproval &&
+      ["requested", "renewed"].includes(item.setup?.kind) && item.setup.checkGroup === group &&
+      Number.isSafeInteger(item.expires_at) && item.expires_at * 1000 > Date.now() &&
+      identity.inbox_access.includes(item) && identity.inboxes.includes(item.contact) &&
+      (identity.renewals?.find(other => other.contact === item.contact) || null) === renewal &&
+      (item.setup.kind === "renewed" || !identity.pending_replies?.some(other => other.contact === item.contact));
+  }
+
+  function setupConfirmation(identity, item) {
+    if (!item || item.setup?.kind !== "requested" || !Number.isSafeInteger(item.setup.approve_by) ||
+        item.setup.approve_by * 1000 > Date.now()) return null;
+    const renewal = pendingRenewal(item.contact);
+    return renewal && !renewal.setup.needs_reapproval && Number.isSafeInteger(renewal.expires_at) &&
+      renewal.expires_at * 1000 > Date.now() &&
+      canResumeSetup(identity, item, item.setup.checkGroup, renewal) ? renewal : null;
+  }
+
+  // A renewal can outlive its old inbox. The private directory binds
+  // a previously saved history route to this exact pending request.
+  function confirmationHistory(identity, renewal) {
+    if (!renewal || pendingRenewal(renewal.contact) !== renewal || renewal.setup.needs_reapproval ||
+        !Number.isSafeInteger(renewal.expires_at) || renewal.expires_at * 1000 <= Date.now() ||
+        !identity.contacts.some(chat => chat.contact === renewal.contact && chat.history_shared)) return null;
+    return identity.history_routers?.find(hint => hint.contact === renewal.contact && hint.router &&
+      hint.confirmation === renewal && hint.confirmation_until === renewal.expires_at) || null;
+  }
+
+  function pendingHistoryRouter(identity, contacts, action) {
+    const matches = contacts.map(id => matchHistoryRouter(
+      confirmationHistory(identity, pendingRenewal(id)), liveInboxRouter(identity, id)));
+    return historyGroupRouter(matches, action);
+  }
+
+  function showWaitingInboxes() {
+    const identity = linkedTextIdentity;
+    const list = el("link-waiting-inboxes");
+    list.replaceChildren();
+    let next = Infinity;
+    const batches = new Map();
+    const confirming = new Map();
+    const waiting = new Set();
+    for (const item of identity?.inbox_access || []) {
+      const group = item.setup?.checkGroup;
+      const renewal = setupConfirmation(identity, item);
+      if (renewal) {
+        const key = group || item;
+        if (!confirming.has(key)) confirming.set(key, []);
+        confirming.get(key).push({item, renewal});
+        waiting.add(renewal.contact);
+        continue;
+      }
+      if (!canResumeSetup(identity, item, group)) continue;
+      // Only the vault can group grants by inbox pin. An ungrouped
+      // grant stays separate even when history addresses match.
+      const key = group || item;
+      if (!batches.has(key)) batches.set(key, []);
+      batches.get(key).push(item);
+    }
+    for (const renewal of identity?.renewals || []) {
+      if (waiting.has(renewal.contact)) continue;
+      const hint = confirmationHistory(identity, renewal);
+      if (!hint) continue;
+      const saved = liveInboxRouter(identity, renewal.contact);
+      if (saved) next = Math.min(next, saved.expires_at);
+      const match = matchHistoryRouter(hint, saved);
+      if (!match) continue;
+      if (!confirming.has(hint.router)) confirming.set(hint.router, []);
+      confirming.get(hint.router).push({...match, renewal});
+    }
+    for (const members of inboxReviewGroups(confirming)) {
+      const contacts = members.map(({renewal}) => renewal.contact);
+      const group = members[0].item?.setup.checkGroup;
+      const router = members[0].hint?.router;
+      const route = router && historyGroupRouter(members, "fetch_inbox");
+      if (router && !route) continue;
+      const until = Math.min(...members.map(({renewal}) => renewal.expires_at));
+      next = Math.min(next, until, ...members.map(({item}) => item?.expires_at ?? Infinity));
+      const row = makeEl("article");
+      const button = makeEl("button", "btn btn-secondary btn-sm",
+        contacts.length === 1 ? "Review confirmation" : "Review " + contacts.length + " confirmations");
+      button.type = "button";
+      const current = () => identity === linkedTextIdentity && list.contains(row) &&
+        (route ? sameSetupRouter(route, pendingHistoryRouter(identity, contacts, "fetch_inbox"))
+          : members.every(({item, renewal}, i) => contacts[i] === renewal.contact &&
+              item.setup?.checkGroup === group && setupConfirmation(identity, item) === renewal));
+      button.addEventListener("click", () => {
+        if (current()) prepareLinkedAction(contacts[0], "fetch_inbox", {contacts, current});
+      });
+      row.append(makeEl("strong", "", contacts.map(linkedContactLabel).join(", ")),
+        makeEl("p", "muted-note", "Renewal pending · Finish by " + new Date(until * 1000).toLocaleString()), button);
+      if (router && canRetryRenewals(contacts)) {
+        const by = members[0].renewal.setup.approve_by;
+        next = Math.min(next, by);
+        const retry = makeEl("button", "btn btn-secondary btn-sm", contacts.length === 1
+          ? "Review renewal retry" : "Review retry for " + contacts.length + " renewals");
+        retry.type = "button";
+        const ready = () => current() && canRetryRenewals(contacts) &&
+          members.every(({renewal}) => renewal.setup.approve_by === by);
+        retry.addEventListener("click", () => {
+          if (ready()) prepareLinkedAction(contacts[0], "send_renewal_inbox", {contacts, current:ready});
+        });
+        row.append(makeEl("p", "muted-note", "If your desktop missed the request, retry before " +
+          new Date(by * 1000).toLocaleString() + "."), retry);
+      }
+      list.append(row);
+    }
+    for (const members of inboxReviewGroups(batches)) {
+      const group = members[0].setup.checkGroup;
+      const contacts = members.map(item => item.contact);
+      const expiry = Math.min(...members.map(item => item.expires_at));
+      next = Math.min(next, expiry);
+      const row = makeEl("article");
+      const review = makeEl("button", "btn btn-secondary btn-sm",
+        contacts.length === 1 ? "Review inbox setup" : "Review setup for " + contacts.length + " inboxes");
+      review.type = "button";
+      const current = () => identity === linkedTextIdentity && list.contains(row) &&
+        members.every(item => canResumeSetup(identity, item, group));
+      review.addEventListener("click", () => {
+        if (identity !== linkedTextIdentity || !list.contains(row)) return;
+        prepareLinkedAction(contacts[0], "receive_inbox", {contacts, current, summaryOnly:true});
+      });
+      row.append(makeEl("strong", "", contacts.map(linkedContactLabel).join(", ")),
+        makeEl("p", "muted-note", (contacts.length === 1 ? "Access ends " : "Earliest expiry · ") +
+          new Date(expiry * 1000).toLocaleString()), review);
+      // Receiving only needs a common inbox pin. Resending also needs
+      // the original shared route, duration and approval window.
+      const remaining = new Set(contacts);
+      for (const first of members) {
+        if (!remaining.has(first.contact) || first.setup.kind !== "requested") continue;
+        const {approve_by:deadline, duration} = first.setup;
+        const end = first.expires_at;
+        const missed = deadline * 1000 <= Date.now();
+        const eligible = new Set(matchingSetupContacts(first.contact, missed));
+        if (!eligible.has(first.contact)) continue;
+        const selected = members.filter(item => remaining.has(item.contact) && eligible.has(item.contact));
+        const ids = selected.map(item => item.contact);
+        for (const id of ids) remaining.delete(id);
+        const matching = () => {
+          if (linkedTextIdentity !== identity || !list.contains(row) ||
+              (deadline * 1000 <= Date.now()) !== missed) return false;
+          const available = new Set(matchingSetupContacts(first.contact, missed));
+          return selected.every(item => initialSetup(item.contact) === item &&
+            item.setup.checkGroup === group && available.delete(item.contact) &&
+            item.setup.approve_by === deadline && item.setup.duration === duration &&
+            item.expires_at === end);
+        };
+        if (!missed) next = Math.min(next, deadline);
+        const retry = makeEl("button", "btn btn-secondary btn-sm", missed
+          ? (ids.length === 1 ? "Renew missed setup" : "Renew missed setup for " + ids.length + " inboxes")
+          : (ids.length === 1 ? "Review request retry" : "Review retry for " + ids.length + " requests"));
+        retry.type = "button";
+        retry.addEventListener("click", () => {
+          if (matching()) prepareLinkedAction(first.contact, missed ? "send_renewal_inbox" : "send_request_inbox",
+            {contacts:ids, current:matching});
+        });
+        if (ids.length < contacts.length) row.append(makeEl("strong", "", ids.map(linkedContactLabel).join(", ")));
+        row.append(makeEl("p", "muted-note", missed
+          ? "Check first if both approvals arrived in time. Renew only if approval was missed."
+          : "Approvals due by " + new Date(deadline * 1000).toLocaleString()), retry);
+      }
+      list.append(row);
+    }
+    el("link-waiting").classList.toggle("hidden", !list.children.length);
+    return next;
+  }
+
+  function showSavedConversations() {
+    window.clearTimeout(directoryDeadline);
+    const now = Date.now();
+    let next = Infinity;
+    const identity = linkedTextIdentity;
+    const directory = el("link-directory");
+    const search = el("link-search");
+    const list = el("link-matches");
+    list.replaceChildren();
+    const chats = new Map((identity?.contacts || []).map(chat => [chat.contact, chat]));
+    const access = new Map();
+    const renewing = new Map();
+    const active = item => Number.isSafeInteger(item?.expires_at) && item.expires_at * 1000 > Date.now();
+    if (identity && privateInboxClient()) {
+      // A new inbox can be waiting for setup before it has a saved chat.
+      // A renewal can also outlive the old session.
+      for (const item of identity.inbox_access || []) {
+        if (active(item) && identity.inboxes.includes(item.contact)) access.set(item.contact, item);
+      }
+      for (const item of identity.renewals || []) {
+        if (active(item)) renewing.set(item.contact, item);
+      }
+      for (const contact of [...access.keys(), ...renewing.keys()]) {
+        if (!chats.has(contact)) chats.set(contact, {contact});
+      }
+    }
+    directory.classList.toggle("hidden", !chats.size);
+    if (!chats.size) {
+      directory.open = false;
+      search.value = "";
+      return;
+    }
+    const query = search.value.trim().toLowerCase();
+    const matches = [...chats.values()].filter(({alias = "", contact}) =>
+      alias.toLowerCase().includes(query) || contact.toLowerCase().includes(query));
+    const paused = chat => (access.get(chat.contact)?.needs_reapproval ||
+      renewing.get(chat.contact)?.setup?.needs_reapproval) ? 1 : 0;
+    matches.sort((a, b) => paused(b) - paused(a) ||
+      (a.alias || "").localeCompare(b.alias || "") || a.contact.localeCompare(b.contact));
+    if (!matches.length) list.append(makeEl("p", "muted-note", "No saved conversations match."));
+    const savedRoutes = kind => new Map(savedInboxGroups(identity, kind).flat().map(hint => [hint.contact, hint]));
+    const inboxes = savedRoutes("inbox");
+    const histories = savedRoutes("history");
+    const pending = new Map((identity.pending_replies || []).map(item => [item.contact, item]));
+    const expired = new Map((identity.expired_replies || []).map(item => [item.contact, item]));
+    for (const chat of matches) {
+      const {alias, contact} = chat;
+      const row = makeEl("article");
+      const saved = identity.contacts.includes(chat);
+      row.append(makeEl("bdi", "", alias || (saved ? "Saved contact" : "Linked inbox")), makeEl("code", "", contact));
+      const unread = savedUnreadLabel(contact);
+      if (unread) row.append(makeEl("strong", "", unread));
+      if (expired.has(contact)) {
+        row.append(makeEl("p", "muted-note", "Delivery unknown · " + expiredReplySummary(expired.get(contact))));
+      }
+      const current = () => identity === linkedTextIdentity && list.contains(row) &&
+        (saved ? identity.contacts.includes(chat) : !identity.contacts.some(item => item.contact === contact));
+      if (saved) {
+        const read = makeEl("button", "btn btn-secondary btn-sm", "Select saved copy");
+        read.type = "button";
+        read.addEventListener("click", () => {
+          if (current()) selectSavedChat(contact);
+        });
+        row.append(read);
+      }
+      function addReview(label, action, eligible, {contacts = [contact], waitForText = false} = {}) {
+        const valid = () => current() && eligible();
+        const review = makeEl("button", "btn btn-secondary btn-sm", label);
+        review.type = "button";
+        review.addEventListener("click", () => {
+          if (!current()) return;
+          if (valid()) prepareLinkedAction(contact, action, {contacts, current:valid, waitForText});
+          else {
+            showSavedInboxes();
+            el("link-new-status").textContent = "Access changed or expired. Review the current selection.";
+          }
+        });
+        row.append(review);
+      }
+      const reply = pending.get(contact);
+      const session = access.get(contact);
+      const renewal = renewing.get(contact);
+      const closed = privateInboxClient() && identity.closed_inboxes?.find(item =>
+        item.contact === contact && active(item));
+      const shared = !!chat.history_shared;
+      const available = () => privateInboxClient() &&
+        !identity.renewals?.some(item => item.contact === contact) &&
+        !identity.pending_replies?.some(item => item.contact === contact);
+      const canCheck = () => privateInboxClient() && active(session) &&
+        identity.inbox_access.includes(session) && identity.inboxes.includes(contact);
+      if (renewal) {
+        row.append(makeEl("p", "muted-note", "Replies paused · Finish renewal by " +
+          new Date(renewal.expires_at * 1000).toLocaleString()));
+        const by = renewalApproval(renewal);
+        if (by) row.append(makeEl("p", "muted-note", renewalGuidance(renewal, now)));
+        next = Math.min(next, by > now ? by : renewal.expires_at * 1000);
+        addReview("Check for confirmation", "fetch_inbox", () =>
+          privateInboxClient() && active(renewal) && identity.renewals.includes(renewal));
+        offerRenewalRecovery(renewal, addReview);
+      } else if (session || (privateInboxClient() && active(reply))) {
+        const held = active(reply);
+        const waiting = session && !session.established && (!held || session.setup?.kind === "renewed");
+        const deadline = held ? reply.expires_at : session.expires_at;
+        next = Math.min(next, deadline * 1000);
+        row.append(makeEl("p", "muted-note", (held ? "Reply pending · " : "") +
+          (waiting && !session.needs_reapproval ? "Waiting for setup · " : "") + "Access ends " + new Date(deadline * 1000).toLocaleString()));
+        if (session?.needs_reapproval) {
+          row.append(makeEl("p", "muted-note", reapprovalHelp(held ? reply : session)));
+          if (!held) addReview("Receive only", "receive_inbox", canCheck);
+        } else if (session?.share_replies === true && session.expires_at === deadline) {
+          row.append(makeEl("p", "muted-note", waiting || session.setup?.kind === "requested"
+            ? "Linked reply sharing requested. Waiting for setup."
+            : "Linked reply sharing allowed for this inbox."));
+        }
+        if (held) {
+          if (reply.reply_count) row.append(makeEl("p", "muted-note", replyReminderNote(reply)));
+          const stillPending = () => privateInboxClient() && identity.pending_replies.includes(reply) &&
+            reply.contact === contact && active(reply) && !identity.renewals?.some(item => item.contact === contact);
+          addReview("View queued replies", "review_queue_inbox", stillPending);
+          addReview("Receive only", "receive_inbox", stillPending);
+        }
+        if (waiting && !session.needs_reapproval) {
+          next = Math.min(next, nextSetupChange(session, now));
+          row.append(makeEl("p", "muted-note", held ? heldSetupGuidance() : setupGuidance(session.setup)));
+          offerSetupRecovery(contact, session, shared, addReview);
+          const group = session.setup?.checkGroup;
+          if (group) {
+            const eligible = item => canResumeSetup(identity, item, group);
+            const members = [session, ...group.filter(id => id !== contact).map(id => access.get(id))
+              .filter(eligible).slice(0, 3)];
+            if (members.length > 1 && eligible(session)) {
+              const contacts = members.map(item => item.contact);
+              row.append(makeEl("p", "muted-note", "Also check " +
+                contacts.slice(1).map(linkedContactLabel).join(", ") + ". No replies will be sent."));
+              addReview("Review setup for " + contacts.length + " inboxes", "receive_inbox",
+                () => canCheck() && members.every(eligible), {contacts});
+            }
+          }
+        }
+        if ((session?.established || session?.needs_reapproval) && available()) {
+          const ready = () => canCheck() && (session.established || session.needs_reapproval) && available();
+          if (!session.needs_reapproval) {
+            const activeChat = () => ready() && !session.needs_reapproval;
+            addReview("Write a message", "reply_inbox", activeChat);
+            offerChatReceive(contact, inboxes.get(contact), activeChat, addReview);
+          }
+          const action = renewalAction(contact, shared);
+          addReview("Renew this inbox", action, () =>
+            ready() && action === renewalAction(contact, chat.history_shared));
+        }
+      } else if (closed) {
+        row.append(makeEl("p", "muted-note", "Inbox closed. Request again after " +
+          new Date(closed.expires_at * 1000).toLocaleString() + "."));
+      } else if (saved && available() && !identity.inboxes.includes(contact)) {
+        addReview("Set up this inbox", shared ? "send_request_inbox" : "request_inbox", () =>
+          available() && !identity.inboxes.includes(contact) && shared === !!chat.history_shared);
+        if (shared) offerSharedSetup(row, contact, current);
+      }
+      function addRoute(kind, hint, label, action) {
+        if (!hint) return;
+        const router = hint.router;
+        addReview(label, action, () => hint.contact === contact && hint.router === router &&
+          savedInboxGroups(identity, kind).some(group => group.includes(hint)));
+      }
+      if (inboxes.has(contact)) addRoute("inbox", inboxes.get(contact), "Review inbox", "check_inbox");
+      else if (session) addReview("Review inbox", "check_inbox", canCheck);
+      if (histories.has(contact)) addRoute("history", histories.get(contact), "Review history sync", "sync_history");
+      else if (shared && privateInboxClient()) {
+        addReview("Review history sync", "sync_history", () => privateInboxClient() && chat.history_shared);
+      }
+      list.append(row);
+    }
+    if (directory.open && Number.isFinite(next)) {
+      directoryDeadline = window.setTimeout(() => {
+        if (directory.open && identity === linkedTextIdentity && privateInboxClient()) showSavedConversations();
+      }, Math.max(0, next - Date.now()));
+    }
+  }
+
+  let updateReminderTimer = null;
+
+  function offerFirstSharedChat() {
+    window.clearTimeout(updateReminderTimer);
+    updateReminderTimer = null;
+    const container = el("link-first-share");
+    const identity = linkedTextIdentity;
+    container.replaceChildren();
+    container.classList.add("hidden");
+    if (!identity) return;
+    const deadline = identity.pendingUpdateUntil;
+    const pending = Number.isSafeInteger(deadline) && deadline > Date.now();
+    if (pending) {
+      updateReminderTimer = window.setTimeout(() => {
+        if (identity === linkedTextIdentity && identity.pendingUpdateUntil === deadline) offerFirstSharedChat();
+      }, Math.min(deadline - Date.now(), 900000));
+    } else if (Number.isSafeInteger(deadline)) {
+      identity.pendingUpdateUntil = null;
+      if (el("history-request-code").value) {
+        hideHistoryRequest();
+        el("history-target-status").textContent = "The update request expired. Create a new request to continue.";
+      }
+    }
+    const available = () => identity === linkedTextIdentity && !el("history-request-code").value &&
+      (pending ? deadline === identity.pendingUpdateUntil && deadline > Date.now()
+        : privateInboxClient() && !identity.contacts?.length && !identity.inboxes?.length);
+    if (!available()) return;
+    container.classList.remove("hidden");
+    const start = makeEl("button", "btn btn-primary", pending ? "Continue pending update" : "Set up shared history");
+    start.type = "button";
+    start.addEventListener("click", () => {
+      const target = el("history-target");
+      if (!available() || !container.contains(start) || !el("link-new").open ||
+          target.classList.contains("hidden") || linkRequest || deviceTextRequest || historyRequest) return;
+      target.open = true;
+      el("history-start-sharing").open = !pending;
+      el("history-target-pass").value = "";
+      el("history-target-pass").focus();
+    });
+    const guidance = pending
+      ? "Before " + new Date(deadline).toLocaleTimeString() +
+        ", import the encrypted copy or choose Reopen pending request to show the same code. A new request invalidates the old copy."
+      : "Your desktop chooses which chats to share. Request one chat or up to four together. You can set up offline replies after importing them.";
+    container.append(makeEl("p", "muted-note", guidance), start);
+  }
+
+  function showSavedInboxes() {
+    offerFirstSharedChat();
+    showSavedConversations();
+    showExpiredReplies();
+    showUnfinishedHistory();
+    showRouterGroups();
+  }
+
+  function showRouterGroups() {
+    const inbox = el("link-inbox-groups");
+    const history = el("link-history-groups");
+    inbox.replaceChildren();
+    history.replaceChildren();
+    window.clearTimeout(savedInboxDeadline);
+    const next = Math.min(appendRouterGroups(inbox, "inbox"), appendRouterGroups(inbox, "confirmations"),
+      showWaitingInboxes(), appendRouterGroups(history, "history"));
+    if (Number.isFinite(next)) {
+      // Only rebuild the shortcuts. Never change a form under review
+      // or substitute another chat as a saved route expires.
+      const identity = linkedTextIdentity;
+      savedInboxDeadline = window.setTimeout(() => {
+        if (identity === linkedTextIdentity && privateInboxClient()) showRouterGroups();
+      }, Math.max(0, next * 1000 - Date.now()));
+    }
+    el("link-saved-inboxes").classList.toggle("hidden", !inbox.children.length);
+    el("link-saved-histories").classList.toggle("hidden", !history.children.length);
+  }
+
+  // Bind the daemon's match to the exact local entry. A new grant or
+  // refreshed inbox row needs its own verified deadline.
+  function bindHistoryInbox(hint, access) {
+    if (!Number.isSafeInteger(hint.inbox_until) || hint.inbox_until * 1000 <= Date.now()) return hint;
+    const inboxAccess = access?.find(item => item.contact === hint.contact &&
+      item.established && item.expires_at === hint.inbox_until);
+    return {...hint, inboxAccess};
+  }
+
+  function historyInboxMatch(contact) {
+    const identity = linkedTextIdentity;
+    const hint = identity.history_routers?.find(item => item.contact === contact);
+    const grant = hint?.inboxAccess;
+    if (!grant?.established || grant.contact !== contact || !identity.inbox_access.includes(grant) ||
+        !identity.inboxes.includes(contact) || identity.renewals?.some(item => item.contact === contact) ||
+        !identity.contacts.some(item => item.contact === contact && item.history_shared) ||
+        grant.expires_at !== hint.inbox_until || !Number.isSafeInteger(hint.inbox_until) ||
+        hint.inbox_until * 1000 <= Date.now() || !hint.router) return null;
+    const saved = liveInboxRouter(identity, contact);
+    if (saved && saved.expires_at !== hint.inbox_until) return null;
+    return matchHistoryRouter(hint, saved);
+  }
+
+  function liveInboxRouter(identity, contact) {
+    return identity.inbox_routers?.find(item => item.contact === contact && item.expires_at * 1000 > Date.now());
+  }
+
+  // History has its own grant and preferred address. Only a private
+  // directory with an explicit key match can supply a missing address.
+  function historySyncAddress(contact) {
+    const identity = linkedTextIdentity;
+    if (!identity?.contacts.some(chat => chat.contact === contact && chat.history_shared)) return null;
+    const saved = identity.history_routers?.find(hint => hint.contact === contact);
+    if (saved) return {hint:saved};
+    const hint = liveInboxRouter(identity, contact);
+    const access = identity.inbox_access?.find(item => item.contact === contact);
+    if (hint?.shared_route !== true || !Number.isSafeInteger(hint.expires_at) ||
+        !access?.established || access.expires_at !== hint.expires_at ||
+        !identity.inboxes.includes(contact) || identity.renewals?.some(item => item.contact === contact)) return null;
+    return {hint, access};
+  }
+
+  function historyViaInbox(matches) {
+    const router = matches[0]?.hint.router;
+    if (!router || !matches.every(match => match?.hint.router === router) ||
+        !matches.some(match => match.access)) return null;
+    return {action:"sync_history", router, grants:matches.map(match => match.hint),
+      active:matches.map(match => match.access), renewals:[]};
+  }
+
+  function matchHistoryRouter(hint, saved) {
+    // Never substitute a history address for a different live inbox route.
+    if (!hint || (saved && (saved.router !== hint.router || saved.shared_route !== true))) return null;
+    return {hint, saved};
+  }
+
+  function activeHistoryInbox(contact) {
+    const match = historyInboxMatch(contact);
+    return match && !match.saved ? match.hint : null;
+  }
+
+  // Bind the explicit choice to both sets of saved entries. If every
+  // inbox has its own address, use Saved inboxes instead.
+  function historyGroupRouter(matches, action) {
+    const router = matches[0]?.hint.router;
+    if (!router || !matches.every(match => match?.hint.router === router) ||
+        matches.every(match => match.saved)) return null;
+    const grants = matches.map(match => match.hint);
+    const savedInboxes = matches.map(match => match.saved);
+    if (grants.every(hint => hint.confirmation)) {
+      return {router, action, grants, savedInboxes, renewals:grants.map(hint => hint.confirmation)};
+    }
+    if (!grants.every(hint => hint.inboxAccess)) return null;
+    if (action === "send_renewal_inbox" && !sameRenewalDesktop(grants.map(hint => hint.contact))) return null;
+    return {router, action, grants, savedInboxes, renewals:[], active:grants.map(hint => hint.inboxAccess)};
+  }
+
+  function sameRenewalDesktop(contacts) {
+    return contacts.length === 1 || linkedTextIdentity.setup_groups?.some(group =>
+      contacts.every(id => group.includes(id)));
+  }
+
+  function appendRouterGroups(list, kind) {
+    let next = Infinity;
+    const identity = linkedTextIdentity;
+    const confirming = kind === "confirmations";
+    const history = !confirming && kind !== "inbox";
+    const hasIndividualReview = confirming || kind === "unfinished" || kind === "unconfirmed";
+    const groups = () => savedInboxGroups(identity, kind);
+    for (const group of groups()) {
+      if (hasIndividualReview && group.length === 1) continue;
+      const row = makeEl("article");
+      const contacts = group.map(hint => hint.contact);
+      const router = group[0].router;
+      const reminders = confirming ? contacts.map(id => identity.renewals.find(item => item.contact === id)) : [];
+      const sharedMatches = () => contacts.map(historyInboxMatch).filter((match, i) => match?.hint === group[i]);
+      const receiveMatch = () => historyGroupRouter(sharedMatches(), "receive_inbox");
+      const receiveOffer = kind === "history" ? receiveMatch() : null;
+      const receiving = receiveOffer?.grants || [];
+      const syncMatch = () => historyViaInbox(contacts.map(historySyncAddress)
+        .filter(match => match?.hint.router === router));
+      const syncOffer = kind === "inbox" ? syncMatch() : null;
+      const syncing = syncOffer?.grants.map(hint => hint.contact) || [];
+      const renewalMatch = () => {
+        const ready = new Set(renewableSharedInboxes());
+        const matches = sharedMatches().filter(({hint}) => ready.has(hint.contact));
+        // A saved inbox on another desktop cannot join this request.
+        // Keep the existing history-only selection available in that case.
+        return historyGroupRouter(matches, "send_renewal_inbox") ||
+          historyGroupRouter(matches.filter(match => !match.saved), "send_renewal_inbox");
+      };
+      const renewalOffer = kind === "history" ? renewalMatch() : null;
+      const renewable = () => {
+        const ready = new Set(renewableSharedInboxes());
+        return group.filter(hint => hint.shared_route === true && ready.has(hint.contact))
+          .map(hint => hint.contact);
+      };
+      const renewals = kind === "inbox" ? renewable() : renewalOffer?.grants.map(hint => hint.contact) || [];
+      const label = confirming ? "Review " + contacts.length + " confirmations"
+        : kind === "unconfirmed" ? "Review shared history for " + contacts.length + " chats"
+        : kind === "unfinished" ? "Review sync for " + contacts.length + " chats"
+        : history ? (contacts.length === 1 ? "Review chat" : "Review " + contacts.length + " chats")
+        : contacts.length === 1 ? "Review inbox" : "Review " + contacts.length + " inboxes";
+      row.append(makeEl("strong", "", contacts.map(linkedContactLabel).join(", ")));
+      if (confirming) {
+        const until = Math.min(...group.map(hint => hint.expires_at), ...reminders.map(item => item.expires_at));
+        next = Math.min(next, until);
+        row.append(makeEl("p", "muted-note", "Renewals pending · Saved shortcut ends " +
+          new Date(until * 1000).toLocaleString() + ". Queued replies stay on this device."));
+      } else if (!history) {
+        const expiry = Math.min(...group.map(hint => hint.expires_at));
+        next = Math.min(next, expiry);
+        const pending = identity.pending_replies?.some(item => contacts.includes(item.contact));
+        row.append(makeEl("p", "muted-note", (pending ? "Reply pending · " : "") +
+          (contacts.length === 1 ? "Access ends " : "Earliest expiry · ") + new Date(expiry * 1000).toLocaleString()));
+        offer(pending ? "Receive only" : "Wait for texts", "receive_inbox", !pending);
+      }
+      if (receiving.length) {
+        const until = Math.min(...receiving.map(hint => hint.inbox_until));
+        next = Math.min(next, until);
+        const names = receiving.map(hint => linkedContactLabel(hint.contact)).join(", ");
+        row.append(makeEl("p", "muted-note", (receiving.length !== contacts.length ? "Receive only · " + names + ". " : "") +
+          (receiving.length === 1 ? "Inbox expires " : "First inbox expires ") +
+          new Date(until * 1000).toLocaleString() +
+          ". Your desktop can stay off while you receive texts. Queued replies stay on this device."));
+        offer("Receive only", "receive_inbox");
+      }
+      if (syncing.length) {
+        const names = syncing.map(linkedContactLabel).join(", ");
+        row.append(makeEl("p", "muted-note", "Shared history · " + names +
+          ". Unlock your original desktop to catch up. Queued replies stay on this device."));
+        offer(syncing.length === 1 ? "Review history sync" : "Review sync for " + syncing.length + " chats", "sync_history");
+      }
+      if (renewals.length) {
+        if (renewals.length !== contacts.length) {
+          row.append(makeEl("p", "muted-note", "Ready to renew · " + renewals.map(linkedContactLabel).join(", ")));
+        }
+        offer(renewals.length === 1 ? "Renew 1 inbox" : "Renew " + renewals.length + " inboxes", "send_renewal_inbox");
+      }
+      offer(label, confirming ? "fetch_inbox" : history ? "sync_history" : "check_inbox");
+      function offer(title, action, waitForText = false) {
+        const button = makeEl("button", "btn btn-secondary btn-sm", title);
+        button.type = "button";
+        button.addEventListener("click", () => select(action, waitForText));
+        row.append(button);
+      }
+      function select(action, waitForText) {
+        if (!list.contains(row) || identity !== linkedTextIdentity || !el("link-new").open ||
+            !privateInboxClient() || linkRequest || historyRequest || deviceTextRequest) return;
+        const renewing = action === "send_renewal_inbox";
+        const receive = kind === "history" && action === "receive_inbox";
+        const sync = kind === "inbox" && action === "sync_history";
+        const selected = sync ? syncing : renewing ? renewals : receive ? receiving.map(hint => hint.contact) : contacts;
+        const current = () => {
+          if (!list.contains(row) || !groups().some(items =>
+            items.length === group.length && items.every((item, i) =>
+              item === group[i] && item.contact === contacts[i] && item.router === router))) return false;
+          if (confirming) return reminders.every((item, i) =>
+            identity.renewals.includes(item) && item.contact === contacts[i]);
+          if (receive) return sameSetupRouter(receiveOffer, receiveMatch());
+          if (sync) return sameSetupRouter(syncOffer, syncMatch());
+          if (!renewing) return true;
+          if (renewalOffer) return sameSetupRouter(renewalOffer, renewalMatch());
+          const next = renewable();
+          return next.length === selected.length && next.every((id, i) => id === selected[i]);
+        };
+        if (!current()) {
+          showSavedInboxes();
+          el("link-new-status").textContent = "Access changed or expired. Review the current selection.";
+          return;
+        }
+        prepareLinkedAction(selected[0], action, {contacts:selected, current, waitForText});
+      }
+      list.append(row);
+    }
+    return next;
+  }
+
+  function resetPageChoice() {
+    el("device-text-single-display").value = "latest";
+    el("device-text-read-single").checked = false;
+    el("device-text-read-activity").checked = false;
+    el("device-text-read-replies").checked = false;
+    for (const radio of el("device-text-read-chats").querySelectorAll("input")) radio.checked = false;
+    el("device-text-summary").checked = true;
+  }
+
+  function resetReadingOptions() {
+    clearBackgroundChoices();
+    el("device-text-wait-for-text").checked = false;
+    el("device-text-wait-after-reply").checked = false;
+    el("device-text-background-after-reply").checked = false;
+    resetPageChoice();
+    resetHistoryTiming();
+  }
+
+  function resetHistoryTiming() {
+    el("device-text-extended").checked = false;
+    el("device-text-wait").checked = false;
+    el("device-text-wait-row").classList.add("hidden");
+  }
+
+  function showHistoryTiming() {
+    const action = el("device-text-action").value;
+    const visible = privateInboxClient() && el("device-text-contact").value.trim() &&
+      (action === "sync_history" || (checksInbox(action) && el("device-text-sync").checked));
+    el("device-text-extended-row").classList.toggle("hidden", !visible);
+    if (!visible) resetHistoryTiming();
+  }
+
+  // These are the original desktop's saved Mesh pins. They confer no
+  // permission to use a linked profile's history or inbox shortcuts.
+  function connectedInboxRouters() {
+    const relays = state.relayConnections;
+    if (!state.unlocked || !state.account?.account_id || !desktopInbox() ||
+        state.deviceTextMode !== "desktop_account" || !Array.isArray(relays?.entries) ||
+        state.network?.active_strict || state.network?.active_mode === "offline") return [];
+    const specs = [];
+    for (const entry of relays.entries) {
+      if (entry?.temporary_recommendation || !canShareRouter(relays, entry)) continue;
+      const spec = entry.saved_spec;
+      const match = /^([0-9.]+):([1-9]\d{0,4})#([\w-]{42}[AEIMQUYcgkosw048])$/.exec(spec);
+      if (!match || Number(match[2]) > 65535 || match[3] === "A".repeat(43)) continue;
+      if (match[1] === "127.0.0.1" || (state.desktopInboxLan && validWifiRouter(entry.address))) {
+        specs.push(spec);
+      }
+    }
+    return specs;
+  }
+
+  function showConnectedInboxRouters() {
+    const panel = el("device-text-connected");
+    const list = el("device-text-router-options");
+    const router = el("device-text-router");
+    const action = el("device-text-action").value;
+    const account = state.account?.account_id;
+    const available = () => el("device-text").open && el("link-owner").open &&
+      account === state.account?.account_id && action === el("device-text-action").value &&
+      usesDeviceRouter(action) && !reviewedInbox && !router.value && !el("device-text-input").value;
+    const specs = available() ? connectedInboxRouters() : [];
+    panel.classList.toggle("hidden", !specs.length);
+    if (!specs.length) panel.open = false;
+    if (list.children.length === specs.length &&
+        specs.every((spec, i) => list.children[i].querySelector("code")?.textContent === spec)) return;
+    list.replaceChildren();
+    for (const spec of specs) {
+      const row = makeEl("div", "stack-form");
+      const button = makeEl("button", "btn btn-secondary btn-sm", "Use " + spec.split("#")[0]);
+      button.type = "button";
+      button.addEventListener("click", () => {
+        if (!panel.open || !list.contains(row) || !available() ||
+            deviceTextRequest || historyRequest || linkRequest) return;
+        if (!connectedInboxRouters().includes(spec)) {
+          showConnectedInboxRouters();
+          el("device-text-status").textContent = "That saved router changed or disconnected. Check the router again.";
+          return;
+        }
+        router.value = spec;
+        resetDeviceTextAction({target:router});
+        pickedInboxRouter = {account, spec};
+        router.focus();
+      });
+      row.append(makeEl("code", "code-break", spec), button);
+      list.append(row);
+    }
+  }
+
+  function showChatReadingChoices(contacts) {
+    const choices = el("device-text-read-chats");
+    choices.replaceChildren();
+    for (const id of contacts) {
+      const radio = makeEl("input");
+      radio.type = "radio";
+      radio.name = "device-text-display";
+      radio.value = id;
+      radio.addEventListener("change", () => {
+        el("device-text-pass").value = "";
+        el("device-text-consent").checked = false;
+      });
+      const label = makeEl("label");
+      const name = linkedContactLabel(id);
+      const text = makeEl("span", "code-break", "Read oldest activity in " + (name === id ? "" : name + " · "));
+      text.append(makeEl("code", "", id));
+      label.append(radio, text);
+      choices.append(label);
+    }
+  }
+
+  // Only offer a history address if the vault matched each inbox pin.
+  function matchingSetupRouter(contacts, action) {
+    const identity = linkedTextIdentity;
+    if (!identity || !privateInboxClient() || !contacts.length || contacts.length > 4 ||
+        new Set(contacts).size !== contacts.length) return null;
+    if (action === "sync_history") return historyViaInbox(contacts.map(historySyncAddress));
+    const confirming = action === "fetch_inbox";
+    const retrying = action === "send_renewal_inbox";
+    if (action === "reply_inbox" || action === "review_queue_inbox") {
+      if (contacts.length !== 1 || replyQueue) return null;
+      const [contact] = contacts;
+      const hint = activeHistoryInbox(contact);
+      if (!hint) return null;
+      const match = {router:hint.router, action, grants:[hint], renewals:[], active:[hint.inboxAccess]};
+      if (action === "review_queue_inbox") {
+        // Review stays local even if a changed device list paused sends.
+        // Bind the choice to this reminder, never to another chat or retry.
+        const pending = identity.pending_replies?.find(item => item.contact === contact);
+        return pending?.expires_at === hint.inbox_until ? {...match, pending} : null;
+      }
+      const ready = reviewedInboxReady(identity, contact, hint.inbox_until);
+      return ready() ? match : null;
+    }
+    if (!confirming && !retrying && action !== "receive_inbox") return null;
+    if (action === "receive_inbox") {
+      const match = historyGroupRouter(contacts.map(historyInboxMatch), action);
+      if (match) return match;
+    } else if (retrying && !canRetryRenewals(contacts)) {
+      const ready = new Set(renewableSharedInboxes());
+      if (!contacts.every(id => ready.has(id))) return null;
+      return historyGroupRouter(contacts.map(historyInboxMatch), action);
+    }
+    if (confirming || retrying) {
+      const match = pendingHistoryRouter(identity, contacts, action);
+      if (match) return match;
+      if (retrying) return null;
+    }
+    const grants = contacts.map(id => {
+      const access = identity.inbox_access?.find(item => item.contact === id);
+      // An approved renewal can still need its first packet. Only the
+      // receive-only review may use this hint with carried drafts.
+      return confirming || access?.setup?.kind === "renewed" ? access : initialSetup(id);
+    });
+    const group = grants[0]?.setup?.checkGroup;
+    if (contacts.length > 1 && !group) return null;
+    const renewals = confirming ? grants.map(item => setupConfirmation(identity, item)) : [];
+    if (confirming && !renewals.every(Boolean)) return null;
+    if (!grants.every((item, index) => canResumeSetup(identity, item, group, renewals[index]) && item.setup.shared_route === true &&
+        identity.contacts.some(chat => chat.contact === item.contact && chat.history_shared))) return null;
+    const addresses = contacts.map(id => identity.history_routers?.find(hint => hint.contact === id)?.router);
+    return addresses[0] && addresses.every(address => address === addresses[0])
+      ? {router:addresses[0], action, grants, renewals} : null;
+  }
+
+  function sameSetupRouter(previous, current) {
+    return current && previous.action === current.action && previous.router === current.router &&
+      previous.pending === current.pending && previous.grants.length === current.grants.length &&
+      previous.renewals.length === current.renewals.length &&
+      (!previous.active || previous.active.every((entry, i) => entry === current.active?.[i])) &&
+      (!previous.savedInboxes || previous.savedInboxes.every((hint, i) => hint === current.savedInboxes?.[i])) &&
+      previous.renewals.every((entry, i) => entry === current.renewals[i]) &&
+      previous.grants.every((entry, i) => entry === current.grants[i]);
+  }
+
+  function showSavedRouter() {
+    const action = el("device-text-action").value;
+    const contact = el("device-text-contact").value.trim();
+    const others = additionalInboxes();
+    const local = privateInboxClient() && contact && !replyQueue?.sending;
+    const history = action === "sync_history";
+    // A new request travels over the approved history route. Never
+    // automatically fill a history address for an inbox check or reply.
+    const candidates = local && action === "send_request_inbox" && new Set(requestCandidates(contact));
+    const waiting = local && !others.length && initialSetup(contact)?.setup;
+    const retries = local && action === "send_renewal_inbox" && others.length && pendingRenewal(contact) &&
+      new Set(renewalRetryContacts(contact));
+    // Missed setup can leave a saved history route but no confirmed
+    // inbox address. Only use it when the original inbox pin matched.
+    const retrySetup = retries && [contact, ...others].every(id => retries.delete(id) &&
+      linkedTextIdentity.inbox_access?.some(entry => entry.contact === id && !entry.established &&
+        entry.setup?.shared_route === true && entry.expires_at * 1000 > Date.now()));
+    const setup = (candidates && ([contact, ...others].every(id => candidates.delete(id)) || waiting?.shared_route)) ||
+      retrySetup ||
+      (local && action === "send_renewal_inbox" && (missedSetupReview ? currentMissedSetup(contact, others)
+        : waiting?.shared_route && waiting.approve_by * 1000 <= Date.now()));
+    el("device-text-scan-row").classList.toggle("hidden", privateInboxClient() !== "android" || !contact ||
+      !(history || (setup && action === "send_request_inbox") || inboxScanGrants(action, [contact, ...others])));
+    el("device-text-remember-label").textContent = history
+      ? "Save this router in this device’s vault for each chat that syncs. Keep it until I forget it or disconnect sharing, even if inbox access expires."
+      : action === "reply_inbox"
+      ? "Save this router for this chat only after confirmed delivery. The address clears when this inbox is renewed or expires."
+      : "Save this router in this device’s vault for each confirmed inbox selected here. Each saved address clears when its inbox is renewed or expires.";
+    const confirming = local && ["finish_inbox", "fetch_inbox"].includes(action);
+    el("device-text-after-renewal-row").classList.toggle("hidden", !confirming);
+    const receive = confirming && el("device-text-after-renewal").checked;
+    el("device-text-wait-for-text-row").classList.toggle("hidden", !local || action !== "receive_inbox");
+    const sending = action === "reply_inbox" && !replyQueue && !el("device-text-later").checked;
+    el("device-text-remember-row").classList.toggle("hidden", !local || (!history && !checksInbox(action) && !receive && !sending));
+    showHistoryTiming();
+    el("device-text-single-display-row").classList.toggle("hidden",
+      !local || others.length > 0 || !(history || checksInbox(action)));
+    el("device-text-read-single-row").classList.toggle("hidden",
+      !local || !(receive || (others.length && (history || checksInbox(action)))));
+    showChatReadingChoices(local && others.length && (receive || history || checksInbox(action))
+      ? [contact, ...others] : []);
+    const eligible = local && (history || setup || checksInbox(action) ||
+      (["send_renewal_inbox", "fetch_inbox"].includes(action) || !others.length) &&
+      ["reply_inbox", "review_queue_inbox", "renew_inbox", "send_renewal_inbox",
+      "finish_inbox", "fetch_inbox", "cancel_inbox"].includes(action));
+    const now = Date.now();
+    const lookup = id => history || setup
+      ? linkedTextIdentity?.history_routers?.find(item => item.contact === id &&
+          linkedTextIdentity.contacts.some(entry => entry.contact === id && entry.history_shared))
+      : linkedTextIdentity?.inbox_routers?.find(item => item.contact === id && item.expires_at * 1000 > now &&
+          (action !== "send_renewal_inbox" || item.shared_route !== false));
+    const first = eligible && lookup(contact);
+    const saved = first && others.every(id => lookup(id)?.router === first.router) ? first : null;
+    offeredSetupRouter = !saved && local ? matchingSetupRouter([contact, ...others], action) : null;
+    el("device-text-use-router").textContent = !offeredSetupRouter ? "Use saved router"
+      : history ? "Use matching inbox router" : "Use matching history router";
+    el("device-text-router-saved").textContent = saved?.router || offeredSetupRouter?.router || "";
+    el("device-text-remembered").classList.toggle("hidden", !saved && !offeredSetupRouter);
+    return saved;
+  }
+
+  function useSavedRouter(explicit = false) {
+    if (deviceTextRequest || !el("device-text").open) return;
+    const offered = offeredSetupRouter;
+    let saved = showSavedRouter();
+    if (explicit && offered) {
+      if (!sameSetupRouter(offered, offeredSetupRouter)) return;
+      saved = offered;
+    }
+    if (!saved) return;
+    pickedSetupRouter = saved === offered ? offered : null;
+    if (el("device-text-router").value !== saved.router &&
+        (el("device-text-reply-here").children.length || !el("device-text-thread").classList.contains("hidden"))) {
+      discardDeviceTextResult(true);
+      // A draft beside a local page was written for this contact before
+      // any router was picked. Keep it only while that same page survives.
+      if (pickedSetupRouter?.action !== "reply_inbox" || !reviewedThread) el("device-text-input").value = "";
+    }
+    el("device-text-router").value = saved.router;
+    usingConfirmationShortcut = !pickedSetupRouter && el("device-text-action").value === "fetch_inbox";
+    if (replyQueue && replyQueue.router !== saved.router) resetDeviceTextAction();
+    el("device-text-consent").checked = false;
+    el("device-text-pass").value = "";
+    el("device-text-remember").checked = false;
+    resetReadingOptions();
+    if (pickedSetupRouter) {
+      el("device-text-sync").checked = false;
+      el("device-text-single-display").value = "summary";
+      showHistoryTiming();
+    }
+    if (el("device-text-action").value === "reply_inbox" && !replyQueue) chooseReplyTiming();
+    el("device-text-after-renewal").checked = false;
+    showSavedRouter();
+    el("device-text-router").focus();
+  }
+
+  function removeRouterHint(contact) {
+    linkedTextIdentity.inbox_routers = (linkedTextIdentity.inbox_routers || []).filter(item => item.contact !== contact);
+  }
+
+  function removeHistoryRouter(contact) {
+    linkedTextIdentity.history_routers = (linkedTextIdentity.history_routers || []).filter(item => item.contact !== contact);
+  }
+
+  function renderDeviceTextAccess() {
+    const panel = el("device-text");
+    el("link-read-option").classList.toggle("hidden", !privateInboxClient());
+    el("link-sync-options").classList.toggle("hidden", !privateInboxClient());
+    const account = state.unlocked && ["account", "desktop_account"].includes(state.deviceTextMode);
+    const linked = !state.unlocked && linkedTextIdentity && ["setup", "linked", "desktop_link"].includes(state.deviceTextMode);
+    const visible = Boolean(account || linked);
+    if (!visible && panel.open) clearDeviceText();
+    panel.classList.toggle("hidden", !visible);
+    updateInboxTitle();
+    if (visible) {
+      const anchor = el(account ? "history-owner" : "history-target");
+      if (anchor.nextElementSibling !== panel) anchor.after(panel);
+    }
+  }
+
+  function setsInboxDuration(action) {
+    return ["send_request_inbox", "forward_request_inbox", "accept_request_inbox",
+      "request_inbox", "approve_inbox", "accept_inbox", "renew_inbox", "send_renewal_inbox",
+      "approve_renewal_inbox", "forward_renewal_inbox", "accept_received_inbox", "replace_inbox", "deliver_inbox"].includes(action);
+  }
+
+  const inboxChoices = new Map([
+    ["preview", {time:"15 minutes"}],
+    ["preview_with_replies", {time:"15 minutes", sharing:true}],
+    ["one_day", {time:"24 hours"}],
+    ["one_day_with_replies", {time:"24 hours", sharing:true}],
+    ["day_with_setup", {time:"24 hours and 15 minutes"}],
+    ["day_with_setup_and_replies", {time:"24 hours and 15 minutes", sharing:true}],
+  ]);
+
+  function inboxLifetime(duration) {
+    const choice = inboxChoices.get(duration);
+    if (!choice) return "an unknown duration";
+    return choice.time + (choice.sharing ? " with linked reply sharing" : "");
+  }
+
+  function canChooseInboxDevice() {
+    return state.unlocked && state.deviceTextMode === "desktop_account" && !reviewedInbox &&
+      ["review_device_inbox", "review_approvals_inbox", "review_device_history", "approve_inbox", "approve_renewal_inbox", "forward_request_inbox", "forward_renewal_inbox"]
+        .includes(el("device-text-action").value);
+  }
+
+  function updateInboxDevicePicker() {
+    const picker = el("device-text-approved");
+    picker.open = false;
+    picker.classList.toggle("hidden", !canChooseInboxDevice() || !el("device-text-approved-list").children.length);
+  }
+
+  function supportsLinkedMail() {
+    return privateInboxClient() === "android" && /\bWobbegongLinkedMail\b/.test(globalThis.navigator?.userAgent || "");
+  }
+
+  function clearBackgroundChoices() {
+    el("device-text-background").checked = false;
+    el("device-text-background-group").classList.add("hidden");
+    el("device-text-background-choices").replaceChildren();
+    el("device-text-background-summary").textContent = "";
+  }
+
+  function updateBackgroundSummary() {
+    const boxes = Array.from(el("device-text-background-choices").querySelectorAll("input:checked"));
+    const ends = boxes.map(box => linkedTextIdentity.inbox_access?.find(item => item.contact === box.value)?.expires_at);
+    const summary = el("device-text-background-summary");
+    if (!boxes.length) {
+      summary.textContent = "Choose an inbox or turn off background checks.";
+      return;
+    }
+    const count = boxes.length === 1 ? "1 inbox" : boxes.length + " inboxes";
+    const end = ends.every(Number.isSafeInteger) ? Math.min(...ends) * 1000 : null;
+    summary.textContent = count + " for background checks." + (end === null ? " Access deadline unavailable."
+      : end <= Date.now() ? " Access expired. Review your selection."
+      : " First access deadline " + new Date(end).toLocaleString() + ". Checks last at most eight hours.");
+  }
+
+  function showBackgroundChoices() {
+    const others = additionalInboxes();
+    if (!others.length || !supportsLinkedMail() || !checksInbox(el("device-text-action").value)) return;
+    const choices = el("device-text-background-choices");
+    choices.replaceChildren();
+    for (const id of [el("device-text-contact").value.trim(), ...others]) {
+      const box = makeEl("input");
+      box.type = "checkbox";
+      box.checked = true;
+      box.value = id;
+      const label = makeEl("label");
+      const name = linkedContactLabel(id);
+      const end = linkedTextIdentity.inbox_access?.find(item => item.contact === id)?.expires_at;
+      const timing = Number.isSafeInteger(end) ? "Access ends " + new Date(end * 1000).toLocaleString()
+        : "Check access deadline with this contact";
+      label.append(box, makeEl("span", "", (name === id ? "" : name + " · ") + timing), makeEl("code", "", id));
+      choices.append(label);
+    }
+    el("device-text-background-group").classList.remove("hidden");
+    updateBackgroundSummary();
+  }
+
+  function chooseReplyTiming(event) {
+    const later = el("device-text-later");
+    const wait = el("device-text-wait-after-reply");
+    const background = el("device-text-background-after-reply");
+    if (replyQueue || el("device-text-action").value !== "reply_inbox" || !privateInboxClient()) {
+      later.checked = false;
+      wait.checked = false;
+      background.checked = false;
+      return;
+    }
+    if (later.checked || !supportsLinkedMail()) background.checked = false;
+    if (later.checked) el("device-text-remember").checked = false;
+    showSavedRouter();
+    if (later.checked || (event?.target === background && background.checked)) wait.checked = false;
+    if (wait.checked) background.checked = false;
+    el("device-text-wait-after-reply-row").classList.toggle("hidden", later.checked);
+    el("device-text-background-after-reply-row").classList.toggle("hidden", later.checked || !supportsLinkedMail());
+    el("device-text-pass").value = "";
+    el("device-text-consent").checked = false;
+    el("device-text-status").textContent = "";
+    el("device-text-submit").textContent = later.checked ? "Queue reply" :
+      wait.checked ? "Send and wait" : textActions.reply_inbox[0];
+    el("device-text-help").textContent = later.checked
+      ? "Check inbox sends your queued reply, including during a group check. Choose Receive only to keep it queued. Access must still be active to send."
+      : textActions.reply_inbox[1];
+    el("device-text-consent-label").textContent = later.checked
+      ? "I checked the contact and router key. Queue this reply on this device for my next inbox check."
+      : wait.checked ? "I checked the contact and router key. Send this reply now and listen for new texts after delivery."
+      : background.checked ? "I checked the contact and router key. Send now and ask me about background checks only after delivery."
+      : "I checked the contact and router key. Save my reply on this device and try to deliver it now.";
+  }
+
+  function showSharingConsent() {
+    el("device-text-consent-label").textContent +=
+      " I also allow the contact’s desktop to copy new replies between this account’s separately approved devices for this chat.";
+    el("device-text-help").textContent +=
+      " Update the device list on each linked device first. Both inboxes must allow sharing on the same router. Copies stop when either approval expires.";
+  }
+
+  function showSetupRetry(action) {
+    el("device-text-duration").disabled = !!reviewedSetup;
+    if (!reviewedSetup) return;
+    const {approve_by, duration} = reviewedSetup.setup;
+    const routed = action === "send_request_inbox" || action === "send_renewal_inbox";
+    const renewal = action === "renew_inbox" || action === "send_renewal_inbox";
+    const grouped = routed && (renewal ? renewalRetryContacts(reviewedSetup.contact)
+      : matchingSetupContacts(reviewedSetup.contact)).length > 1;
+    if (grouped) {
+      el("device-text-others-title").textContent = "Retry other requests too";
+      el("device-text-others-help").textContent = "Choose up to three other requests with the same router, duration and deadlines.";
+    }
+    el("device-text-submit").textContent = grouped ? (renewal ? "Retry selected renewals" : "Retry selected requests")
+      : renewal ? (routed ? "Retry renewal" : "Get private renewal code")
+      : routed ? "Retry inbox request" : "Get private request code";
+    el("device-text-help").textContent = (renewal ? "Pending renewal for " : "Original request for ") + inboxLifetime(duration) +
+      ". Both approvals are due by " + new Date(approve_by * 1000).toLocaleString() +
+      ". A retry does not extend access.";
+    el("device-text-consent-label").textContent = (grouped
+      ? "I checked each selected contact, the router key and the original duration. "
+      : renewal ? "I checked the contact and router key. Keep the same " + inboxLifetime(duration) + " from the original request. "
+      : "I checked the contact, router key and original duration. ") +
+      (grouped ? "Resend only the selected requests to my original desktop."
+        : routed ? "Resend only this request to my original desktop." : "Show this request code without sending it.");
+    if (inboxChoices.get(duration)?.sharing) showSharingConsent();
+  }
+
+  function resetDeviceTextAction(event, queue = null, alreadyShared = null) {
+    const address = el("device-text-router");
+    // Editing a review must return to a local read. A general inbox
+    // check would also release replies added after the review.
+    if (replyQueue?.sending && [address, el("device-text-contact"), el("device-text-saved")].includes(event?.target))
+      el("device-text-action").value = "review_queue_inbox";
+    // Router edits leave a local draft with its recipient. Never carry
+    // queue edits or a conversation opened on another live route across.
+    const keepDraft = event?.target === address && privateInboxClient() && !replyQueue &&
+      el("device-text-action").value === "reply_inbox" && (!reviewedThread ||
+        (reviewedThread.router === null && reviewedThread.identity === linkedTextIdentity &&
+          reviewedThread.contact === el("device-text-contact").value.trim()));
+    // Changing only the duration still uses the selected shortcut. Keep
+    // its grant references so submit can detect replacement or expiry.
+    if (event?.target !== el("device-text-duration")) {
+      if (pickedSetupRouter && (event?.target === el("device-text-action") ||
+          event?.target === el("device-text-contact"))) address.value = "";
+      pickedSetupRouter = null;
+    }
+    if (pickedInboxRouter && event?.target === el("device-text-select")) address.value = "";
+    if (event?.target === address || pickedInboxRouter?.spec !== address.value) {
+      pickedInboxRouter = null;
+    }
+    el("device-text-connected").open = false;
+    el("device-text-router-options").replaceChildren();
+    usingConfirmationShortcut = false;
+    deliveryStop = null;
+    replyQueue = queue || (event?.target === el("device-text-duration") && replyQueue?.renewal ? replyQueue : null);
+    updateInboxDevicePicker();
+    const action = el("device-text-action").value;
+    const duration = el("device-text-duration");
+    if (!state.unlocked) {
+      if (event?.target !== el("device-text-router") &&
+          !(["send_request_inbox", "send_renewal_inbox"].includes(action) && event?.target === duration)) selectLinkedContact();
+    } else if (!event || event.target === el("device-text-select") ||
+        (action === "share_history" && event.target === el("device-text-key"))) {
+      showSharedChoices(alreadyShared);
+    }
+    el("device-text-others-title").textContent = action === "review_inbox" ? "Review other contacts too"
+      : state.unlocked ? "Share more conversations"
+      : action === "send_request_inbox" ? "Request other inboxes too"
+      : action === "send_renewal_inbox" ? "Renew other inboxes too"
+      : action === "fetch_inbox" ? "Check other confirmations too"
+      : action === "sync_history" ? "Sync other shared chats" : "Check other inboxes too";
+    el("device-text-others-help").textContent = action === "review_inbox"
+      ? "Choose up to three more contacts on this router. You’ll see the contact and device IDs for each request."
+      : state.unlocked
+      ? "If the linked device requested several chats, choose up to three more new conversations. You can stop each one separately."
+      : action === "send_request_inbox" ? "Choose up to three more shared chats on this router. Each new inbox will use the selected duration. No history will be fetched."
+      : action === "send_renewal_inbox" ? "Choose up to three more ready inboxes on this router for the same duration. Handle pending replies separately. Each contact must accept."
+      : action === "fetch_inbox" ? "Choose up to three more pending renewals on this router. Missing confirmations stay pending. No texts will be sent."
+      : action === "receive_inbox" ? "Choose up to three more inboxes on this router. Receive texts without sending or retrying replies in any selected chat."
+      : action === "sync_history" ? "Choose up to three more chats shared through the same router. This only updates saved history. Pending replies stay queued."
+      : "Choose up to three more on the same router. Each check retries pending replies. You’ll see a summary for each contact.";
+    const retryContact = el("device-text-contact").value.trim();
+    reviewedSetup = ["request_inbox", "send_request_inbox"].includes(action) ? initialSetup(retryContact)
+      : ["renew_inbox", "send_renewal_inbox"].includes(action) ? pendingRenewal(retryContact) : null;
+    if (event?.target !== duration) duration.value = reviewedSetup?.setup.duration || "preview";
+    const choosing = setsInboxDuration(action);
+    const lifetime = inboxLifetime(duration.value);
+    const [label, help, input] = textActions[action];
+    const setup = action === "set_offline" || action === "set_phone_only";
+    const inbox = action.endsWith("_inbox");
+    const history = action.endsWith("_history");
+    const router = usesDeviceRouter(action);
+    if (state.unlocked && (history || action === "approve_inbox") && event?.target === el("device-text-select")) {
+      el("device-text-key").value = "";
+      if (action === "approve_inbox") el("device-text-router").value = "";
+    }
+    if (!state.unlocked && (event?.target === el("device-text-contact") || !router ||
+        (event?.target === el("device-text-action") &&
+          el("device-text-router").value === el("device-text-router-saved").textContent))) {
+      el("device-text-router").value = "";
+    }
+    el("device-text-remember").checked = false;
+    resetReadingOptions();
+    el("device-text-after-renewal").checked = false;
+    el("device-text-sync").checked = false;
+    showSavedRouter();
+    el("device-text-sync-row").classList.toggle("hidden", !checksInbox(action) || !!replyQueue?.sending);
+    el("device-text-background-row").classList.toggle("hidden", !checksInbox(action) || !!replyQueue?.sending || !supportsLinkedMail());
+    const writing = action === "send" || action === "reply_inbox";
+    const byDevice = ["review_device_inbox", "review_approvals_inbox", "review_device_history"].includes(action);
+    const pick = state.unlocked && action !== "revoke" && !byDevice;
+    const confirm = setup || inbox || history || ["request", "approve", "accept"].includes(action);
+    discardDeviceTextResult(event?.target === el("device-text-router"));
+    el("device-text-pass").value = "";
+    if (!keepDraft) el("device-text-input").value = "";
+    el("device-text-consent").checked = false;
+    for (const [name, active] of [["contact", !pick && !setup && !byDevice], ["select", pick], ["key", state.unlocked && !reviewsDevices(action)],
+      ["router", router], ["duration", choosing], ["input", Boolean(input)], ["consent", confirm]]) {
+      el("device-text-" + name + "-row").classList.toggle("hidden", !active);
+      el("device-text-" + name).required = active;
+    }
+    el("device-text-input-label").textContent = input || "";
+    el("device-text-key-label").textContent = ["accept_inbox", "accept_request_inbox", "accept_received_inbox", "replace_inbox", "deliver_inbox",
+      "retry_setup_inbox", "retry_confirmation_inbox"].includes(action) ? "Contact’s linked device ID"
+      : byDevice || ["approve_inbox", "forward_request_inbox", "approve_renewal_inbox", "forward_renewal_inbox", "recover_inbox"].includes(action) || history ? "Your linked device ID" : "Full device ID from the linked screen";
+    el("device-text-router-help").textContent = desktopInbox()
+      ? "Use the same pinned test router on all three profiles. The router can see addresses and connection timing."
+      : "Use the loopback address from your test setup. The router can see connection timing.";
+    el("device-text-consent-label").textContent = action === "set_phone_only"
+      ? "Leave Offline mode and allow inbox checks on this phone after restart."
+      : action === "set_offline" ? "Disable inbox checks on this phone after restart."
+      : action === "review_inbox" ? "Show received requests and available retries for the selected contacts and router. This does not send or approve anything."
+      : action === "review_device_history" ? "Show the history permissions for this device without contacting it or changing access."
+      : action === "review_device_inbox" ? "Show this device’s requests for all shared chats on this router. This local review does not send or approve anything."
+      : action === "review_approvals_inbox" ? "Show my recorded inbox approvals for this device without contacting anyone or changing access."
+      : action === "review_chat_approvals_inbox" ? "Review my history and inbox permissions for this chat without contacting anyone or changing access."
+      : action === "review_destinations_inbox" ? "Show the selected contact’s linked delivery devices without sending texts or changing permissions."
+      : action === "review_history" ? "Show history permissions for this chat without changing access or contacting a device."
+      : action === "forget_router_inbox" ? "Forget the saved router for this inbox on this device."
+      : action === "apply_stop_inbox" ? "End this inbox if the notice matches. A reply already sent may still arrive."
+      : action === "check_inbox"
+      ? "I checked each selected contact and the router key. Check these inboxes and send pending replies, including retries."
+      : action === "receive_inbox"
+      ? "I checked each selected contact and the router key. Receive texts and send delivery receipts only. Keep my replies queued."
+      : action === "review_queue_inbox"
+      ? "Show pending replies for this contact on this device without sending them."
+      : action === "recover_inbox"
+      ? "Ask this contact for my signed revocation. If verified, permanently revoke this device again."
+      : action === "retry_setup_inbox"
+      ? "I checked the contact, device ID and router key. Retry the setup signal for this inbox for up to one minute."
+      : action === "retry_confirmation_inbox"
+      ? "I checked the contact, device ID and router key. Resend the same renewal confirmation and any missed setup signal for up to one minute."
+      : action === "share_history"
+      ? "I checked the device, every selected contact and the router key. Allow ongoing access to these chats and my device list. Changing the key stops sync through the old router immediately."
+      : action === "stop_history" ? "Stop sharing this conversation’s history with the selected device."
+      : action === "sync_history" ? "I checked the router key and each selected contact. Update these saved chats from my original desktop."
+      : action === "disconnect_history" ? "Disconnect updates for this conversation on this device."
+      : action === "forget_router_history" ? "Forget the saved history router for this chat on this device."
+      : action === "cancel_inbox"
+      ? "I confirmed the contact never accepted this renewal. Discard the pending request."
+      : action === "send_request_inbox"
+      ? "I checked each selected contact and the router key. Ask my original desktop to allow sending and saving texts for " + lifetime + " per inbox. Use each chat’s shared route without fetching history."
+      : action === "forward_request_inbox"
+      ? "I requested this inbox and checked the device, contact and router key. Send my approval to send and save texts for " + lifetime + " from the request."
+      : action === "send_renewal_inbox"
+      ? "I checked each selected contact and the router key. Ask my original desktop to renew each selected inbox for " + lifetime + " from this request without fetching history."
+      : action === "approve_renewal_inbox"
+      ? "I requested this renewal and checked the device, contact and router key. Approve sending and saving texts for " + lifetime + " from the request."
+      : action === "forward_renewal_inbox"
+      ? "I requested this renewal and checked the device, contact and router key. Send this contact my approval to send and save texts for " + lifetime + " from the request."
+      : action === "accept_received_inbox" && reviewedInbox?.startDelivery
+      ? "I checked the contact, device ID and router key. Start sending and saving new texts on this device for " + lifetime + " from the request. Send confirmation over this router."
+      : ["deliver_inbox", "accept_received_inbox"].includes(action)
+      ? "I checked the account, device and router key. Renew access to send and save texts for " + lifetime + " from the request and send the encrypted confirmation over this router."
+      : action === "fetch_inbox"
+      ? "I checked each selected contact and the router key. Finish each pending renewal only if its signed confirmation verifies."
+      : choosing
+      ? "I checked the account, device and router key. I agree to send and save texts through this inbox for " + lifetime + " from the request."
+      : inbox
+      ? "I checked the account, device and router key. I agree to send and save texts through this linked inbox."
+      : "I checked the account and device IDs and want to allow this exchange.";
+    el("device-text-input").maxLength = writing ? 2048 : 87500;
+    el("device-text-input").dir = writing ? "auto" : "ltr";
+    el("device-text-help").textContent = help;
+    el("device-text-submit").textContent = label;
+    if (action === "send_renewal_inbox" && missedSetupReview) {
+      el("device-text-others-title").textContent = "Renew other missed requests too";
+      el("device-text-others-help").textContent = "Choose up to three more chats that missed approval. Leave out anyone who approved in time.";
+      el("device-text-help").textContent = "Choose a new duration. Your original desktop and each contact must approve again within 15 minutes. Check each confirmation separately or together.";
+      el("device-text-consent-label").textContent = "I checked each selected contact and the router key. Request fresh approval to send and save texts for " + lifetime + " from this request.";
+    }
+    if (action === "accept_received_inbox" && reviewedInbox?.startDelivery) {
+      el("device-text-submit").textContent = "Start inbox and confirm";
+      el("device-text-help").textContent = "There is no active inbox for this device. Verify the request with your contact before starting delivery. Stay connected for up to one minute to send confirmation.";
+    }
+    showSetupRetry(action);
+    if (!reviewedSetup && choosing && inboxChoices.get(duration.value)?.sharing) showSharingConsent();
+    showReplyWarning();
+    if (replyQueue?.renewal) {
+      el("device-text-help").textContent = "Replies pause during renewal. Finish by " +
+        new Date(replyQueue.deadline).toLocaleString() + " or the unsent replies expire. Check the renewed inbox to send them.";
+      el("device-text-consent-label").textContent += " Keep the reviewed unsent replies on this device if renewal finishes in time.";
+    }
+    const canQueue = action === "reply_inbox" && privateInboxClient();
+    if (!canQueue) el("device-text-background-after-reply-row").classList.add("hidden");
+    el("device-text-later-row").classList.toggle("hidden", !canQueue);
+    el("device-text-wait-after-reply-row").classList.toggle("hidden", !canQueue);
+    if (!canQueue || event?.target !== el("device-text-router")) el("device-text-later").checked = false;
+    if (canQueue) chooseReplyTiming();
+    el("device-text-contact-id").textContent = pick ? el("device-text-select").value : "";
+    showConnectedInboxRouters();
+  }
+
+  function openDeviceText() {
+    const setup = state.deviceTextMode === "setup";
+    const linkedActions = ["request_inbox", "send_request_inbox", "check_inbox", "receive_inbox", "reply_inbox", "review_queue_inbox", "sync_history", "forget_router_history", "disconnect_history", "renew_inbox", "send_renewal_inbox", "finish_inbox", "fetch_inbox", "cancel_inbox", "forget_router_inbox", "apply_stop_inbox"];
+    const actions = desktopInbox() ? (state.unlocked
+      ? ["review_inbox", "review_device_inbox", "review_approvals_inbox", "review_chat_approvals_inbox", "review_destinations_inbox", "approve_inbox", "forward_request_inbox", "forward_renewal_inbox", "approve_renewal_inbox", "accept_inbox", "accept_request_inbox", "accept_received_inbox",
+        "replace_inbox", "deliver_inbox", "retry_confirmation_inbox", "retry_setup_inbox",
+        "review_history", "review_device_history", "share_history", "stop_history", "recover_inbox"] : linkedActions)
+      : setup ? [...linkedActions, "set_offline"] : state.unlocked
+      ? ["approve", "accept", "send", "read", "show", "retry", "revoke"]
+      : ["request", "read", "send", "show", "retry", "set_phone_only"];
+    el("device-text-about").textContent = desktopInbox()
+      ? "For disposable accounts. Signed replies are saved in both accounts. Revocation takes effect when received or at expiry."
+      : setup
+      ? "For test accounts in Phone only mode. Use a pinned test router to receive and reply while your desktop is off. Switching to Offline mode disables this inbox."
+      : "Each exchange lasts 15 minutes from the request. The contact sends first. Revocation takes effect here when its notice arrives. Closing this panel clears the form.";
+    el("device-text-pass-label").textContent = state.unlocked ? "Vault passphrase" : "This device’s separate passphrase";
+    const option = (label, key) => {
+      const item = makeEl("option", "", label);
+      item.value = key;
+      return item;
+    };
+    el("device-text-action").replaceChildren(...actions.map(action => option(textActions[action][0], action)));
+    if (state.unlocked) {
+      const contacts = state.contacts.filter(c => c.verified && !dmBlocked(c.contact_id) && !dmRemoved(c.contact_id));
+      el("device-text-select").replaceChildren(option(contacts.length ? "Choose a contact" : "No verified contacts", ""),
+        ...contacts.map(c => option(recipientName(c.contact_id), c.contact_id)));
+    } else {
+      showLinkedContacts();
+    }
+    resetDeviceTextAction();
+  }
+
+  function historySyncStatus(sync) {
+    return {
+      current: "History is up to date as of the last successful check.",
+      waiting: "No history update. Check that sharing is active and your original desktop is unlocked on this router.",
+      more: "Saved part of the history. Choose Sync shared history again to continue.",
+      unconfigured: "No history shared for this contact and router. Import a shared history update first.",
+    }[sync];
+  }
+
+  function heldSetupGuidance() {
+    return "Choose Receive only to finish setup without sending queued replies. " +
+      "If you missed the first minute, ask your contact to choose Retry inbox setup.";
+  }
+
+  function setupGuidance(setup) {
+    const retry = "If you missed the first minute, ask your contact to choose Retry inbox setup.";
+    if (setup?.kind === "renewed") return "Renewal confirmed. Check the inbox now. " + retry;
+    if (setup?.kind === "requested" && Number.isSafeInteger(setup.approve_by)) {
+      const deadline = setup.approve_by * 1000;
+      if (deadline <= Date.now()) {
+        return "The approval window has closed. If either approval was missed, choose Renew missed setup. " +
+          "If both approved in time, check the inbox now. " + retry;
+      }
+      return "The original desktop and your contact must approve by " +
+        new Date(deadline).toLocaleString() + ". Check the inbox when your contact accepts. " + retry;
+    }
+    return "Check the inbox while your contact is online. " + retry;
+  }
+
+  function inboxDeadlines(inbox, expiresAt) {
+    const setup = inbox?.setup;
+    const approval = inbox?.state === "waiting" && inbox.expires_at === expiresAt &&
+      setup?.kind === "requested" && Number.isSafeInteger(setup.approve_by)
+      ? " Both approvals due by " + new Date(setup.approve_by * 1000).toLocaleString() + "." : "";
+    return approval + " Inbox deadline " + new Date(expiresAt * 1000).toLocaleString() + ".";
+  }
+
+  function linkedReplyStatus(count) {
+    if (!Number.isSafeInteger(count) || count < 1) return "";
+    return count === 1 ? "Saved one reply from another linked device."
+      : "Saved " + count + " replies from your other linked devices.";
+  }
+
+  function inboxStatus(result, receiveOnly = false, contact = result.contact) {
+    const confirmed = Number.isSafeInteger(result.confirmed_replies) && result.confirmed_replies > 0 &&
+      result.confirmed_replies <= 8 ? result.confirmed_replies : 0;
+    const interrupted = result.wait_interrupted && (receiveOnly || !result.delivered || confirmed > 1);
+    const sync = [interrupted ? "Connection lost. Check this inbox again for missed texts." : "",
+      historySyncStatus(result.sync)].filter(Boolean).join(" ");
+    if (result.failed) {
+      return "Could not finish checking this inbox. Check it again before replying." + (sync ? " " + sync : "");
+    }
+    // Count receipts from this check separately from what is still in
+    // the vault. A late receipt can arrive during a receive-only check.
+    const receipts = confirmed === 1 ? "One reply confirmed. "
+      : confirmed ? confirmed + " replies confirmed. " : "";
+    if (result.needs_reapproval && !result.renewing) {
+      const arrivals = result.received ? "New texts received. " : "";
+      return arrivals + receipts + reapprovalHelp(result) + " Access ends " +
+        new Date(result.expires_at * 1000).toLocaleString() + "." + (sync ? " " + sync : "");
+    }
+    const sharing = result.share_replies === true && !result.renewing
+      ? (result.established ? " Linked reply sharing allowed." : " Linked reply sharing requested.") : "";
+    const expiry = result.expires_at ? " Access ends " + new Date(result.expires_at * 1000).toLocaleString() + "." + sharing : "";
+    const waiting = result.reply_count > 1 ? result.reply_count + " replies pending." : "Reply pending.";
+    const full = result.reply_count === 8 ? " Queue full." : "";
+    if (result.pending && result.established === false && !result.renewing) {
+      return waiting + full + " Waiting for setup. " + heldSetupGuidance() + expiry + (sync ? " " + sync : "");
+    }
+    if (result.pending && (result.queued_offline || result.queued_locally)) {
+      return waiting + full + " Saved on this device. Review queued replies before sending. Check inbox sends them in order." + expiry + (sync ? " " + sync : "");
+    }
+    const update = result.renewing ? "Renewal pending. Choose Check for confirmation or Finish renewal with your contact’s code before replying."
+      : result.pending && (confirmed || (interrupted && result.reply_count)) ? receipts + waiting + full + " " + replyReminderNote(result) +
+        (receiveOnly ? " No replies sent during this check." : " Review queued replies before retrying.")
+      : result.pending && receiveOnly ? waiting + full + " No replies sent during this check. Review your queue before sending."
+      : result.pending ? waiting + full + (result.first_unsent
+        ? " Choose Check inbox to send your drafts." : " Choose Check inbox to retry.")
+      : result.delivered && receiveOnly && confirmed ? receipts + "No replies sent during this check."
+      : result.delivered && confirmed > 1 ? confirmed + " replies delivered to the contact."
+      : result.delivered && result.wait_interrupted ? "Reply delivered. The connection ended before the wait finished."
+      : result.delivered ? "Reply delivered to the contact."
+      : result.can_reply ? "You can reply or start the conversation from this device."
+      : "Waiting for setup. " + setupGuidance(linkedTextIdentity?.inbox_access?.find(item =>
+          item.contact === contact && item.expires_at === result.expires_at && !item.established)?.setup);
+    const copies = linkedReplyStatus(result.linked_replies);
+    const arrivals = result.received > 1 ? result.received + " new texts received. "
+      : result.received ? "New texts received. " : copies || interrupted ? "" : "No new texts. ";
+    return arrivals + (copies ? copies + " " : "") + update + expiry + (sync ? " " + sync : "");
+  }
+
+  function appendDeviceName(row, device) {
+    const name = approvedDeviceNames.get(device);
+    if (name && state.unlocked && el("link-owner").open && name.account === state.account?.account_id) {
+      row.append(makeEl("bdi", "", name.text));
+    }
+  }
+
+  function showInboxRequests(offers, selected = [el("device-text-select").value], reviewDevice = "") {
+    const view = el("device-text-messages");
+    const status = el("device-text-status");
+    const account = state.account?.account_id;
+    const picker = el("device-text-select");
+    const primary = picker.value;
+    const router = el("device-text-router").value.trim();
+    if (!account || !state.unlocked || !desktopInbox() || !router) return;
+    const matchesDevice = () => el("device-text-key").value.trim().toLowerCase() === reviewDevice.toLowerCase();
+    if (reviewDevice ? !matchesDevice() : !primary || selected[0] !== primary) return;
+    const group = !reviewDevice && selected.length > 1;
+    if (offers.some(item => {
+      if (item.previous_device_list !== undefined && (item.previous_device_list !== true ||
+          item.own_device !== true || !inboxChoices.get(item.duration)?.sharing || item.review)) return true;
+      if (item.start_after_missed_setup && (item.own_device !== false || item.renewal !== true || item.review))
+        return true;
+      return reviewDevice
+        ? item.own_device !== true || item.device !== reviewDevice.toLowerCase() || item.review || !item.contact ||
+          !Array.from(picker.options).some(entry => entry.value === item.contact)
+        : group ? !selected.includes(item.contact) : item.contact && item.contact !== primary;
+    })) {
+      status.textContent = "The requests do not match the selection. Review the contacts again.";
+      return;
+    }
+    status.textContent = offers.length
+      ? "Check the full device ID independently before approving or retrying. Each action needs separate confirmation."
+      : reviewDevice ? "No current requests for this device on this router. Check the device and router or ask the linked device to retry."
+      : "No current requests here. Check the selected contact and router, or ask the sender to retry.";
+    for (const item of offers) {
+      const contact = item.contact || primary;
+      const retry = item.review;
+      const until = retry ? item.expires_at : item.setup_until;
+      const deadline = until * 1000;
+      const role = item.own_device ? "Your linked device" : "Contact’s linked device";
+      const lifetime = inboxLifetime(item.duration);
+      const action = retry ? (retry.confirmation ? "retry_confirmation_inbox" : "retry_setup_inbox")
+        : item.own_device
+        ? (item.renewal ? "forward_renewal_inbox" : "forward_request_inbox")
+        : (item.renewal ? "accept_received_inbox" : "accept_request_inbox");
+      const row = makeEl("article");
+      const stale = item.previous_device_list === true;
+      const select = makeEl("button", "btn btn-secondary btn-sm",
+        stale ? "Prepare device list update" : retry ? "Review retry" : "Review this device");
+      select.type = "button";
+      const timing = makeEl("p", "", (retry ? "No receipt yet. Access ends " :
+        "Requested access for " + lifetime + (stale ? ". Request expires " : ". Finish setup by ")) +
+        new Date(deadline).toLocaleString() + ".");
+      if (item.contact) {
+        const option = Array.from(picker.options).find(entry => entry.value === contact);
+        if (!option) continue;
+        row.append(makeEl("bdi", "", option.textContent), makeEl("code", "", contact));
+      }
+      if (item.own_device) appendDeviceName(row, item.device);
+      const startDelivery = item.start_after_missed_setup === true;
+      const purpose = retry ? textActions[action][0] : startDelivery ? "Renewal without an active inbox"
+        : item.renewal ? "Renewal" : "New inbox";
+      row.append(makeEl("strong", "", role + " · " + purpose), makeEl("code", "", item.device), timing);
+      if (stale) {
+        row.append(makeEl("p", "", "This request uses an earlier device list and cannot be approved. " +
+          (item.renewal ? "Update the linked device. Check with the contact before discarding a pending renewal."
+            : "Update the linked device, then choose Renew this inbox there to make a fresh request.")));
+      }
+      row.append(select);
+      const selectedNow = () => {
+        if (!view.contains(row) || !el("device-text").open || primary !== picker.value ||
+            router !== el("device-text-router").value.trim() ||
+            el("device-text-action").value !== (reviewDevice ? "review_device_inbox" : "review_inbox")) return false;
+        if (reviewDevice) return matchesDevice();
+        const checked = additionalInboxes();
+        return checked.length === selected.length - 1 && selected.slice(1).every(id => checked.includes(id));
+      };
+      select.addEventListener("click", () => {
+        if (!selectedNow() || deviceTextRequest || linkRequest || historyRequest ||
+            !state.unlocked || !desktopInbox() || account !== state.account?.account_id) return;
+        if (!Number.isFinite(deadline) || deadline <= Date.now()) {
+          timing.textContent = retry ? "Inbox access expired." : "Setup expired. Ask for a new request.";
+          select.disabled = true;
+          return;
+        }
+        if (stale) {
+          prepareListUpdate(account, item.device, () => selectedNow() && deadline > Date.now());
+          return;
+        }
+        picker.value = contact;
+        if (picker.value !== contact) return;
+        el("device-text-action").value = action;
+        el("device-text-key").value = item.device;
+        const remaining = group || item.contact ? offers.filter(other => other !== item) : [];
+        reviewedInbox = { account, contact, router, action, device: item.device, until, retry, startDelivery, remaining, reviewDevice };
+        resetDeviceTextAction();
+        // The request is only a hint. A longer grant requires an explicit
+        // choice on each desktop, even if the sender already selected it.
+        status.textContent = retry
+          ? "Check the full device ID and router before retrying. Inbox access still ends " + new Date(deadline).toLocaleString() + "."
+          : "Check the full device ID and router. Requested access for " + lifetime +
+            ". Choose the matching duration before confirming.";
+        el("device-text-key").focus();
+      });
+      view.append(row);
+    }
+    if (group) for (const id of selected) {
+      if (offers.some(item => item.contact === id)) continue;
+      const row = makeEl("article");
+      row.append(makeEl("code", "", id), makeEl("p", "", "No current requests on this router."));
+      view.append(row);
+    }
+  }
+
+  function prepareDeviceReview(action, device, router = "") {
+    reviewedInbox = null;
+    el("device-text-action").value = action;
+    el("device-text-key").value = device;
+    el("device-text-select").value = "";
+    el("device-text-router").value = router;
+    resetDeviceTextAction();
+    el("device-text-key").focus();
+  }
+
+  function offerInboxReviewAfterSharing(account, device, router) {
+    const view = el("device-text-messages");
+    const list = el("device-text-approved-list");
+    const row = Array.from(list.children).find(item => item.querySelector("code")?.textContent === device);
+    const current = () => account && device && router && state.unlocked && desktopInbox() &&
+      state.deviceTextMode === "desktop_account" && state.account?.account_id === account &&
+      el("link-owner").open && el("device-text").open && row && list.contains(row) &&
+      el("device-text-action").value === "share_history" && el("device-text-key").value.trim() === device &&
+      el("device-text-router").value.trim() === router && !el("device-text-output").classList.contains("hidden");
+    if (!current()) return;
+    const review = makeEl("button", "btn btn-secondary", "Review inbox requests for this device");
+    review.type = "button";
+    review.addEventListener("click", () => {
+      if (!current() || !view.contains(review) || deviceTextRequest || historyRequest || linkRequest) return;
+      prepareDeviceReview("review_device_inbox", device, router);
+      el("device-text-status").textContent = "Check the device ID and router key. Review shows all requests for this device on this router. Approve each chat separately.";
+    });
+    view.append(makeEl("p", "muted-note",
+      "For replies while this desktop is off, import the copy and request inboxes on your linked device first. Continuing here clears the encrypted copy."), review);
+  }
+
+  function offerRemainingRequests(review) {
+    if (!review?.remaining?.length) return;
+    const actions = el("device-text-reply-here");
+    const button = makeEl("button", "btn btn-secondary", "Review remaining requests");
+    button.type = "button";
+    button.addEventListener("click", () => {
+      const picker = el("device-text-select");
+      if (!actions.contains(button) || reviewedInbox !== review || !el("device-text").open ||
+          !state.unlocked || !desktopInbox() || deviceTextRequest || linkRequest || historyRequest ||
+          state.account?.account_id !== review.account || picker.value !== review.contact ||
+          el("device-text-action").value !== review.action || el("device-text-key").value.trim() !== review.device ||
+          el("device-text-router").value.trim() !== review.router) return;
+      const pending = review.remaining.filter(item => (item.review ? item.expires_at : item.setup_until) * 1000 > Date.now());
+      const contacts = [...new Set(pending.map(item => item.contact))];
+      if (!contacts.length || !contacts.every(id => Array.from(picker.options).some(option => option.value === id))) {
+        button.disabled = true;
+        el("device-text-status").textContent = "Requests expired or contacts changed. Review received requests again.";
+        return;
+      }
+      reviewedInbox = null;
+      if (review.reviewDevice) {
+        el("device-text-action").value = "review_device_inbox";
+        picker.value = "";
+        resetDeviceTextAction();
+        showInboxRequests(pending, [], review.reviewDevice);
+        return;
+      }
+      el("device-text-action").value = "review_inbox";
+      el("device-text-key").value = "";
+      picker.value = contacts[0];
+      resetDeviceTextAction();
+      for (const box of el("device-text-choices").querySelectorAll("input")) box.checked = contacts.includes(box.value);
+      limitInboxSelection();
+      showInboxRequests(pending, contacts);
+    });
+    actions.append(button);
+  }
+
+  function validInboxApproval(item) {
+    if (!Number.isSafeInteger(item?.expires_at) || item.expires_at <= 0 || item.expires_at > 8640000000000) return false;
+    const validDeadline = (value, end) => Number.isSafeInteger(value) && value > 0 && value <= end;
+    const end = item.reply_sharing_until;
+    if (end !== undefined && !validDeadline(end, item.expires_at)) return false;
+    const prior = item.previous_list;
+    return prior === undefined || (validDeadline(prior?.until, end) &&
+      (prior.current_until === undefined || validDeadline(prior.current_until, end)) &&
+      Math.max(prior.until, prior.current_until ?? 0) === end);
+  }
+
+  function appendInboxDeadlines(row, item, label = "Approved until ") {
+    row.append(makeEl("p", "", label + new Date(item.expires_at * 1000).toLocaleString()));
+    if (item.previous_list) {
+      const prior = item.previous_list;
+      row.append(makeEl("p", "", "Earlier device list · Reply sharing approved until " +
+        new Date(prior.until * 1000).toLocaleString()));
+      row.append(makeEl("p", "", prior.current_until
+        ? "Current device list · Reply sharing approved until " + new Date(prior.current_until * 1000).toLocaleString()
+        : "If this inbox still uses the earlier approval, update this device’s list and renew the inbox."));
+    } else if (item.reply_sharing_until) {
+      row.append(makeEl("p", "", "Linked reply sharing approved until " +
+        new Date(item.reply_sharing_until * 1000).toLocaleString()));
+    }
+  }
+
+  function showChatApprovals(account, contact, result) {
+    if (!account || account !== state.account?.account_id || !state.unlocked || state.deviceTextMode !== "desktop_account" ||
+        !el("device-text").open || el("device-text-action").value !== "review_chat_approvals_inbox" ||
+        !contact || contact !== el("device-text-select").value) return;
+    const view = el("device-text-messages");
+    const status = el("device-text-status");
+    const rows = result.devices;
+    view.replaceChildren();
+    if (result.contact !== contact || !Array.isArray(rows) ||
+        new Set(rows.map(item => item?.device)).size !== rows.length ||
+        rows.some(item => !/^[a-f0-9]{64}$/.test(item?.device) || typeof item.paused !== "boolean" ||
+          typeof item.history?.shared !== "boolean" || typeof item.history.sync_requested !== "boolean" ||
+          (item.history.sync_requested && !item.history.shared) ||
+          (item.approval !== null && (item.approval?.contact !== contact || !validInboxApproval(item.approval))))) {
+      status.textContent = "Could not match the devices to this chat. Review again.";
+      return;
+    }
+    status.textContent = rows.length
+      ? "These are your recorded approvals across all routers. Your contact may have declined or stopped delivery."
+      : "No linked devices are recorded on this account.";
+    view.append(makeEl("code", "", contact));
+    for (const item of rows) {
+      const row = makeEl("article");
+      appendDeviceName(row, item.device);
+      row.append(makeEl("code", "", item.device));
+      if (item.paused) row.append(makeEl("p", "", "Device paused. Earlier approvals may still be in use."));
+      row.append(makeEl("strong", "", item.history.shared ? "History shared" : "History not shared"));
+      if (item.history.shared) appendHistoryRequestStatus(row, item.history.sync_requested);
+      if (item.approval) appendInboxDeadlines(row, item.approval, "Inbox approved until ");
+      else row.append(makeEl("p", "", "No unexpired inbox approval recorded here. Older versions may lack short approval records."));
+      appendChatDeviceActions(row, account, contact, item, "review_chat_approvals_inbox");
+      view.append(row);
+    }
+  }
+
+  function showInboxApprovals(account, device, result) {
+    if (!account || account !== state.account?.account_id || !state.unlocked || !desktopInbox() ||
+        !el("device-text").open || el("device-text-action").value !== "review_approvals_inbox" ||
+        el("device-text-key").value.trim() !== device) return;
+    const view = el("device-text-messages");
+    const status = el("device-text-status");
+    const contacts = new Map(Array.from(el("device-text-select").options, item => [item.value, item.textContent]));
+    const rows = result.approvals;
+    view.replaceChildren();
+    if (result.device !== device.toLowerCase() || typeof result.paused !== "boolean" || !Array.isArray(rows) ||
+        new Set(rows.map(item => item?.contact)).size !== rows.length ||
+        rows.some(item => !item?.contact || !contacts.has(item.contact) ||
+          !validInboxApproval(item))) {
+      status.textContent = "Could not match the inbox approvals. Reopen the device list and review again.";
+      return;
+    }
+    status.textContent = (result.paused ? "Device paused. Earlier approvals may still be in use. " : "") +
+      (rows.length ? "Latest approval deadline per chat. A contact may have declined or stopped delivery."
+        : "No unexpired inbox approvals recorded here. Older versions may lack records for short approvals.");
+    for (const item of rows) {
+      const row = makeEl("article");
+      row.append(makeEl("bdi", "", contacts.get(item.contact)), makeEl("code", "", item.contact));
+      appendInboxDeadlines(row, item);
+      view.append(row);
+    }
+    if (!result.paused && rows.some(item => item.previous_list && !item.previous_list.current_until)) {
+      const update = makeEl("button", "btn btn-secondary", "Prepare device list update");
+      update.type = "button";
+      update.addEventListener("click", () => prepareListUpdate(account, result.device, () =>
+        view.contains(update) && el("device-text").open && el("device-text-action").value === "review_approvals_inbox" &&
+        el("device-text-key").value.trim() === device));
+      view.append(update);
+    }
+  }
+
+  function showReplyMatches(row, item, destinations) {
+    if (!item.reply_peers) return;
+    const others = destinations.filter(peer => peer !== item && peer.share_replies === true);
+    if (!others.length) {
+      row.append(makeEl("p", "", "No other inbox allows reply sharing in this chat. Your contact can choose + share linked replies on another device during setup or renewal."));
+      return;
+    }
+    const explanations = {
+      different_router: "Different routers. Renewal keeps the router. After one inbox expires, your contact can set it up on the other inbox’s verified router.",
+      different_device_list: "Different device lists. Ask your contact to update both devices from the original and renew affected inboxes.",
+      different_router_and_list: "Different routers and device lists. Ask your contact to update both devices from the original. To change routers, let the affected inbox expire and set it up again on the other inbox’s verified router.",
+    };
+    const lines = others.map(peer => {
+      const match = item.reply_peers[peer.device];
+      const prefix = "With device " + (destinations.indexOf(peer) + 1) + " · ";
+      if (match?.status === "compatible" && Number.isSafeInteger(match.until) &&
+          match.until === Math.min(item.expires_at, peer.expires_at)) {
+        return makeEl("p", "", prefix + "Approvals match until " + new Date(match.until * 1000).toLocaleString());
+      }
+      const reason = Object.hasOwn(explanations, match?.status) ? explanations[match.status]
+        : "Could not compare these approvals. Review delivery devices again.";
+      return makeEl("p", "", prefix + reason);
+    });
+    if (lines.length === 1) row.append(lines[0]);
+    else {
+      const details = makeEl("details");
+      details.append(makeEl("summary", "", "Compare reply sharing with " + lines.length + " devices"), ...lines);
+      row.append(details);
+    }
+  }
+
+  function showDeliveryDevices(contact, destinations) {
+    const account = state.account?.account_id;
+    const current = () => account && state.account?.account_id === account && state.unlocked && desktopInbox() &&
+      contact === el("device-text-select").value && el("device-text-action").value === "review_destinations_inbox";
+    if (!current()) return;
+    const view = el("device-text-messages");
+    const status = el("device-text-status");
+    view.replaceChildren();
+    if (!Array.isArray(destinations) || destinations.some(item => !Number.isSafeInteger(item?.queued) ||
+        item.queued < 0 || (item.prepared !== undefined &&
+          (!Number.isSafeInteger(item.prepared) || item.prepared < 0 || item.prepared > item.queued)))) {
+      status.textContent = "Could not verify delivery counts. Review delivery devices again.";
+      return;
+    }
+    status.textContent = destinations.length
+      ? "Prepared copies may already have arrived. A receipt clears each copy. Waiting copies have not been sent. The regular conversation has its own receipts."
+      : "No active linked devices for this contact on this desktop. The regular conversation is unchanged.";
+    const comparing = destinations.filter(item => item.share_replies === true).length > 1;
+    function summary(item, compare = false) {
+      const row = makeEl("article");
+      // These keys belong to the contact. Never attach this account’s device names.
+      const number = compare && comparing ? " " + (destinations.indexOf(item) + 1) : "";
+      const total = item.queued === 1 ? "1 text pending" : item.queued + " texts pending";
+      const progress = !item.queued ? "No pending texts" : item.prepared === undefined ? total
+        : total + " · " + item.prepared + " prepared · " + (item.queued - item.prepared) + " waiting";
+      row.append(makeEl("strong", "", "Contact’s linked device" + number), makeEl("code", "", item.device),
+        makeEl("p", "", "Access ends " + new Date(item.expires_at * 1000).toLocaleString()),
+        makeEl("p", "", progress));
+      if (item.share_replies === true) {
+        row.append(makeEl("p", "", "Linked reply sharing allowed. Counts include queued reply copies."));
+        if (compare) showReplyMatches(row, item, destinations);
+      }
+      return row;
+    }
+    for (const item of destinations) {
+      const row = summary(item, true);
+      const review = makeEl("button", "btn btn-secondary btn-sm", "Review stop");
+      review.type = "button";
+      review.addEventListener("click", () => {
+        if (!current() || !view.contains(row) || !el("device-text").open ||
+            deviceTextRequest || linkRequest || historyRequest) return;
+        resetDeviceTextAction();
+        if (!item.revision || item.expires_at * 1000 <= Date.now()) {
+          status.textContent = "Access changed or expired. Review delivery devices again.";
+          return;
+        }
+        deliveryStop = {account, contact, item};
+        const cancel = makeEl("button", "btn btn-secondary btn-sm", "Cancel");
+        cancel.type = "button";
+        cancel.addEventListener("click", () => {
+          if (view.contains(cancel) && !deviceTextRequest) resetDeviceTextAction();
+        });
+        view.append(summary(item), cancel);
+        el("device-text-help").textContent = "Stop sending and receiving through this linked inbox and discard its queued copies. Texts already sent may still arrive. The conversation and other devices stay available. New approval must wait until the deadline shown below.";
+        el("device-text-consent-label").textContent = "I checked this contact and device ID. End this inbox and discard its queued copies.";
+        el("device-text-submit").textContent = "Stop delivery to this device";
+        el("device-text-pass").focus();
+      });
+      row.append(review);
+      view.append(row);
+    }
+  }
+
+  function prepareChatDeviceChange(action, device, contact, alreadyShared = null) {
+    const picker = el("device-text-select");
+    picker.value = contact;
+    if (picker.value !== contact) return;
+    reviewedInbox = null;
+    el("device-text-action").value = action;
+    el("device-text-key").value = device;
+    el("device-text-router").value = "";
+    resetDeviceTextAction(undefined, null, alreadyShared);
+    el("device-text-status").textContent = action === "approve_inbox"
+      ? "Check both IDs and the router key. Paste the new inbox or renewal request from this device and choose the matching duration."
+      : "Verify this device ID and the selected contact before confirming.";
+    el("device-text-key").focus();
+  }
+
+  function appendHistoryRequestStatus(row, requested) {
+    if (typeof requested !== "boolean") return;
+    row.append(makeEl("p", "muted-note", requested
+      ? "Sync requested. This device may still be waiting for the update."
+      : "No sync request recorded for this permission."));
+  }
+
+  function showDeviceHistoryAccess(account, device, result) {
+    const view = el("device-text-messages");
+    const status = el("device-text-status");
+    const picker = el("device-text-select");
+    const current = () => account && state.account?.account_id === account && state.unlocked && desktopInbox() &&
+      el("device-text").open && el("device-text-action").value === "review_device_history" &&
+      el("device-text-key").value.trim() === device;
+    if (!current()) return;
+    const contacts = new Map(Array.from(picker.options, option => [option.value, option.textContent]));
+    const ids = result.contacts;
+    const shared = new Set(Array.isArray(ids) ? ids : []);
+    const requested = Array.isArray(result.sync_requested) &&
+      result.sync_requested.every(id => shared.has(id)) ? new Set(result.sync_requested) : null;
+    if (result.device !== device.toLowerCase() || typeof result.paused !== "boolean" ||
+        !Array.isArray(ids) || shared.size !== ids.length || ids.some(id => !id || !contacts.has(id))) {
+      status.textContent = "Could not match the shared chats. Reopen the device list and review again.";
+      return;
+    }
+    status.textContent = (result.paused ? "Approval paused. " : "") + (ids.length
+      ? "Check each contact ID before changing history access. Inbox access is separate."
+      : "No ongoing history sharing for this device. Saved copies may remain.");
+    const available = new Map([...contacts].filter(([id]) => id && !shared.has(id)));
+    if (!result.paused && available.size) {
+      const form = makeEl("div", "gate-form");
+      const label = makeEl("label", "", "Share a chat with this device");
+      const select = makeEl("select", "field-input");
+      const prompt = makeEl("option", "", "Choose a verified contact");
+      prompt.value = "";
+      select.append(prompt);
+      for (const [id, name] of available) {
+        const option = makeEl("option", "", name + " · " + id);
+        option.value = id;
+        select.append(option);
+      }
+      const fullId = makeEl("code", "code-break");
+      const setup = makeEl("button", "btn btn-secondary", "Set up sharing");
+      setup.type = "button";
+      setup.disabled = true;
+      select.addEventListener("change", () => {
+        fullId.textContent = available.has(select.value) ? select.value : "";
+        setup.disabled = !fullId.textContent;
+      });
+      setup.addEventListener("click", () => {
+        const id = select.value;
+        if (!current() || !view.contains(form) || deviceTextRequest || linkRequest || historyRequest ||
+            !available.has(id) || fullId.textContent !== id ||
+            !Array.from(picker.options).some(option => option.value === id && option.textContent === available.get(id))) return;
+        prepareChatDeviceChange("share_history", device, id, shared);
+      });
+      label.append(select);
+      form.append(label, fullId, setup);
+      view.append(form);
+    }
+    for (const id of ids) {
+      const row = makeEl("article");
+      row.append(makeEl("bdi", "", contacts.get(id)), makeEl("code", "", id));
+      appendHistoryRequestStatus(row, requested?.has(id));
+      const addAction = (label, action) => {
+        const button = makeEl("button", "btn btn-secondary btn-sm", label);
+        button.type = "button";
+        button.addEventListener("click", () => {
+          if (!current() || !view.contains(row) || deviceTextRequest || linkRequest || historyRequest ||
+              !Array.from(picker.options).some(option => option.value === id && option.textContent === contacts.get(id))) return;
+          prepareChatDeviceChange(action, device, id, shared);
+          if (action === "share_history") {
+            status.textContent = "Use Continue catch-up on the linked device. If the first copy never arrived, retry a full request with the same router key.";
+          }
+        });
+        row.append(button);
+      };
+      addAction("Review withdrawal", "stop_history");
+      if (!result.paused) addAction("Update sharing", "share_history");
+      view.append(row);
+    }
+  }
+
+  function appendChatDeviceActions(row, account, contact, item, action) {
+    const combined = action === "review_chat_approvals_inbox";
+    const shared = combined ? item.history.shared : item.shared;
+    if (!shared && item.paused) return;
+    const current = () => el("device-text-messages").contains(row) && el("device-text").open &&
+      state.unlocked && desktopInbox() && state.deviceTextMode === "desktop_account" &&
+      account === state.account?.account_id && contact === el("device-text-select").value &&
+      el("device-text-action").value === action;
+    const add = (label, prepare) => {
+      const button = makeEl("button", "btn btn-secondary btn-sm", label);
+      button.type = "button";
+      button.addEventListener("click", () => {
+        if (current() && !deviceTextRequest && !linkRequest && !historyRequest) prepare();
+      });
+      row.append(button);
+    };
+    const label = shared
+      ? (combined ? "Review stopping history sync" : "Review withdrawal")
+      : (combined ? "Set up history sharing" : "Set up sharing");
+    add(label, () => prepareChatDeviceChange(shared ? "stop_history" : "share_history", item.device, contact));
+    if (!combined || item.paused) return;
+    const prior = item.approval?.previous_list;
+    if (prior && !prior.current_until) {
+      add("Prepare device list update", () => prepareListUpdate(account, item.device, current));
+    }
+    add("Use private inbox request", () => prepareChatDeviceChange("approve_inbox", item.device, contact));
+  }
+
+  function showHistoryAccess(access) {
+    const view = el("device-text-messages");
+    const status = el("device-text-status");
+    const account = state.account?.account_id;
+    const contact = el("device-text-select").value;
+    if (!account || !contact || !state.unlocked || !desktopInbox()) return;
+    status.textContent = access.length
+      ? "Check the full device ID before changing history access. Inbox access is separate."
+      : "No approved devices on this account.";
+    for (const item of access) {
+      const row = makeEl("article");
+      const permission = item.shared ? "History shared" : "History not shared";
+      appendDeviceName(row, item.device);
+      row.append(makeEl("strong", "", item.paused ? "Approval paused · " + permission : permission),
+        makeEl("code", "", item.device));
+      if (item.shared) appendHistoryRequestStatus(row, item.sync_requested);
+      appendChatDeviceActions(row, account, contact, item, "review_history");
+      view.append(row);
+    }
+  }
+
+  function editDeviceTextInput() {
+    if (state.deviceTextMode === "desktop_account") showConnectedInboxRouters();
+    if (replyQueue?.editing || el("device-text-action").value === "approve_inbox") {
+      el("device-text-pass").value = "";
+      el("device-text-consent").checked = false;
+    }
+    if (replyQueue?.editing) {
+      el("device-text-status").textContent = "";
+      return;
+    }
+    if (el("device-text-thread").classList.contains("hidden")) discardDeviceTextResult();
+  }
+
+  function reviewedInboxReady(identity, contact, expiresAt) {
+    const grant = identity.inbox_access?.find(item => item.contact === contact && item.expires_at === expiresAt);
+    return () => grant?.established && grant.contact === contact && grant.expires_at === expiresAt &&
+      !grant.needs_reapproval && expiresAt * 1000 > Date.now() &&
+      identity.inbox_access.includes(grant) && identity.inboxes.includes(contact) &&
+      !identity.renewals?.some(item => item.contact === contact) &&
+      !identity.pending_replies?.some(item => item.contact === contact);
+  }
+
+  function offerInboxAction(contact, router, {expires_at: expiresAt, pending, can_reply, failed, renewing, queue_after, reply_count, first_unsent, reviewed_replies, needs_reapproval, established, wait_interrupted},
+      summaryRow, {summaryOnly = false, pageNumber} = {}) {
+    const identity = linkedTextIdentity;
+    const deadline = expiresAt * 1000;
+    const source = el("device-text-action").value;
+    // A lost receipt leaves delivery uncertain. Open the queue for review
+    // before offering any action that can release the remaining drafts.
+    const reviewPending = source === "receive_inbox" || wait_interrupted === true;
+    if (failed || renewing || (!needs_reapproval && ((summaryRow && pending && !reviewPending) || (!pending && !can_reply))) ||
+        !identity || !privateInboxClient() || !contact || !router ||
+        !Number.isSafeInteger(expiresAt) || deadline <= Date.now()) return;
+    const actions = summaryRow || el("device-text-reply-here");
+    const messages = el("device-text-messages");
+    const reviewed = pending && !needs_reapproval && el("device-text-action").value === "review_queue_inbox";
+    const grant = pending && identity.inbox_access?.find(item => item.contact === contact);
+    const reminder = pending && identity.pending_replies?.find(item => item.contact === contact);
+    const currentQueue = () => deadline > Date.now() && grant?.established && !grant.needs_reapproval &&
+      grant.contact === contact && grant.expires_at === expiresAt && identity.inbox_access.includes(grant) &&
+      identity.inboxes.includes(contact) && reminder?.contact === contact &&
+      reminder.expires_at === expiresAt && identity.pending_replies.includes(reminder) &&
+      !identity.renewals?.some(item => item.contact === contact);
+    const canReview = reviewed && established && currentQueue() && /^[a-f0-9]{64}$/.test(queue_after) &&
+      Array.isArray(reviewed_replies) && reviewed_replies.length === reply_count && reply_count >= 1 &&
+      reply_count <= 8 && reviewed_replies.every(text => typeof text === "string" && text.trim());
+    const button = makeEl("button", summaryRow ? "btn btn-secondary btn-sm" : "btn btn-secondary",
+      needs_reapproval ? (pending ? "View queued replies" : "Renew this inbox") :
+      pending ? (reviewPending ? "View queued replies" : !reviewed ? "Check inbox to send pending replies"
+        : first_unsent ? "Review send" : "Review retry") :
+        !summaryRow && messages.children.length ? "Reply in this chat" : "Write a message");
+    function select(button, append) {
+      if (!actions.contains(button) || identity !== linkedTextIdentity || !privateInboxClient() ||
+          !el("device-text").open || deviceTextRequest || historyRequest || linkRequest ||
+          (summaryRow ? !messages.contains(summaryRow) : el("device-text-contact").value.trim() !== contact) ||
+          el("device-text-router").value.trim() !== router) return;
+      if (deadline <= Date.now()) {
+        if (summaryRow) button.disabled = true;
+        else actions.replaceChildren();
+        el("device-text-status").textContent = pending
+          ? "Access expired. Check delivery with your contact before sending again."
+          : "Inbox access expired. Renew access before replying.";
+        return;
+      }
+      if (needs_reapproval) {
+        const current = () => identity.inbox_access?.some(item => item.contact === contact &&
+          item.expires_at === expiresAt && item.needs_reapproval) &&
+          !identity.renewals?.some(item => item.contact === contact) &&
+          Boolean(identity.pending_replies?.some(item => item.contact === contact)) === pending;
+        const shared = identity.contacts?.some(item => item.contact === contact && item.history_shared);
+        if (current()) prepareLinkedAction(contact, pending ? "review_queue_inbox" : renewalAction(contact, shared),
+          {contacts:[contact], current, router});
+        return;
+      }
+      if (pending && !append) {
+        if (reviewed && !currentQueue()) {
+          resetDeviceTextAction();
+          el("device-text-status").textContent = "Inbox access or replies changed. View queued replies again.";
+          return;
+        }
+        el("device-text-contact").value = contact;
+        el("device-text-action").value = reviewPending ? "review_queue_inbox" : "check_inbox";
+        resetDeviceTextAction(undefined, reviewed ? {identity, contact, router, deadline,
+          after:queue_after, sending:currentQueue} : null);
+        if (reviewed) {
+          watchQueueReview(contact, deadline, first_unsent === true);
+          const rows = reviewed_replies.map((text, i) => queuedReplyRow(text, i, i > 0 || first_unsent));
+          showReplyThread(contact, rows);
+          el("device-text-help").textContent = "Check the contact and router. If the queue has changed, review it again.";
+          el("device-text-consent-label").textContent = first_unsent
+            ? "Send only the replies shown above, in order, and check this chat for new texts."
+            : "Retry the first reply, which may already have arrived, then send any remaining replies shown above in order.";
+          el("device-text-submit").textContent = first_unsent ? "Send reviewed replies" : "Retry reviewed replies";
+          const keep = makeEl("button", "btn btn-secondary", "Keep queued");
+          keep.type = "button";
+          keep.addEventListener("click", () => {
+            if (!actions.contains(keep) || deviceTextRequest || replyQueue?.sending !== currentQueue) return;
+            el("device-text-action").value = "review_queue_inbox";
+            resetDeviceTextAction();
+            el("device-text-status").textContent = "Replies kept on this device. Nothing was sent.";
+          });
+          actions.append(keep);
+        }
+        el("device-text-pass").focus();
+        return;
+      }
+      // A group summary has no chat bodies. Never move its other contacts
+      // or their action buttons into the selected conversation.
+      const rows = summaryRow || reviewed_replies ? [] : Array.from(messages.children);
+      el("device-text-contact").value = contact;
+      el("device-text-action").value = "reply_inbox";
+      resetDeviceTextAction();
+      if (append) {
+        replyQueue = {identity, contact, router, deadline, after:queue_after};
+        showSavedRouter();
+        el("device-text-later-row").classList.add("hidden");
+        el("device-text-wait-after-reply-row").classList.add("hidden");
+        el("device-text-background-after-reply-row").classList.add("hidden");
+        el("device-text-submit").textContent = "Queue another reply";
+        el("device-text-help").textContent = reply_count + " of 8 replies pending. Check inbox to send in order. Unsent replies are discarded when access ends.";
+        el("device-text-consent-label").textContent = "Save this reply on this device for the next inbox check. Do not connect now.";
+      }
+      if (!summaryRow && !reviewed_replies && rows.length) showReplyThread(contact, rows, pageNumber);
+      el("device-text-input").focus();
+    }
+    button.type = "button";
+    button.addEventListener("click", () => select(button, false));
+    if (!reviewed || canReview) actions.append(button);
+    if (!summaryRow && !pending && !needs_reapproval && can_reply &&
+        (checksInbox(source) || source === "reply_inbox")) {
+      // Stay on the route used by this exchange, even when a different
+      // address is saved. Starting a wait always needs fresh consent.
+      const ready = reviewedInboxReady(identity, contact, expiresAt);
+      if (ready()) offerResultReview(source, router, [contact], [contact],
+        "Wait for texts", "receive_inbox", ready, {waitForText:true, summaryOnly, pageNumber});
+    }
+    if (pending && !needs_reapproval && !summaryRow && /^[a-f0-9]{64}$/.test(queue_after) && reply_count >= 1 && reply_count < 8) {
+      const append = makeEl("button", "btn btn-secondary", "Queue another reply");
+      append.type = "button";
+      append.addEventListener("click", () => select(append, true));
+      actions.append(append);
+    }
+    // Staging and appending return to Check inbox. Keep a local path
+    // back to the queue without picking the contact and router again.
+    if (pending && !reviewPending && !summaryRow && !needs_reapproval && currentQueue() &&
+        (source === "reply_inbox" || source === "check_inbox")) {
+      offerResultReview(source, router, [contact], [contact], "View queued replies", "review_queue_inbox", currentQueue);
+    }
+  }
+
+  function offerSavedPages(contact, {summaryOnly = false, offset = 0, older = true} = {}) {
+    const identity = linkedTextIdentity;
+    const actions = el("device-text-reply-here");
+    const browse = makeEl("button", "btn btn-secondary", summaryOnly ? "Read saved copy" : "Browse saved pages");
+    browse.type = "button";
+    browse.addEventListener("click", () => {
+      if (!actions.contains(browse) || identity !== linkedTextIdentity || !privateInboxClient() ||
+          !el("device-text").open || el("device-text-contact").value.trim() !== contact) return;
+      // A summary needs a fresh read. Only reuse an already opened page.
+      selectSavedChat(contact, summaryOnly ? undefined : Array.from(el("device-text-messages").children), offset, older);
+    });
+    actions.append(browse);
+  }
+
+  function offerResultReview(action, router, selected, contacts, label, next, eligible,
+      {waitForText = false, summaryOnly = false, pageNumber} = {}) {
+    const identity = linkedTextIdentity;
+    if (!identity || !privateInboxClient() || !router || !contacts.length) return;
+    const actions = el("device-text-reply-here");
+    const button = makeEl("button", "btn btn-secondary", label);
+    button.type = "button";
+    const current = () => actions.contains(button) && identity === linkedTextIdentity &&
+      privateInboxClient() && el("device-text").open && el("device-text-action").value === action &&
+      el("device-text-contact").value.trim() === selected[0] &&
+      el("device-text-router").value.trim() === router && contacts.every(eligible);
+    button.addEventListener("click", () => {
+      if (!current()) return;
+      // Only a single-chat response contains the reviewed conversation.
+      // Never carry group summaries or their controls into another form.
+      const rows = waitForText && selected.length === 1 && contacts.length === 1 && selected[0] === contacts[0]
+        ? Array.from(el("device-text-messages").querySelectorAll("article")) : [];
+      // Narrowing a group retry to one chat must not silently open that chat.
+      const keepClosed = contacts.length === 1 && (summaryOnly || selected.length > 1);
+      prepareLinkedAction(contacts[0], next, {contacts, current, router, waitForText, summaryOnly:keepClosed},
+        rows.length ? {rows, number:pageNumber} : null);
+    });
+    actions.append(button);
+  }
+
+  function offerHistoryContinuation(action, router, selected, results, summaryOnly) {
+    if (results.length !== selected.length || new Set(selected).size !== selected.length ||
+        !results.every((item, i) => item.contact === selected[i])) return;
+    // A combined check can finish an inbox but leave history partway
+    // through a transfer. Never repeat the inbox operation to get a page.
+    const shared = id => linkedTextIdentity?.contacts.some(chat => chat.contact === id && chat.history_shared);
+    const contacts = selected.filter((id, i) => {
+      const item = results[i];
+      // Only a history-only batch checks every history grant against the
+      // router up front. A failed inbox alone says nothing about that route.
+      const failed = action === "sync_history" && item.failed === true && item.sync === undefined;
+      return shared(id) && (item.sync === "more" || item.sync === "waiting" || failed);
+    });
+    const label = contacts.length === 1 ? "Review history sync" : "Review sync for " + contacts.length + " chats";
+    offerResultReview(action, router, selected, contacts, label, "sync_history", shared, {summaryOnly});
+    if (action === "sync_history") offerInboxSetupAfterSync(router, selected, results);
+  }
+
+  function offerInboxSetupAfterSync(router, selected, results) {
+    // A successful history check can prepare a request on this route.
+    // It grants no inbox access and never adds chats outside the check.
+    const identity = linkedTextIdentity;
+    if (!identity || !privateInboxClient()) return;
+    const available = new Set(newSharedInboxes());
+    const contacts = results.filter(item => !item.failed && item.sync === "current" && available.has(item.contact))
+      .map(item => item.contact);
+    if (!contacts.length) return;
+    // Matching router addresses alone cannot establish a common owner.
+    const group = identity.setup_groups?.find(ids => contacts.every(id => ids.includes(id)));
+    if (contacts.length > 1 && !group) return;
+    const reviewed = new Map(identity.contacts.map(item => [item.contact, item]));
+    const eligible = id => identity.contacts.includes(reviewed.get(id)) && newSharedInboxes().includes(id) &&
+      (!group || (identity.setup_groups?.includes(group) && group.includes(id)));
+    const label = contacts.length === 1 ? "Set up inbox for " + linkedContactLabel(contacts[0])
+      : "Set up " + contacts.length + " inboxes";
+    offerResultReview("sync_history", router, selected, contacts, label, "send_request_inbox", eligible);
+  }
+
+  function offerIncompleteInboxes(action, router, selected, checks) {
+    const identity = linkedTextIdentity;
+    if (!identity || checks.length !== selected.length || new Set(selected).size !== selected.length ||
+        !checks.every((item, i) => item.contact === selected[i])) return;
+    // A failed check might already have delivered a reply. Only listen
+    // again, including when an unfinished setup has queued drafts.
+    const access = new Map((identity.inbox_access || []).map(item => [item.contact, item]));
+    const eligible = id => {
+      const grant = access.get(id);
+      return grant && identity.inbox_access.includes(grant) && grant.contact === id &&
+        identity.inboxes.includes(id) && grant.expires_at * 1000 > Date.now() &&
+        !identity.renewals?.some(item => item.contact === id);
+    };
+    // A disconnected wait can have both a verified arrival and unfinished
+    // listening time. Keep the arrival and offer only a fresh receive.
+    const contacts = checks.filter(item => !item.renewing &&
+      (item.failed || item.wait_interrupted || item.established === false))
+      .map(item => item.contact).filter(eligible);
+    const label = (contacts.length === 1 ? "Recheck 1 inbox" : "Recheck " + contacts.length + " inboxes") +
+      " · Receive only";
+    offerResultReview(action, router, selected, contacts, label, "receive_inbox", eligible, {summaryOnly:true});
+  }
+
+  function refreshLinkedContacts(entries, selected, opened) {
+    const contacts = new Map(linkedTextIdentity.contacts.map(entry => [entry.contact, entry]));
+    for (const entry of entries) {
+      if (!selected.includes(entry.contact)) continue;
+      contacts.set(entry.contact, entry);
+      setUnopenedCount(entry.contact, selected.length === 1 ? opened ?? entry.unopened : entry.unopened);
+    }
+    linkedTextIdentity.contacts = [...contacts.values()];
+    showLinkedContacts();
+    showSealedChats();
+    if (el("history-target").open) {
+      const current = el("history-saved").value;
+      el("history-target-pass").value = "";
+      savedHistoryPicker(linkedTextIdentity.contacts, current);
+    }
+  }
+
+  function expireQueueReview(review) {
+    if (!review || review !== queueReviewExpiry || review.identity !== linkedTextIdentity ||
+        el("device-text-action").value !== (replyQueue?.sending ? "check_inbox" : "review_queue_inbox") ||
+        el("device-text-contact").value.trim() !== review.contact) return false;
+    if (replyQueue?.sending) el("device-text-action").value = "review_queue_inbox";
+    resetDeviceTextAction();
+    showInboxReminders("pending_replies");
+    el("device-text-status").textContent = review.firstUnsent
+      ? "Inbox access expired. Unsent drafts have expired."
+      : "Inbox access expired. A reply awaiting a receipt may already have arrived. Reopen the link to check delivery.";
+    return true;
+  }
+
+  function watchQueueReview(contact, deadline, firstUnsent) {
+    // Keep only metadata in the timer. A new preview replaces the old one
+    // even when it belongs to the same contact and has the same deadline.
+    const review = {identity:linkedTextIdentity, contact, deadline, firstUnsent};
+    queueReviewExpiry = review;
+    review.timer = window.setTimeout(() => expireQueueReview(review), Math.max(0, deadline - Date.now()));
+  }
+
+  function queuedReplyRow(text, position, unsent, synced = false) {
+    const row = makeEl("article", "outgoing");
+    const body = makeEl("p", "", text);
+    body.dir = "auto";
+    row.append(makeEl("small", "", unsent ? "Unsent · " + (position + 1)
+      : synced ? "Saved on desktop · Awaiting receipt" : "Awaiting receipt · May already be delivered"), body);
+    return row;
+  }
+
+  function displayReplyQueue(result, contact, router) {
+    const identity = linkedTextIdentity;
+    const deadline = result.expires_at * 1000;
+    const view = el("device-text-messages");
+    const status = el("device-text-status");
+    const replies = result.reviewed_replies;
+    const stopped = result.retry_stopped === true;
+    if ((result.removed || stopped) && result.pending === false && result.reply_count === 0 &&
+        Array.isArray(replies) && replies.length === 0) {
+      status.textContent = stopped ? "Retry stopped. The saved copy remains. The queue is empty."
+        : "Unsent reply removed. The queue is empty.";
+      return;
+    }
+    if (!Array.isArray(replies) || !replies.length || replies.length !== result.reply_count ||
+        !Number.isFinite(deadline) || deadline <= Date.now()) {
+      status.textContent = "Queue unavailable. Reopen this link to check access.";
+      return;
+    }
+    watchQueueReview(contact, deadline, result.first_unsent === true);
+    status.textContent = (stopped ? "Retry stopped. The saved copy remains. "
+      : result.removed ? "Unsent reply removed. " : result.edited ? "Unsent reply updated. " : "") +
+      (replies.length === 1 ? "One reply pending." : replies.length + " replies pending.") +
+      " No messages sent during review. " + (result.needs_reapproval ? reapprovalHelp(result) + " Access ends " : result.established === false
+        ? heldSetupGuidance() + " Access ends " : "Access ends ") +
+      new Date(deadline).toLocaleString() + ".";
+    replies.forEach((text, position) => {
+      const unsent = position > 0 || result.first_unsent === true;
+      const stopping = !unsent && result.synced_retry === true && result.pending === true;
+      const row = queuedReplyRow(text, position, unsent, stopping);
+      if ((unsent || stopping) && /^[a-f0-9]{64}$/.test(result.queue_after)) {
+        function reviewChange(editing) {
+          if (!view.contains(row) || identity !== linkedTextIdentity || !privateInboxClient() ||
+              !el("device-text").open || deviceTextRequest || historyRequest || linkRequest ||
+              el("device-text-action").value !== "review_queue_inbox" ||
+              el("device-text-contact").value.trim() !== contact || el("device-text-router").value.trim() !== router) return;
+          resetDeviceTextAction();
+          if (deadline <= Date.now()) {
+            status.textContent = "Inbox access expired. Reopen this link.";
+            return;
+          }
+          replyQueue = {identity, contact, router, deadline, after:result.queue_after, position, editing, stopping};
+          watchQueueReview(contact, deadline, result.first_unsent === true);
+          const preview = makeEl("article", "outgoing");
+          preview.append(makeEl("small", "", stopping ? "Stop retrying this reply?"
+            : editing ? "Original unsent reply" : "Remove this unsent reply?"), row.querySelector("p"));
+          showReplyThread(contact, [preview]);
+          if (editing) {
+            const input = el("device-text-input");
+            el("device-text-input-row").classList.remove("hidden");
+            el("device-text-input-label").textContent = "Edited reply";
+            input.required = true;
+            input.maxLength = 2048;
+            input.dir = "auto";
+            input.value = text;
+          }
+          el("device-text-help").textContent = stopping
+            ? "Your desktop saved this reply. The contact’s receipt is missing. Stopping retries keeps the saved copy and leaves later drafts unsent."
+            : editing
+            ? "The edited reply keeps its place. Check the inbox later to send it before access expires."
+            : "This permanently removes only the unsent text shown here. Other replies keep their place.";
+          el("device-text-submit").textContent = stopping ? "Stop retry" : editing ? "Save edited reply" : "Remove unsent reply";
+          el("device-text-consent-label").textContent = stopping
+            ? "Stop retrying only this reply on this device. This cannot be undone."
+            : editing
+            ? "Replace only this unsent reply on this device without connecting."
+            : "Remove this unsent reply from this device without connecting.";
+          const actions = el("device-text-reply-here");
+          const keep = makeEl("button", "btn btn-secondary", stopping ? "Keep retry" : editing ? "Cancel edit" : "Keep reply");
+          keep.type = "button";
+          keep.addEventListener("click", () => {
+            if (!actions.contains(keep) || deviceTextRequest) return;
+            resetDeviceTextAction();
+            status.textContent = stopping ? "Retry kept. No change was made."
+              : editing ? "Edit cancelled. No change was made." : "Removal cancelled. No change was made.";
+          });
+          actions.append(keep);
+          el(editing ? "device-text-input" : "device-text-pass").focus();
+        }
+        for (const editing of stopping ? [false] : [false, true]) {
+          const button = makeEl("button", "btn btn-secondary btn-sm", stopping ? "Stop retry…"
+            : editing ? "Edit reply" : "Review removal");
+          button.type = "button";
+          button.addEventListener("click", () => reviewChange(editing));
+          row.append(button);
+        }
+      }
+      view.append(row);
+    });
+    if (result.first_unsent && result.pending && /^[a-f0-9]{64}$/.test(result.queue_after) &&
+        privateInboxClient() && identity && router && contact) {
+      const keep = makeEl("button", "btn btn-secondary", "Renew and keep unsent replies");
+      keep.type = "button";
+      keep.addEventListener("click", () => {
+        if (!view.contains(keep) || identity !== linkedTextIdentity || !privateInboxClient() ||
+            !el("device-text").open || deviceTextRequest || historyRequest || linkRequest ||
+            el("device-text-action").value !== "review_queue_inbox" ||
+            el("device-text-contact").value.trim() !== contact || el("device-text-router").value.trim() !== router ||
+            deadline <= Date.now() || identity.renewals?.some(item => item.contact === contact)) return;
+        const shared = identity.contacts?.some(item => item.contact === contact && item.history_shared);
+        const renewal = renewalAction(contact, shared);
+        el("device-text-action").value = renewal;
+        resetDeviceTextAction(undefined, {identity, contact, router, deadline, after:result.queue_after, renewal});
+        el("device-text-duration").focus();
+      });
+      view.append(keep);
+    }
+  }
+
+  function applyInboxWindow(contact, result) {
+    const access = result.inbox;
+    const identity = linkedTextIdentity;
+    removeRouterHint(contact);
+    // Only a committed grant can replace an old deadline. Never infer
+    // renewed access from the duration picker or a pending request.
+    identity.inbox_access = (identity.inbox_access || []).filter(item => item.contact !== contact);
+    identity.pending_replies = (identity.pending_replies || []).filter(item => item.contact !== contact);
+    identity.inboxes = [...new Set([contact, ...(identity.inboxes || [])])];
+    if (!["waiting", "ready", "pending"].includes(access?.state) ||
+        !Number.isSafeInteger(access.expires_at) || access.expires_at * 1000 <= Date.now()) return;
+    const expires_at = access.expires_at;
+    if (access.state === "pending") identity.pending_replies.push(replyReminder(contact, access));
+    // A draft can survive renewal before the new endpoint is known.
+    // Only a verified route on this window can establish a pending inbox.
+    const confirmedDraft = access.state === "pending" && !access.setup && receivedAfterRenewal(result) &&
+      (result.inbox_until === expires_at || result.router_saved_until === expires_at);
+    const entry = {contact, expires_at, established:access.state === "ready" || confirmedDraft};
+    if (access.share_replies === true) entry.share_replies = true;
+    if (access.needs_reapproval === true) entry.needs_reapproval = true;
+    if (access.state !== "ready" && access.setup) {
+      entry.setup = access.setup;
+      // A retry re-seals the original request. Keep the other waiting
+      // inboxes available for the same receive-only review after it.
+      if (reviewedSetup?.contact === contact && reviewedSetup.expires_at === expires_at &&
+          reviewedSetup.setup.checkGroup && access.setup.kind === "requested" &&
+          reviewedSetup.setup.approve_by === access.setup.approve_by) {
+        entry.setup = {...access.setup, checkGroup:reviewedSetup.setup.checkGroup};
+      }
+    }
+    identity.inbox_access.push(entry);
+    return expires_at;
+  }
+
+  function offerConfirmationReview(action, source, contacts, router) {
+    const identity = linkedTextIdentity;
+    const reminders = contacts.map(id => identity.renewals?.find(item => item.contact === id));
+    if (!contacts.length || reminders.some(item => !item)) return;
+    const actions = el("device-text-reply-here");
+    const button = makeEl("button", "btn btn-secondary", "Review pending confirmations");
+    button.type = "button";
+    const current = () => actions.contains(button) && identity === linkedTextIdentity && privateInboxClient() &&
+      el("device-text").open && el("device-text-action").value === action &&
+      el("device-text-contact").value.trim() === source && el("device-text-router").value.trim() === router &&
+      reminders.every((item, i) => identity.renewals.includes(item) && item.contact === contacts[i] &&
+        item.expires_at * 1000 > Date.now());
+    button.addEventListener("click", () => {
+      if (current()) prepareLinkedAction(contacts[0], "fetch_inbox", {contacts, current, router});
+    });
+    actions.append(button);
+  }
+
+  // Keep the reviewed route available even when it wasn't saved.
+  function offerFirstInboxCheck(action, contacts, router, pending, source = contacts[0], row = null) {
+    const identity = linkedTextIdentity;
+    if (!identity || !privateInboxClient() || !router) return;
+    const access = contacts.map(id => identity.inbox_access?.find(item => item.contact === id));
+    if (access.some(item => !item)) return;
+    const actions = row || el("device-text-reply-here");
+    const renewed = action === "finish_inbox" || action === "fetch_inbox";
+    const offer = (next, label) => {
+      const button = makeEl("button", "btn btn-secondary", label);
+      button.type = "button";
+      const current = () => actions.contains(button) && identity === linkedTextIdentity && privateInboxClient() &&
+        el("device-text").open && el("device-text-action").value === action &&
+        (!row || el("device-text-messages").contains(row)) &&
+        el("device-text-contact").value.trim() === source && el("device-text-router").value.trim() === router &&
+        access.every(item => identity.inbox_access.includes(item) && item.expires_at * 1000 > Date.now() &&
+          identity.inboxes.includes(item.contact) && !identity.renewals?.some(entry => entry.contact === item.contact));
+      button.addEventListener("click", () => {
+        if (current()) prepareLinkedAction(contacts[0], next, {contacts, current, router});
+      });
+      actions.append(button);
+    };
+    const paused = access.some(item => item.needs_reapproval);
+    if ((pending || paused) && contacts.length > 1) {
+      offer("receive_inbox", "Receive only for " + contacts.length + " inboxes");
+      return;
+    }
+    if (paused) {
+      const shared = identity.contacts?.some(item => item.contact === contacts[0] && item.history_shared);
+      if (pending) offer("review_queue_inbox", "View queued replies");
+      else offer(renewalAction(contacts[0], shared), "Renew this inbox");
+      offer("receive_inbox", "Receive only");
+      return;
+    }
+    if (pending) {
+      offer("review_queue_inbox", "View queued replies");
+      offer("receive_inbox", "Receive only");
+    }
+    if (renewed && contacts.length === 1 && !pending && access[0].established) {
+      offer("reply_inbox", "Write a message");
+    }
+    offer("check_inbox", renewed ? (contacts.length > 1 ? "Review renewed inboxes" : "Review renewed inbox") :
+      contacts.length > 1 ? "Review inboxes after approval" : "Review inbox after approval");
+  }
+
+  function renewalResult(item) {
+    let text = "Renewal confirmed.";
+    if (item.inbox?.state === "pending") text += " Unsent replies kept.";
+    if (item.inbox?.needs_reapproval) {
+      if (item.receive_failed) text += " Could not check the new inbox.";
+      else if (item.received > 0) text += " Received " + item.received + (item.received === 1 ? " new text." : " new texts.");
+      return text + " " + reapprovalHelp(item.inbox);
+    }
+    if (item.inbox?.state === "pending" && item.inbox.setup?.kind === "renewed") {
+      text += item.receive_failed ? " Could not check the new inbox." : " Waiting for setup.";
+      return text + " " + heldSetupGuidance() + (item.router_saved_until === null ? " Router was not saved." : "");
+    }
+    if (item.receive_failed) {
+      text += " Could not check the new inbox. " + (item.inbox?.state === "pending"
+        ? "Choose Receive only to keep replies queued." : "Choose Review renewed inbox to try again.");
+    } else if (Number.isSafeInteger(item.received)) {
+      if (item.inbox?.state === "ready") text += " Ready to send.";
+      if (item.inbox?.state === "waiting") text += " Still waiting for setup. Check again while your contact is online.";
+      if (item.received > 0) text += " Received " + item.received + (item.received === 1 ? " new text." : " new texts.");
+      const copies = linkedReplyStatus(item.linked_replies);
+      if (copies) text += " " + copies;
+      if (item.router_saved_until !== undefined) text += item.router_saved_until
+        ? " Router saved on this device." : " Router was not saved.";
+    } else if (item.inbox?.state === "pending") {
+      text += " Choose Check inbox to finish setup and send them.";
+    } else text += " Choose Check inbox now to start sending.";
+    return text;
+  }
+
+  function linkedTextAuthor(message, index, page, contact) {
+    if (!message.outgoing) return (page.new_positions?.includes(index) ? "New · " : "") + contact;
+    return page.other_device_positions?.includes(index) ? "You · Another linked device" : "You";
+  }
+
+  function appendDeviceTexts(view, result, contact = "", replyPosition = null) {
+    let firstNew;
+    for (const [index, message] of result.messages.entries()) {
+      const row = makeEl("article", message.outgoing ? "outgoing" : "incoming");
+      const fresh = !message.outgoing && result.new_positions?.includes(index);
+      if (fresh) {
+        row.classList.add("new-text");
+        if (replyPosition === null) firstNew ??= row;
+      }
+      if (index === replyPosition) firstNew = row;
+      const body = makeEl("p", "", message.body);
+      body.dir = "auto";
+      const who = linkedTextAuthor(message, index, result, contact || "Contact");
+      row.append(makeEl("small", "", who), body);
+      view.append(row);
+    }
+    return firstNew;
+  }
+
+  function validPagePosition(page) {
+    return Number.isSafeInteger(page?.offset) && page.offset >= 0 && page.offset % 50 === 0 &&
+      typeof page.older === "boolean";
+  }
+
+  function offerOpenedChat(action, router, selected, result, rows) {
+    const {contact, offset, older} = result.opened;
+    if (!validPagePosition(result.opened)) return;
+    const identity = linkedTextIdentity;
+    const view = el("device-text-messages");
+    const actions = makeEl("div", "opened-chat-actions");
+    const current = () => identity === linkedTextIdentity && privateInboxClient() && el("device-text").open &&
+      view.contains(actions) && rows.every(row => view.contains(row)) &&
+      el("device-text-action").value === action && el("device-text-contact").value.trim() === selected[0] &&
+      el("device-text-router").value.trim() === router && identity.contacts.some(chat => chat.contact === contact);
+    function offer(label, select) {
+      const button = makeEl("button", "btn btn-secondary", label);
+      button.type = "button";
+      button.addEventListener("click", () => {
+        if (current() && !linkRequest && !historyRequest && !deviceTextRequest) select();
+      });
+      actions.append(button);
+    }
+    if (offset || older) offer("Browse saved pages", () => selectSavedChat(contact, rows, offset, older));
+    // Only an inbox check can establish reply access on this route. A
+    // shared history result can show the same chat without that authority.
+    const checks = checksInbox(action) && Array.isArray(result.checks)
+      ? result.checks.filter(item => item.contact === contact) : [];
+    const check = checks.length === 1 && checks[0];
+    if (check && check.can_reply === true && check.pending === false && !check.failed && !check.renewing &&
+        !check.needs_reapproval && Number.isSafeInteger(check.expires_at)) {
+      const ready = reviewedInboxReady(identity, contact, check.expires_at);
+      if (ready()) {
+        const prepare = (next, waitForText) => prepareLinkedAction(contact, next,
+          {contacts:[contact], current:() => current() && ready(), router, waitForText, summaryOnly:true},
+          {rows, number:offset / 50 + 1});
+        offer("Reply in this chat", () => prepare("reply_inbox", false));
+        offer("Wait for texts", () => prepare("receive_inbox", true));
+      }
+    }
+    if (actions.childElementCount) view.append(actions);
+  }
+
+  function displaySelectedPage(result, selected, choice, canRead, review) {
+    const singleChat = !review;
+    const view = el("device-text-messages");
+    const status = el("device-text-status");
+    const page = result.opened;
+    const replies = choice === "replies";
+    const chosen = choice.contact;
+    const activity = choice === "activity" || !!chosen;
+    const position = page?.linked_reply_position;
+    const validPage = Array.isArray(page?.messages) && Array.isArray(page.new_positions);
+    const incoming = validPage && page.new_positions.some(i =>
+      Number.isSafeInteger(i) && page.messages[i]?.outgoing === false);
+    const linked = validPage && Number.isSafeInteger(position) && page.messages[position]?.outgoing === true &&
+      Array.isArray(page.other_device_positions) && page.other_device_positions.includes(position);
+    const matchesReminder = position === undefined ? !replies && incoming : (replies || activity) && linked;
+    const matching = matchesReminder && (chosen ? page.contact === chosen : selected.every(id => {
+      if (id === page.contact) return true;
+      if ((replies || activity) && result.unseen_replies?.[id] !== 0) return false;
+      if (replies) return true;
+      const other = result.contacts?.find(chat => chat.contact === id);
+      return !other || (activity ? other.unopened === 0 : !(other.unopened > 0));
+    }));
+    if (matching && selected.includes(page.contact) && canRead(page.contact) &&
+        result.contacts?.some(chat => chat.contact === page.contact)) {
+      const name = linkedContactLabel(page.contact);
+      const header = makeEl("article");
+      const title = activity ? "New activity" : replies ? "Linked replies" : "New texts";
+      header.append(makeEl("strong", "", name === page.contact ? title : title + " · " + name),
+        makeEl("code", "", page.contact));
+      if (!singleChat) {
+        if (validPagePosition(page) && (page.offset || page.older)) {
+          header.append(makeEl("p", "muted-note", "Saved page " + (page.offset / 50 + 1) +
+            (page.offset ? " · Newer texts are available" : "")));
+        }
+        view.append(header);
+      }
+      const start = view.childElementCount;
+      const replyFirst = replies || (linked && !page.new_positions.some(i => i < position));
+      const first = appendDeviceTexts(view, page, name, replyFirst ? position : null);
+      // Capture only the message rows, excluding every summary and the
+      // header. The opened contact need not be the first one checked.
+      if (review) offerOpenedChat(review.action, review.router, selected, result, Array.from(view.children).slice(start));
+      if (first) {
+        const jump = makeEl("button", "btn btn-secondary", replyFirst ? "Go to first linked reply" : "Go to first new text");
+        jump.type = "button";
+        jump.addEventListener("click", () => {
+          if (view.contains(first)) first.scrollIntoView({block:"center"});
+        });
+        el("device-text-reply-here").append(jump);
+      }
+      status.textContent += singleChat ? " Opened saved page " + (page.offset / 50 + 1) + "."
+        : " Opened one saved page below the summary.";
+      return true;
+    } else if (result.read_unavailable) {
+      status.textContent += " Could not open the saved page. Reopen the link to try again.";
+    } else if (chosen) {
+      status.textContent += " No page opened for the chosen chat.";
+    } else if (activity && selected.filter(id => savedUnreadLabel(id)).length > 1) {
+      status.textContent += " Several chats have new activity. Select a chat to read it.";
+    } else if (replies && selected.filter(id => result.unseen_replies?.[id] > 0).length > 1) {
+      status.textContent += " Several chats have linked replies. Select a chat to read them.";
+    } else if (!replies && selected.filter(id => unreadLabel(id)).length > 1) {
+      status.textContent += " Several chats have new texts. Select a chat to read them.";
+    }
+  }
+
+  function receivedAfterRenewal(item) {
+    return item?.accepted === true && !item.failed && !item.receive_failed &&
+      Number.isSafeInteger(item.received) && item.received >= 0;
+  }
+
+  function displayDeviceText(action, result, router, selected, readSingle = false) {
+    const status = el("device-text-status");
+    if (action === "review_queue_inbox") return displayReplyQueue(result, selected[0], router);
+    if (result.history_router_forgotten) {
+      status.textContent = "History router removed. Sharing settings are unchanged.";
+      return;
+    }
+    if (result.router_forgotten) {
+      status.textContent = "Saved router removed from this device. You can still use the inbox.";
+      return;
+    }
+    if (action === "review_inbox") {
+      if (!result.retries?.length) return showInboxRequests(result.offers, selected);
+      if (result.retries.some(item => !selected.includes(item.contact) || !item.device ||
+          !Number.isSafeInteger(item.expires_at) || typeof item.review?.confirmation !== "boolean" ||
+          !Number.isSafeInteger(item.review.issued) || !Number.isSafeInteger(item.review.attempt_until))) {
+        status.textContent = "Could not verify the retries. Review the contacts again.";
+        return;
+      }
+      const offers = result.offers.map(item => selected.length === 1 && !item.contact ? {...item, contact:selected[0]} : item);
+      return showInboxRequests([...offers, ...result.retries], selected);
+    }
+    if (action === "review_destinations_inbox") return showDeliveryDevices(selected[0], result.destinations);
+    if (action === "review_history") return showHistoryAccess(result.access);
+    if (action === "fetch_inbox" && selected.length > 1) {
+      const pending = [];
+      const items = result.confirmations;
+      const group = items.every(item => item.accepted &&
+        linkedTextIdentity.inbox_access.some(entry => entry.contact === item.contact));
+      const held = items.some(item => item.inbox?.state === "pending");
+      for (const item of items) {
+        const row = makeEl("article");
+        const name = linkedContactLabel(item.contact);
+        if (name !== item.contact) row.append(makeEl("strong", "", name));
+        row.append(makeEl("code", "", item.contact));
+        if (item.accepted) {
+          const access = linkedTextIdentity.inbox_access.find(entry => entry.contact === item.contact);
+          row.append(makeEl("p", "", renewalResult(item) + " " + (access
+            ? "Inbox deadline " + new Date(access.expires_at * 1000).toLocaleString() + "."
+            : "Reopen the link to check access.")));
+          if ((!group || held || access?.established) && access) offerFirstInboxCheck(action, [item.contact], router,
+            item.inbox.state === "pending", selected[0], row);
+        } else {
+          pending.push(item.contact);
+          row.append(makeEl("p", "", item.failed ? "Could not connect. Check the router and retry." :
+            "No confirmation received. After the first minute, ask your contact to retry confirmation."));
+        }
+        el("device-text-messages").append(row);
+      }
+      status.textContent = "Confirmed " + (items.length - pending.length) + " of " + items.length +
+        " renewals. No replies were sent.";
+      if (group) offerFirstInboxCheck(action, selected, router, held);
+      if (pending.length) offerConfirmationReview(action, selected[0], pending, router);
+      if (readSingle) displaySelectedPage(result, selected, readSingle, id =>
+        items.some(item => item.contact === id && receivedAfterRenewal(item)), {action, router});
+      return;
+    }
+    if (["send_request_inbox", "send_renewal_inbox"].includes(action) && result.requests) {
+      const renewing = action === "send_renewal_inbox";
+      const view = el("device-text-messages");
+      const identity = linkedTextIdentity;
+      const current = () => identity === linkedTextIdentity && privateInboxClient() &&
+        el("device-text").open && el("device-text-action").value === action &&
+        el("device-text-contact").value.trim() === selected[0] &&
+        el("device-text-router").value.trim() === router && !deviceTextRequest && !linkRequest && !historyRequest;
+      status.textContent = "Review each request on the original desktop before its approval deadline. Each contact must also accept." +
+        (renewing ? " Check for confirmations within one minute of acceptance." : "");
+      for (const item of result.requests) {
+        const row = makeEl("article");
+        const name = linkedContactLabel(item.contact);
+        if (name !== item.contact) row.append(makeEl("strong", "", name));
+        row.append(makeEl("code", "", item.contact), makeEl("p", "",
+          (item.sent ? "Delivery unconfirmed." : "Could not send. Retry this chat.") +
+          (renewing ? " Finish renewal by " + new Date(item.expires_at * 1000).toLocaleString() + ". " + renewalGuidance(item)
+            : inboxDeadlines(item.inbox, item.expires_at))));
+        const retry = makeEl("button", "btn btn-secondary btn-sm", "Review retry or private code");
+        retry.type = "button";
+        retry.addEventListener("click", () => {
+          if (!view.contains(row) || !current() || item.expires_at * 1000 <= Date.now()) return;
+          if (renewing && item.setup) {
+            const pending = pendingRenewal(item.contact);
+            if (pending?.setup !== item.setup || !renewalRetry(pending)) return;
+          }
+          el("device-text-contact").value = item.contact;
+          selectLinkedContact();
+          resetDeviceTextAction({target:el("device-text-duration")});
+          el("device-text-pass").focus();
+        });
+        row.append(retry);
+        view.append(row);
+      }
+      if (renewing) offerConfirmationReview(action, selected[0], selected, router);
+      else offerFirstInboxCheck(action, selected, router, false);
+      return;
+    }
+    if (result.checks || result.histories) {
+      const syncing = action === "sync_history";
+      const items = syncing ? result.histories : result.checks;
+      const view = el("device-text-messages");
+      const count = items.filter(item => syncing ? item.sync === "current" : !item.failed && !item.wait_interrupted).length;
+      status.textContent = syncing ? count + " of " + items.length + " chats up to date."
+        : "Checked " + count + " of " + items.length + " inboxes.";
+      if (!syncing && items.some(item => item.wait_interrupted)) {
+        status.textContent += " A connection ended early. Received texts are saved.";
+      }
+      for (const item of items) {
+        const row = makeEl("article");
+        const name = linkedContactLabel(item.contact);
+        if (name !== item.contact) row.append(makeEl("strong", "", name));
+        const progress = syncing ? historySyncStatus(item.sync) || "Could not sync this chat. Check sharing and try again."
+          : inboxStatus(item, action === "receive_inbox");
+        const hint = syncing ? item.history_router_saved : item.router_saved_until;
+        const saved = hint === undefined ? ""
+          : hint ? " Router saved on this device." : " Could not save the router.";
+        row.append(makeEl("code", "", item.contact), makeEl("p", "", progress + saved));
+        const button = makeEl("button", "btn btn-secondary btn-sm", syncing ? "Select this chat" : "Select this inbox");
+        button.type = "button";
+        button.addEventListener("click", () => {
+          if (!linkedTextIdentity || deviceTextRequest || !view.contains(row)) return;
+          el("device-text-contact").value = item.contact;
+          resetDeviceTextAction();
+          el("device-text-pass").focus();
+        });
+        row.append(button);
+        if (checksInbox(action) && selected.includes(item.contact)) {
+          offerInboxAction(item.contact, router, item, row);
+        }
+        if (linkedTextIdentity.contacts.some(entry => entry.contact === item.contact)) {
+          const read = makeEl("button", "btn btn-secondary btn-sm", "Read saved copy");
+          read.type = "button";
+          read.addEventListener("click", () => {
+            if (view.contains(row)) selectSavedChat(item.contact);
+          });
+          row.append(read);
+          const remaining = unreadLabel(item.contact);
+          if (remaining) row.append(makeEl("strong", "", remaining));
+        }
+        view.append(row);
+      }
+      if (readSingle) displaySelectedPage(result, selected, readSingle,
+        id => items.some(item => item.contact === id), {action, router});
+      return;
+    }
+    if (action === "retry_setup_inbox" || action === "retry_confirmation_inbox") {
+      const renewal = action === "retry_confirmation_inbox";
+      status.textContent = (renewal ? "Confirmation" : "Setup") + " retry queued until " +
+        new Date(result.setup_until * 1000).toLocaleString() + ". Keep this desktop connected. " +
+        (renewal ? "On the linked device, choose Check for confirmation, then Check inbox." :
+          "Have the linked device choose Check inbox now.");
+      return;
+    }
+    if (action === "recover_inbox") {
+      status.textContent = result.revoked
+        ? "Revoked on this account. Use Show notice to update the linked device if available."
+        : "No signed revocation received. This device may still be unsafe. Try another approved contact or revoke the device yourself.";
+      if (result.revoked) {
+        clearOwnerProof();
+        cancelDeviceRevocation();
+        void loadApprovals();
+      }
+    } else if (result.stopped || result.disconnected) {
+      if (result.disconnected) {
+        const id = el("device-text-contact").value.trim();
+        const saved = linkedTextIdentity?.contacts.find(item => item.contact === id);
+        if (saved) saved.history_shared = false;
+        showLinkedContacts();
+      }
+      status.textContent = result.stopped ? "Stopped sharing history with this device." : "History disconnected. Saved texts are still available.";
+    } else if (result.restart) {
+      el("device-text-restart").classList.remove("hidden");
+      status.textContent = (action === "set_phone_only" ? "Phone only" : "Offline") + " saved. Restart, then reopen your link.";
+    } else if (result.code) {
+      el("device-text-code").value = result.code;
+      if (action === "share_history") {
+        showCopyCodes(el("device-text-qrs"), result.copy_qrs);
+        showRouterInvitation(router, result.router_qr);
+      }
+      el("device-text-output").classList.remove("hidden");
+      status.textContent = action === "share_history" && result.shared > 1
+        ? "Sharing enabled for " + result.shared + " conversations. Give this single encrypted copy privately to the linked device for Import update within 15 minutes of its request."
+        : action === "share_history" ? "Sharing enabled. Give this encrypted copy privately to the linked device. Choose Import update there within 15 minutes of its request."
+        : action === "request_inbox" ? "Give this code to your original desktop for approval. After the contact accepts, choose Check inbox."
+        : action === "send_request_inbox" ? (result.sent
+          ? "Delivery unconfirmed. On your original desktop, choose Review received requests for this contact. If missing, retry or give that desktop this code privately."
+          : "Could not send over the shared route. Retry or give this code privately to your original desktop for Approve my linked inbox.")
+        : action === "forward_request_inbox" ? (result.sent
+          ? "Delivery unconfirmed. Ask the contact to choose Review received requests now. If missing, retry or give them this code privately for Accept a contact’s inbox."
+          : "Inbox approved. Could not send to the contact. Retry or give them this code privately for Accept a contact’s inbox.")
+        : action === "renew_inbox" ? "Give this code to your original desktop for approval. After the contact accepts, choose Check for confirmation or use Finish renewal with their code."
+        : action === "send_renewal_inbox" ? (result.sent
+          ? "Delivery unconfirmed. Choose Review received requests on your original desktop, or Approve received renewal for a private code. If missing, retry or give that desktop this code privately."
+          : "Could not send over the shared route. Retry or give this code privately to your original desktop for Approve my linked inbox.")
+        : action === "approve_renewal_inbox" ? "Renewal approved. Give this code privately to the selected contact for Accept and send confirmation or Accept an inbox renewal."
+        : action === "forward_renewal_inbox" ? (result.sent
+          ? "Delivery unconfirmed. Ask the contact to choose Review received requests now. If missing, retry or give them this code privately for Accept and send confirmation."
+          : "Renewal approved. Could not send to the contact. Retry or give them this code privately for Accept and send confirmation.")
+        : ["deliver_inbox", "accept_received_inbox"].includes(action) ? "Renewal accepted. Stay connected and ask the linked device to choose Check for confirmation now. If needed, give them this code privately for Finish renewal."
+        : action === "replace_inbox" ? "Renewal accepted. Give this confirmation privately to the linked device for Finish renewal. Stay connected while they check the inbox."
+        : action === "approve_inbox" ? "Give the approval privately to the selected contact. For a renewal they can choose Accept and send confirmation or Accept an inbox renewal. For a new inbox they choose Accept a contact’s inbox."
+        : action === "request" ? "Give this request to the original device."
+        : action === "approve" ? "Give this approval to your verified contact. They send the first text."
+        : "Share the entire code privately with your contact. Delivery is unconfirmed.";
+    } else if (result.accepted) {
+      status.textContent = ["finish_inbox", "fetch_inbox"].includes(action) ? renewalResult(result)
+        : action === "cancel_inbox" ? "Renewal discarded. The previous expiry still applies."
+        : ["accept_inbox", "accept_request_inbox"].includes(action)
+        ? "Inbox accepted. Stay connected and ask the linked device to check now. If it misses setup, choose Retry inbox setup after one minute."
+        : "Accepted. Choose Create a text code to send the first text.";
+      if (readSingle && ["finish_inbox", "fetch_inbox"].includes(action) && selected.length === 1) {
+        displaySelectedPage(result, selected, readSingle, () => receivedAfterRenewal(result), {action, router});
+      }
+    } else if (result.revoked) {
+      status.textContent = "This device is now blocked here for this contact.";
+    } else {
+      if (!result.summary_only && !readSingle) appendDeviceTexts(el("device-text-messages"), result);
+      if (action === "sync_history") {
+        status.textContent = historySyncStatus(result.sync);
+        return;
+      }
+      if (action.endsWith("_inbox")) {
+        status.textContent = inboxStatus(result, action === "receive_inbox", selected[0]);
+        return;
+      }
+      status.textContent = !result.messages.length ? "No texts here yet."
+        : action === "read" ? "Text imported." : "Recent texts on this device";
+    }
+  }
+
+  async function submitDeviceText(event) {
+    event.preventDefault();
+    // A suspended browser may deliver the submit event before its timer.
+    if (queueReviewExpiry && Date.now() >= queueReviewExpiry.deadline && expireQueueReview(queueReviewExpiry)) return;
+    const panel = el("device-text");
+    if (!panel.open || panel.classList.contains("hidden") || deviceTextRequest || linkRequest || historyRequest) return;
+    const action = el("device-text-action").value;
+    const linked = !state.unlocked;
+    const account = linked ? linkedTextIdentity?.account : state.account?.account_id;
+    const review = reviewsDevices(action);
+    const device = linked ? linkedTextIdentity?.device : review ? "" : el("device-text-key").value.trim();
+    const desktop = desktopInbox();
+    if (!account || !action || !state.deviceTextMode || (state.pairedBrowser && !desktop)) return;
+    if (review ? linked || !desktop : !device) return;
+    const pass = el("device-text-pass");
+    const input = el("device-text-input");
+    const status = el("device-text-status");
+    const contact = ["set_offline", "set_phone_only", "review_device_inbox", "review_approvals_inbox", "review_device_history"].includes(action) ? "" : linked || action === "revoke"
+      ? el("device-text-contact").value.trim() : el("device-text-select").value;
+    const consent = el("device-text-consent");
+    if (consent.required && !consent.checked) return;
+    const inbox = action.endsWith("_inbox");
+    const history = action.endsWith("_history");
+    if (desktop && (!(inbox || history) || linked !== (state.deviceTextMode === "desktop_link"))) return;
+    if ((inbox || history) && (!consent.checked || (!desktop && (!linked || state.deviceTextMode !== "setup")))) return;
+    const writing = action === "send" || action === "reply_inbox" || replyQueue?.editing;
+    if (linked && action === "reply_inbox" && linkedTextIdentity.inbox_access?.some(item =>
+      item.contact === contact && item.needs_reapproval && item.expires_at * 1000 > Date.now())) {
+      if (pickedSetupRouter?.action === "reply_inbox") {
+        pickedSetupRouter = null;
+        el("device-text-router").value = "";
+        showSavedRouter();
+      }
+      pass.value = "";
+      consent.checked = false;
+      status.textContent = reapprovalHelp(linkedTextIdentity.pending_replies?.find(item => item.contact === contact) || {});
+      return;
+    }
+    if (writing && (new TextEncoder().encode(input.value).length > 2048 || !input.value.trim())) {
+      pass.value = "";
+      consent.checked = false;
+      status.textContent = "Enter a nonblank text of up to 2,048 UTF-8 bytes.";
+      return;
+    }
+    // Keep the original and edit available if the passphrase needs correcting.
+    const waitAfterReply = action === "reply_inbox" && !replyQueue && privateInboxClient() &&
+      !el("device-text-later").checked && el("device-text-wait-after-reply").checked;
+    const backgroundAfterReply = el("device-text-background-after-reply").checked;
+    if (backgroundAfterReply && (action !== "reply_inbox" || !supportsLinkedMail() || replyQueue ||
+        waitAfterReply || el("device-text-later").checked || el("device-text-background-after-reply-row").classList.contains("hidden"))) {
+      el("device-text-background-after-reply").checked = false;
+      pass.value = "";
+      consent.checked = false;
+      status.textContent = "Review the selected chat and delivery options again before sending.";
+      return;
+    }
+    const keepChat = privateInboxClient() && reviewedThread && reviewedThread.action === action &&
+      reviewedThread.identity === linkedTextIdentity && reviewedThread.contact === contact &&
+      (reviewedThread.router === null || reviewedThread.router === el("device-text-router").value.trim()) &&
+      (waitAfterReply || (action === "receive_inbox" && el("device-text-wait-for-text").checked &&
+        !additionalInboxes().length));
+    if (!replyQueue?.editing && !replyQueue?.sending && !keepChat) discardDeviceTextResult();
+    const body = {action, linked, account, device, contact, consent: true,
+      passphrase: pass.value, input: writing ? input.value : input.value.trim()};
+    if (deliveryStop) {
+      const stop = deliveryStop;
+      resetDeviceTextAction();
+      if (action !== "review_destinations_inbox" || linked || !desktop || stop.account !== account ||
+          stop.contact !== contact || stop.item.expires_at * 1000 <= Date.now()) {
+        status.textContent = "The selection changed or expired. Review delivery devices again.";
+        return;
+      }
+      body.action = "stop_delivery_inbox";
+      body.device = stop.item.device;
+      body.delivery_revision = stop.item.revision;
+    }
+    if (el("device-text-later").checked) {
+      if (action !== "reply_inbox" || replyQueue || !privateInboxClient()) return;
+      body.action = "stage_inbox";
+    } else if (waitAfterReply) {
+      body.wait_after_reply = true;
+    } else if (backgroundAfterReply) {
+      body.background_consent = true;
+    }
+    if (usesDeviceRouter(action)) {
+      body.router = el("device-text-router").value.trim();
+      if (pickedInboxRouter && (pickedInboxRouter.account !== account ||
+          pickedInboxRouter.spec !== body.router || !connectedInboxRouters().includes(body.router))) {
+        pass.value = "";
+        consent.checked = false;
+        status.textContent = "The saved router changed or disconnected. Clear the address and choose a verified router again.";
+        return;
+      }
+      if (pickedInboxRouter) body.require_connected_pin = true;
+    }
+    if (pickedSetupRouter?.grants && (body.router !== pickedSetupRouter.router ||
+        !sameSetupRouter(pickedSetupRouter, matchingSetupRouter([contact, ...additionalInboxes()], action)))) {
+      const writingHere = pickedSetupRouter.action === "reply_inbox" && action === "reply_inbox" &&
+        pickedSetupRouter.active[0].contact === contact;
+      const activeReceive = pickedSetupRouter.active && action === "receive_inbox";
+      const reviewingQueue = pickedSetupRouter.action === "review_queue_inbox";
+      el("device-text-router").value = "";
+      resetDeviceTextAction(writingHere ? {target:el("device-text-router")} : undefined);
+      showSavedInboxes();
+      if (writingHere) {
+        status.textContent = "Inbox access or the saved router changed. Nothing was sent or queued. Review this chat again.";
+        return;
+      }
+      status.textContent = reviewingQueue ? "The queue or saved router changed. Choose View queued replies again."
+        : action === "sync_history" ? "The inbox or history router changed. Review the shared chats again."
+        : activeReceive ? "Inbox access or the saved router changed. Review Shared history again."
+        : action === "send_renewal_inbox" && !reviewedSetup
+        ? "Inbox access or the saved router changed. Review your renewal selection again."
+        : "Inbox setup or the saved router changed. Review the waiting inboxes again.";
+      return;
+    }
+    // A day-long renewal can outlive the old inbox's saved address.
+    // Recheck it after the user has reviewed the form, before connecting.
+    if (action === "fetch_inbox" && usingConfirmationShortcut && showSavedRouter()?.router !== body.router) {
+      el("device-text-router").value = "";
+      resetDeviceTextAction();
+      showSavedInboxes();
+      status.textContent = "Saved router changed or expired. Review the contacts and enter the verified router again.";
+      return;
+    }
+    if (replyQueue) {
+      const changing = replyQueue.position !== undefined;
+      const expected = replyQueue.renewal || (replyQueue.sending ? "check_inbox" : changing ? "review_queue_inbox" : "reply_inbox");
+      if (action !== expected || !linked || !privateInboxClient() || replyQueue.identity !== linkedTextIdentity ||
+          contact !== replyQueue.contact || body.router !== replyQueue.router || Date.now() >= replyQueue.deadline ||
+          (replyQueue.sending && (!replyQueue.sending() || !reviewedThread || additionalInboxes().length ||
+            el("device-text-sync").checked || el("device-text-remember").checked || el("device-text-background").checked ||
+            el("device-text-single-display").value !== "latest"))) {
+        if (replyQueue.sending) el("device-text-action").value = "review_queue_inbox";
+        resetDeviceTextAction();
+        status.textContent = "View queued replies again before changing this queue.";
+        return;
+      }
+      if (replyQueue.stopping) body.action = "stop_synced_retry_inbox";
+      else if (!replyQueue.renewal && !replyQueue.sending) body.action = replyQueue.editing ? "edit_queued_inbox" : changing ? "remove_queued_inbox" : "queue_inbox";
+      if (replyQueue.editing) body.edit_position = replyQueue.position;
+      else if (changing && !replyQueue.stopping) body.remove_position = replyQueue.position;
+      body.queue_after = replyQueue.after;
+    }
+    if (reviewedSetup) {
+      const setup = reviewedSetup.setup;
+      const renewal = ["renew_inbox", "send_renewal_inbox"].includes(action);
+      const retry = renewal && renewalRetry(reviewedSetup);
+      const same = renewal ? retry && (action === "renew_inbox" || action === retry) &&
+        reviewedSetup.contact === contact && !body.queue_after
+        : ["request_inbox", "send_request_inbox"].includes(action) && initialSetup(contact) === reviewedSetup;
+      if (!linked || !same || setup.approve_by * 1000 <= Date.now() ||
+          setup.duration !== el("device-text-duration").value ||
+          (!["send_request_inbox", "send_renewal_inbox"].includes(action) && additionalInboxes().length) ||
+          (action === "send_request_inbox" && (!setup.shared_route ||
+            !linkedTextIdentity.contacts.some(item => item.contact === contact && item.history_shared)))) {
+        pass.value = "";
+        consent.checked = false;
+        status.textContent = renewal && pendingRenewal(contact) === reviewedSetup && !retry
+          ? renewalGuidance(reviewedSetup)
+          : "Check the original duration and approval deadline. Reopen the link to review this request.";
+        return;
+      }
+      body.reviewed_until = setup.approve_by;
+    }
+    if (reviewedInbox) {
+      if (account !== reviewedInbox.account || contact !== reviewedInbox.contact || device !== reviewedInbox.device ||
+          action !== reviewedInbox.action || body.router !== reviewedInbox.router || reviewedInbox.until * 1000 <= Date.now()) {
+        pass.value = "";
+        consent.checked = false;
+        status.textContent = "The selection changed or expired. Choose Review received requests again.";
+        return;
+      }
+      if (reviewedInbox.retry) body.reviewed_retry = reviewedInbox.retry;
+      else body.reviewed_until = reviewedInbox.until;
+      if (reviewedInbox.startDelivery) body.start_after_missed_setup = true;
+    }
+    if (history || action === "review_chat_approvals_inbox" ||
+        (checksInbox(action) && el("device-text-sync").checked)) body.history_consent = true;
+    if (["share_history", "sync_history", "send_request_inbox", "send_renewal_inbox", "fetch_inbox", "review_inbox"].includes(action)) {
+      const others = additionalInboxes();
+      if (action === "fetch_inbox" && others.length) {
+        const pending = new Set(pendingConfirmationContacts());
+        if (![contact, ...others].every(id => pending.delete(id))) {
+          resetDeviceTextAction();
+          status.textContent = "A renewal changed or expired. Review the pending contacts again.";
+          return;
+        }
+      }
+      if (action === "send_renewal_inbox" && missedSetupReview) {
+        if (!currentMissedSetup(contact, others)) {
+          resetDeviceTextAction();
+          status.textContent = "A waiting inbox changed. Review missed approvals again.";
+          return;
+        }
+        if (others.length) body.missed_setup_until = missedSetupReview.until;
+      } else if (["send_request_inbox", "send_renewal_inbox"].includes(action) && others.length) {
+        const renewing = action === "send_renewal_inbox";
+        const eligible = new Set(renewing ? (reviewedSetup ? renewalRetryContacts(contact) : renewableSharedInboxes())
+          : reviewedSetup ? matchingSetupContacts(contact) : newSharedInboxes());
+        if (![contact, ...others].every(id => eligible.delete(id))) {
+          const retrying = !!reviewedSetup;
+          resetDeviceTextAction();
+          status.textContent = renewing && retrying ? "A pending renewal changed. Review the selected renewals again."
+            : renewing ? "Check that each shared inbox is ready and has no pending replies or renewals."
+            : retrying ? "A pending request changed. Review the waiting inboxes again."
+            : "Check that each chat still has shared history and needs a new inbox.";
+          return;
+        }
+      }
+      if (others.length > 3) {
+        pass.value = "";
+        consent.checked = false;
+        status.textContent = "Choose up to three other chats.";
+        return;
+      }
+      if (others.length) body.additional = others;
+    }
+    if (inbox) {
+      body.inbox_consent = true;
+      if (checksInbox(action)) {
+        const others = additionalInboxes();
+        if (action === "receive_inbox" && privateInboxClient() && el("device-text-wait-for-text").checked) {
+          body.wait_for_text = true;
+        }
+        if (el("device-text-background").checked) {
+          if (!supportsLinkedMail() || el("device-text-background-row").classList.contains("hidden") ||
+              body.history_consent || body.wait_for_text) {
+            clearBackgroundChoices();
+            pass.value = "";
+            consent.checked = false;
+            el("device-text-sync").checked = false;
+            showHistoryTiming();
+            el("device-text-wait-for-text").checked = false;
+            status.textContent = "Turn off history sync and the longer wait before requesting background checks on this phone.";
+            return;
+          }
+          const boxes = Array.from(el("device-text-background-choices").querySelectorAll("input"));
+          const ids = [contact, ...others];
+          if (boxes.length || others.length) {
+            const selected = boxes.filter(box => box.checked).map(box => box.value);
+            if (!others.length || boxes.length !== ids.length || boxes.some((box, i) => box.value !== ids[i]) ||
+                el("device-text-background-group").classList.contains("hidden") || !selected.length) {
+              pass.value = "";
+              consent.checked = false;
+              status.textContent = "Choose at least one current inbox for background checks or turn them off.";
+              return;
+            }
+            body.background_contacts = selected;
+          }
+          body.background_consent = true;
+        }
+        if (others.length > 3) {
+          pass.value = "";
+          consent.checked = false;
+          status.textContent = "Choose up to three other inboxes.";
+          return;
+        }
+        if (others.length) body.additional = others;
+      }
+      if (setsInboxDuration(action)) body.inbox_duration = el("device-text-duration").value;
+    }
+    if (["fetch_inbox", "finish_inbox"].includes(action) && privateInboxClient() &&
+        el("device-text-after-renewal").checked) body.receive_after_renewal = true;
+    if ((action === "sync_history" || checksInbox(action) || body.action === "reply_inbox" || body.receive_after_renewal) &&
+        el("device-text-remember").checked && privateInboxClient()) body.remember_router = true;
+    if (!body.additional && (action === "sync_history" || checksInbox(action)) && privateInboxClient()) {
+      const display = el("device-text-single-display").value;
+      if (display === "summary") body.summary_only = true;
+      if (display === "oldest") body.read_oldest_activity = true;
+    }
+    if ((body.receive_after_renewal || (body.additional && (action === "sync_history" || checksInbox(action)))) &&
+        privateInboxClient()) {
+      const chosen = el("device-text-read-chats").querySelectorAll("input:checked")[0];
+      if (chosen && body.additional) body.read_activity_for = chosen.value;
+      else if (el("device-text-read-single").checked) body.read_new_if_single = true;
+      else if (el("device-text-read-activity").checked) body.read_activity_if_single = true;
+      else if (el("device-text-read-replies").checked) body.read_linked_replies_if_single = true;
+    }
+    if ((action === "sync_history" || checksInbox(action)) && body.history_consent &&
+        privateInboxClient() && el("device-text-extended").checked) {
+      body.extended_sync = true;
+      if (el("device-text-wait").checked) body.wait_for_changes = true;
+    }
+    resetReadingOptions();
+    if (checksInbox(action)) {
+      el("device-text-sync").checked = false;
+      showHistoryTiming();
+    }
+    if (body.wait_after_reply || backgroundAfterReply) chooseReplyTiming();
+    el("device-text-remember").checked = false;
+    el("device-text-after-renewal").checked = false;
+    if (body.receive_after_renewal) showSavedRouter();
+    if (replyQueue?.sending) resetDeviceTextAction();
+    pass.value = "";
+    consent.checked = false;
+    // A failed delivery can still leave a pending reply in the vault.
+    // Refresh the local state before offering another action on a saved copy.
+    if (linked && el("history-target").open) resetSavedHistory();
+    const controller = deviceTextRequest = new AbortController();
+    const controls = panel.querySelectorAll("input, select, button, textarea");
+    for (const control of controls) control.disabled = true;
+    status.textContent = body.action === "stop_delivery_inbox" ? "Stopping this linked inbox…"
+      : body.receive_after_renewal ? "Verifying renewal, then receiving without sending replies. Keep the app open…"
+      : body.wait_after_reply ? "Sending, then listening after delivery for up to 30 seconds total. Keep the app open…"
+      : body.extended_sync && checksInbox(action) ? (action === "receive_inbox"
+        ? "Receiving without sending replies. " : "Checking inboxes and retrying queued replies. ") +
+        "Syncing shared history for up to 30 seconds. Keep the app open…"
+      : body.wait_for_text ? "Waiting up to 30 seconds for texts without sending replies. Keep the app open…"
+      : body.wait_for_changes ? "Waiting up to 30 seconds for changes from your original desktop. Keep the app open…"
+      : body.extended_sync ? "Syncing shared history for up to 30 seconds. Keep the app open…"
+      : action === "sync_history" ? "Checking shared history…"
+      : action === "review_history" || action === "review_device_history" ? "Checking local history permissions…"
+      : action === "review_destinations_inbox" ? "Checking delivery devices on this desktop…"
+      : action === "review_chat_approvals_inbox" ? "Comparing my devices on this desktop…"
+      : action === "review_approvals_inbox" ? "Checking inbox approvals on this desktop…"
+      : action === "review_inbox" || action === "review_device_inbox" ? "Checking received requests on this desktop…"
+      : action === "send_request_inbox" ? "Sending inbox requests to your original desktop…"
+      : action === "send_renewal_inbox" ? "Sending renewal requests to your original desktop…"
+      : ["forward_request_inbox", "forward_renewal_inbox"].includes(action) ? "Sending your approval to the verified contact…"
+      : action === "fetch_inbox" ? "Checking for signed confirmations for seven seconds…"
+      : action === "recover_inbox" ? "Checking for a signed revocation for seven seconds…"
+      : action === "retry_setup_inbox" ? "Scheduling another setup signal…"
+      : action === "retry_confirmation_inbox" ? "Scheduling another renewal confirmation…"
+      : ["stage_inbox", "queue_inbox"].includes(body.action) ? "Saving the reply on this device…"
+      : body.action === "edit_queued_inbox" ? "Updating the selected reply…"
+      : body.action === "stop_synced_retry_inbox" ? "Stopping this retry…"
+      : body.action === "remove_queued_inbox" ? "Removing the selected reply…"
+      : action === "review_queue_inbox" ? "Reading queued replies on this device…"
+      : action === "reply_inbox" ? "Sending and waiting for the contact’s receipt…"
+      : action === "receive_inbox" ? "Receiving texts without sending replies…"
+      : action === "check_inbox" ? "Checking the inbox for seven seconds…" : "Checking the exchange…";
+    try {
+      const path = desktop ? "/api/v1/desktop/device-inbox" : "/api/v1/android/device-text";
+      const result = await apiRequest("POST", path, body, controller.signal);
+      if (controller !== deviceTextRequest || !panel.open) return;
+      // A receive, local review or receipt refreshes the directory entry.
+      // Further queue actions use the revision from the reviewed result.
+      if (pickedSetupRouter && (action === "receive_inbox" || action === "review_queue_inbox" ||
+          (body.action === "reply_inbox" && result.delivered && !result.pending))) {
+        pickedSetupRouter = {router:body.router};
+      }
+      if (body.action === "review_chat_approvals_inbox") {
+        showChatApprovals(account, contact, result);
+        return;
+      }
+      if (body.action === "review_device_history") {
+        showDeviceHistoryAccess(account, device, result);
+        return;
+      }
+      if (body.action === "review_approvals_inbox") {
+        showInboxApprovals(account, device, result);
+        return;
+      }
+      if (body.action === "review_device_inbox") {
+        if (account === state.account?.account_id && body.router === el("device-text-router").value.trim()) {
+          showInboxRequests(result.offers, [], device);
+        }
+        return;
+      }
+      if (body.action === "stop_delivery_inbox") {
+        status.textContent = result.delivery_stopped === true
+          ? "Delivery stopped for this linked inbox. The regular conversation and other inboxes are unchanged."
+          : "Could not confirm the change. Review delivery devices again.";
+        if (result.delivery_stopped === true && result.code) {
+          el("device-text-code").value = result.code;
+          el("device-text-output").classList.remove("hidden");
+          status.textContent += " To notify your contact, share this code privately before closing this view. On the affected device, choose Apply stop notice.";
+        } else if (result.delivery_stopped === true) {
+          status.textContent += " No stop notice is available. Your contact may still see the old deadline.";
+        }
+        return;
+      }
+      if (linked && result.device_list_changed) pauseSharedInboxes();
+      if (linked && action === "apply_stop_inbox") {
+        if (result.inbox_stopped !== true) {
+          status.textContent = "Could not confirm the stop. Reopen this device to check access.";
+          return;
+        }
+        input.value = "";
+        const identity = linkedTextIdentity;
+        const until = result.expires_at;
+        identity.closed_inboxes = (identity.closed_inboxes || []).filter(item => item.contact !== contact);
+        if (Number.isSafeInteger(until)) identity.closed_inboxes.push({contact,expires_at:until});
+        for (const field of ["inbox_access", "pending_replies", "renewals"]) {
+          identity[field] = (identity[field] || []).filter(item => item.contact !== contact);
+        }
+        identity.inboxes = (identity.inboxes || []).filter(id => id !== contact);
+        removeRouterHint(contact);
+        if (el("history-saved").value === contact) {
+          el("history-inbox").replaceChildren();
+          el("history-inbox").classList.add("hidden");
+        }
+        if (result.expired_replies) identity.expired_replies = result.expired_replies;
+        showLinkedContacts();
+        showSavedInboxes();
+        status.textContent = "Notice verified. This inbox has ended. Saved messages remain available." +
+          (until ? " Request a new inbox after " + new Date(until * 1000).toLocaleString() + "." : "");
+        return;
+      }
+      if (linked && result.link_revoked) {
+        clearDeviceLinks();
+        el("link-new").open = true;
+        const notice = el("link-new-status");
+        notice.textContent = "Account link revoked by the original device. Access is locked. Saved copies remain on this device. Reopen the link to review cleanup or request a new link.";
+        notice.scrollIntoView({block: "nearest"});
+        return;
+      }
+      input.value = "";
+      if (["stage_inbox", "queue_inbox"].includes(body.action)) {
+        el("device-text-action").value = "check_inbox";
+        resetDeviceTextAction();
+      }
+      if (["remove_queued_inbox", "edit_queued_inbox", "stop_synced_retry_inbox"].includes(body.action) ||
+          replyQueue?.renewal) resetDeviceTextAction();
+      const refreshesInbox = linked && (checksInbox(action) || ["reply_inbox", "review_queue_inbox"].includes(action));
+      if (refreshesInbox) {
+        updatePendingReplies(result.checks || [{...result, contact}]);
+      }
+      if (action === "fetch_inbox" && !body.additional && result.accepted !== true) {
+        status.textContent = "No confirmation received. Try again. After the first minute, ask your contact to choose Retry renewal confirmation, or use Finish renewal with their private code.";
+        return;
+      }
+      let inboxDeadline;
+      if (linked && action === "fetch_inbox" && body.additional) {
+        const ids = [contact, ...body.additional];
+        const items = result.confirmations;
+        if (!Array.isArray(items) || items.length !== ids.length ||
+            !items.every((item, i) => item?.contact === ids[i] && typeof item.accepted === "boolean" &&
+              !(item.failed && item.accepted))) {
+          status.textContent = "Reopen the link to check which renewals were confirmed.";
+          return;
+        }
+        for (const item of items) {
+          if (!item.accepted) continue;
+          applyInboxWindow(item.contact, item);
+          linkedTextIdentity.renewals = linkedTextIdentity.renewals.filter(row => row.contact !== item.contact);
+        }
+        showLinkedContacts();
+      } else if (linked && ["send_request_inbox", "send_renewal_inbox"].includes(action) && body.additional) {
+        const ids = [contact, ...body.additional];
+        if (!Array.isArray(result.requests) || result.requests.length !== ids.length ||
+            !result.requests.every((item, i) => item.contact === ids[i] && typeof item.sent === "boolean" &&
+              Number.isSafeInteger(item.expires_at) && item.expires_at * 1000 > Date.now())) {
+          status.textContent = "Reopen the link to review which inbox requests were saved.";
+          return;
+        }
+        const identity = linkedTextIdentity;
+        if (action === "send_renewal_inbox") {
+          // The existing access deadline changes only on verified confirmation.
+          const pending = result.requests.map(({contact, expires_at, setup}) =>
+            renewalAfterReview({contact, expires_at, setup}, body));
+          identity.renewals = [...pending, ...(identity.renewals || []).filter(item => !ids.includes(item.contact))];
+          reviewedSetup = pendingRenewal(contact);
+        } else {
+          identity.inboxes = [...new Set([...ids, ...(identity.inboxes || [])])];
+          const checkGroup = reviewedSetup?.setup.checkGroup || ids;
+          identity.inbox_access = (identity.inbox_access || []).filter(item => !ids.includes(item.contact));
+          for (const {contact, expires_at, inbox} of result.requests) {
+            const entry = {contact, expires_at, established:false};
+            if (inbox?.state === "waiting" && inbox.expires_at === expires_at && inbox.setup) {
+              entry.setup = inbox.setup.shared_route && inboxChoices.has(inbox.setup.duration)
+                ? {...inbox.setup, checkGroup} : inbox.setup;
+              if (inbox.share_replies === true) entry.share_replies = true;
+            }
+            identity.inbox_access.push(entry);
+          }
+          reviewedSetup = initialSetup(contact);
+        }
+        showLinkedContacts();
+      } else if (linked && ["request_inbox", "send_request_inbox", "renew_inbox", "send_renewal_inbox", "finish_inbox", "fetch_inbox", "cancel_inbox"].includes(action)) {
+        if (["request_inbox", "send_request_inbox", "finish_inbox", "fetch_inbox"].includes(action)) {
+          inboxDeadline = applyInboxWindow(contact, result);
+        }
+        const others = (linkedTextIdentity.renewals || []).filter(item => item.contact !== contact);
+        linkedTextIdentity.renewals = result.renewal ? [renewalAfterReview(result.renewal, body), ...others] : others;
+        if (action === "request_inbox" || action === "send_request_inbox") {
+          reviewedSetup = initialSetup(contact);
+        } else if (result.renewal) {
+          replyQueue = null;
+          reviewedSetup = pendingRenewal(contact);
+        }
+        showLinkedContacts();
+      }
+      if (linked && result.router_forgotten) {
+        removeRouterHint(contact);
+        el("device-text-router").value = "";
+      }
+      if (linked && (result.history_router_forgotten || result.disconnected)) {
+        removeHistoryRouter(contact);
+        el("device-text-router").value = "";
+      }
+      // Only a verified send may replace this chat's router shortcut.
+      const savedAfterReply = body.action === "reply_inbox" && result.delivered === true &&
+        result.pending === false && result.can_reply === true && !result.queued_offline &&
+        Number.isSafeInteger(result.expires_at) && result.router_saved_until === result.expires_at &&
+        result.expires_at * 1000 > Date.now();
+      if (body.remember_router && action === "sync_history") {
+        for (const item of result.histories || [{...result, contact}]) {
+          if (item.failed || item.history_router_saved !== true || !["current", "more"].includes(item.sync) ||
+              (item.contact !== contact && !body.additional?.includes(item.contact))) continue;
+          removeHistoryRouter(item.contact);
+          linkedTextIdentity.history_routers.push(bindHistoryInbox({
+            contact:item.contact, router:body.router, inbox_until:item.inbox_until
+          }, linkedTextIdentity.inbox_access));
+        }
+      } else if (refreshesInbox || (linked && body.receive_after_renewal)) {
+        for (const item of result.checks || result.confirmations || [{...result, contact}]) {
+          if (body.receive_after_renewal && (item.accepted !== true || item.receive_failed)) continue;
+          const until = body.receive_after_renewal ? item.inbox?.expires_at : item.expires_at;
+          if (item.failed || !Number.isSafeInteger(until) || until * 1000 <= Date.now() ||
+              (item.contact !== contact && !body.additional?.includes(item.contact))) continue;
+          // Keep a saved history route usable for the next review without
+          // saving an inbox address or reusing the last check's consent.
+          if (item.inbox_until === until && !item.renewing) {
+            const histories = linkedTextIdentity.history_routers || [];
+            const index = histories.findIndex(hint => hint.contact === item.contact && hint.router === body.router);
+            if (index >= 0) histories[index] = bindHistoryInbox({
+              contact:item.contact, router:body.router, inbox_until:until
+            }, linkedTextIdentity.inbox_access);
+          }
+          if (!(checksInbox(action) || body.receive_after_renewal || body.action === "reply_inbox") ||
+              !body.remember_router || item.router_saved_until !== until ||
+              (body.action === "reply_inbox" && !savedAfterReply)) continue;
+          const previous = linkedTextIdentity.inbox_routers?.find(hint =>
+            hint.contact === item.contact && hint.router === body.router &&
+            hint.expires_at === item.router_saved_until);
+          removeRouterHint(item.contact);
+          linkedTextIdentity.inbox_routers.push({
+            contact: item.contact, router: body.router, expires_at: item.router_saved_until,
+            // A fresh save can confirm or withdraw the history key match.
+            // Older daemons only return the deadline for the saved address.
+            shared_route: item.shared_route === undefined ? previous?.shared_route : item.shared_route === true,
+          });
+        }
+      }
+      if (linked && result.expired_replies) linkedTextIdentity.expired_replies = result.expired_replies;
+      if (linked && result.contacts) {
+        const selected = [contact, ...(body.additional || [])];
+        updateReplyReminders(result.unseen_replies, selected);
+        refreshLinkedContacts(result.contacts, selected, result.unopened);
+      } else if (linked && (result.sync === "current" || result.sync === "more")) {
+        // Older single-chat responses only report verified page progress.
+        const chat = linkedTextIdentity.contacts.find(item => item.contact === contact);
+        if (chat) chat.history_incomplete = result.sync === "more";
+      }
+      const pageChoice = body.read_activity_for ? {contact:body.read_activity_for}
+        : body.read_activity_if_single || body.read_oldest_activity ? "activity"
+        : body.read_linked_replies_if_single ? "replies" : body.read_new_if_single ? "incoming" : null;
+      displayDeviceText(action, result, body.router, [contact, ...(body.additional || [])], pageChoice);
+      let openedPageNumber;
+      if (body.read_oldest_activity) {
+        const page = result.opened;
+        const opened = displaySelectedPage(result, [contact], "activity", () => validPagePosition(page));
+        if (opened) {
+          openedPageNumber = page.offset / 50 + 1;
+          const remaining = savedUnreadLabel(contact);
+          if (remaining) status.textContent += " Still unread here · " + remaining + ".";
+          if (page.offset || page.older) offerSavedPages(contact, {offset:page.offset, older:page.older});
+        } else if (!result.read_unavailable) {
+          status.textContent += page ? " Could not display the saved page." : " No unread activity saved here.";
+        }
+      } else if (body.summary_only && result.summary_only) {
+        const remaining = savedUnreadLabel(contact);
+        status.textContent += " Chat left closed." + (remaining ? " " + remaining + "." : "");
+        if (result.contacts?.some(entry => entry.contact === contact)) offerSavedPages(contact, {summaryOnly:true});
+      }
+      if (!linked && action === "share_history" && result.code) offerInboxReviewAfterSharing(account, device, body.router);
+      if (!linked && (result.code || result.accepted || result.setup_until)) offerRemainingRequests(reviewedInbox);
+      if (linked && result.renewal?.setup) status.append(" " + renewalGuidance(result.renewal));
+      if (inboxDeadline) {
+        status.textContent += inboxDeadlines(result.inbox, inboxDeadline);
+        if (result.code || result.accepted === true) {
+          offerFirstInboxCheck(action, [contact], body.router, result.inbox.state === "pending");
+        }
+      }
+      if (refreshesInbox && !body.additional) {
+        offerInboxAction(contact, body.router, result, null,
+          {summaryOnly:body.summary_only || body.read_oldest_activity, pageNumber:openedPageNumber});
+      }
+      if (linked && !body.additional && result.older && result.contacts?.length === 1 &&
+          result.contacts[0].contact === contact && result.messages?.length) {
+        offerSavedPages(contact);
+      }
+      if (linked && body.history_consent && (checksInbox(action) || action === "sync_history")) {
+        offerHistoryContinuation(action, body.router, [contact, ...(body.additional || [])],
+          result.histories || result.checks || [{contact, sync:result.sync}], body.summary_only || body.read_oldest_activity);
+      }
+      if (linked && checksInbox(action) && body.additional && result.checks) {
+        offerIncompleteInboxes(action, body.router, [contact, ...body.additional], result.checks);
+      } else if (linked && !body.additional && result.wait_interrupted &&
+          (checksInbox(action) || (body.action === "reply_inbox" &&
+            (result.pending || (body.wait_after_reply && result.delivered))))) {
+        // Never release the rest of an interrupted queue on a recheck.
+        offerIncompleteInboxes(action, body.router, [contact], [{...result, contact}]);
+      }
+      if (linked && body.receive_after_renewal && body.additional && result.confirmations) {
+        // Pending confirmations use their own listener. Only recheck the
+        // new inboxes that did not finish the optional receive.
+        offerIncompleteInboxes(action, body.router, [contact, ...body.additional],
+          result.confirmations.map(item => ({
+            contact:item.contact, renewing:!item.accepted, failed:item.receive_failed,
+            established:item.inbox?.state !== "waiting" && item.inbox?.setup?.kind !== "renewed",
+          })));
+      }
+      if (linked && body.history_consent && result.pending_update_ended === true) {
+        linkedTextIdentity.pendingUpdateUntil = null;
+        hideHistoryRequest();
+        el("history-target-pass").value = "";
+        const notice = "The previous transfer request is no longer usable. Create a new request if you still need a private copy.";
+        el("history-target-status").textContent = notice;
+        status.textContent += " " + notice;
+      }
+      if (linked) {
+        showSavedRouter();
+        showSavedInboxes();
+      }
+      if (backgroundAfterReply && result.background_unavailable) {
+        status.textContent += result.delivered
+          ? " Background checks could not start. Use Receive only to request them again."
+          : " Background checks stayed off because delivery is unconfirmed.";
+      } else if (result.background_unavailable) {
+        status.textContent += " Background checks could not start. Check each selected inbox and try again.";
+      } else if (body.background_contacts?.length && result.background_offered === body.background_contacts.length) {
+        const count = result.background_offered;
+        status.textContent += " Review the Android prompt for background checks on " +
+          (count === 1 ? "1 inbox." : count + " inboxes.");
+      }
+      if (body.remember_router && action === "sync_history" && !result.histories) {
+        status.textContent += result.history_router_saved
+          ? " History router saved on this device." : " History router was not saved.";
+      }
+      if (body.remember_router && checksInbox(action) && !result.checks) status.textContent += result.router_saved_until
+        ? " Router saved on this device." : " Router could not be saved. Check that the inbox is ready.";
+      if (body.remember_router && body.action === "reply_inbox") status.textContent += savedAfterReply
+        ? " Router saved on this device."
+        : result.delivered ? " Router could not be saved. Check inbox to try saving it again."
+        : " Router was not saved because delivery is unconfirmed.";
+      if (linked && result.device_list_changed) offerPausedInboxes(status, el("device-text"));
+    } catch (error) {
+      if (controller !== deviceTextRequest) return;
+      if (body.action === "check_inbox" && body.queue_after) {
+        el("device-text-action").value = "review_queue_inbox";
+        resetDeviceTextAction();
+        status.textContent = error.code === "invalid_passphrase" ? "Incorrect passphrase. View queued replies again."
+          : "Delivery unconfirmed. View queued replies again before retrying.";
+        return;
+      }
+      if (body.require_connected_pin && error.code === "relay_key_mismatch") {
+        status.textContent = "The saved router changed or disconnected. Clear the address and choose a verified router again.";
+        return;
+      }
+      if (body.action === "remove_queued_inbox" || body.action === "stop_synced_retry_inbox" ||
+          (body.action === "edit_queued_inbox" && error.code !== "invalid_passphrase")) resetDeviceTextAction();
+      status.textContent = error.code === "invalid_passphrase" ? "Incorrect passphrase."
+        : body.action === "stop_delivery_inbox" ? "Could not confirm the stop. The inbox or queue may have changed. Review delivery devices again."
+        : body.action === "edit_queued_inbox" ? "Could not confirm the edit. View queued replies again."
+        : body.action === "stop_synced_retry_inbox" ? "Could not stop the retry. Review the queue and saved copy again."
+        : body.action === "remove_queued_inbox" ? "Could not confirm removal. View queued replies again."
+        : action === "review_queue_inbox" ? "No active queue found for this contact and router. Reopen the link to check access."
+        : ["stage_inbox", "queue_inbox"].includes(body.action) ? "Could not confirm the queued reply. Reopen the link and review pending replies before trying again."
+        : action === "review_inbox" ? "Could not review requests. Check each verified contact, the router and local device permissions."
+        : action === "review_device_inbox" ? "Could not review requests. Check your approved device ID, router and local device permissions."
+        : action === "review_approvals_inbox" ? "Could not review approvals. Check the device ID and original vault passphrase."
+        : action === "review_chat_approvals_inbox" ? "Could not compare devices. Check the verified contact and original vault passphrase."
+        : action === "review_device_history" ? "Could not review shared chats. Check the approved device ID or review history access by contact."
+        : action === "review_destinations_inbox" ? "Could not review delivery devices. Check the verified contact and desktop passphrase."
+        : action === "forget_router_history" ? "Could not remove the history router. Check the contact and device passphrase."
+        : action === "forget_router_inbox" ? "Could not remove the saved router. Check the contact and device passphrase."
+        : action === "apply_stop_inbox" ? "Could not apply the notice. Check the contact and code. Review and remove unsent drafts or resolve a pending renewal first."
+        : reviewedSetup ? "Could not retry the original request. Check its deadline and router key, then reopen the link."
+        : reviewedInbox?.retry ? "Could not confirm this retry. A receipt or another attempt may have changed it. Choose Review received requests again."
+        : reviewedInbox ? "Could not confirm this request. Check the duration and choose Review received requests again. For a renewal, collect any waiting texts first."
+        : action === "approve_inbox" && inboxChoices.get(body.inbox_duration)?.sharing
+          ? "Check the IDs, router, duration and 15-minute deadline. If the device list changed, choose Manage device → Prepare device list update. The linked device needs a fresh sharing request."
+        : action === "share_history" ? "Check the device, contacts and router key. To change routers for a shared chat, use Continue catch-up on the linked device. For a group, request two to four new chats."
+        : action === "recover_inbox" ? "Could not check this approval. Use the original device ID, verified contact and pinned router. Reopen the device list to check its status."
+        : action === "retry_setup_inbox" ? "Could not retry setup. Check the device ID, contact and router. Setup may still be running, already acknowledged or replaced by a text. The inbox may also have expired."
+        : action === "retry_confirmation_inbox" ? "No confirmation available to retry. Check the contact, device ID and router. Wait for the first minute to end. For private acceptance, share the confirmation code privately."
+        : action === "sync_history" && body.additional ? "Check that every selected chat has shared history on this router. Try syncing each chat separately."
+        : history ? "Check this device’s history sharing settings and the selected conversation."
+        : ["replace_inbox", "deliver_inbox"].includes(action) ? "Check the renewal approval, router key, IDs and duration. Have the linked device check for outstanding texts before trying again."
+        : action === "fetch_inbox" && body.additional ? "Reopen the link to check which renewals are pending. Select only contacts on the same router."
+        : action === "fetch_inbox" ? "Check the pending renewal, contact and router key. You can also use Finish renewal with the contact’s code."
+        : action === "finish_inbox" ? "Check the contact, router key and confirmation. Ask your contact to repeat Accept an inbox renewal with the same approval if needed."
+        : action === "cancel_inbox" ? "Check the contact and router. You can discard a pending renewal only after its 15-minute setup window ends."
+        : action === "forward_request_inbox" ? "No matching new inbox request. Check the device, contact, router and duration. Retry within 15 minutes or use Approve my linked inbox with the private code."
+        : action === "accept_request_inbox" ? "No matching new inbox approval. Check the device, contact, router and duration. Ask the owner to retry or use Accept a contact’s inbox with their private code."
+        : ["approve_renewal_inbox", "forward_renewal_inbox"].includes(action) ? "No matching renewal to approve. Check the device, contact, router and duration. Retry within 15 minutes or use Approve my linked inbox with the private code."
+        : action === "accept_received_inbox" ? "No matching renewal ready. Check the account, device, router and duration. Have the device collect any waiting texts. Ask the owner to retry or use Accept and send confirmation with their code."
+        : action === "send_renewal_inbox" && body.additional ? "Reopen the link to review pending renewals. Choose only ready inboxes sharing this router and handle pending replies separately."
+        : ["renew_inbox", "send_renewal_inbox"].includes(action) ? "Check pending replies and use the same contact and router. If the previous inbox expired, request a new one. Discard a stale renewal only if the contact never accepted it."
+        : action === "send_request_inbox" && body.additional ? "Check that all selected chats share this router and have no active inbox or renewal. Reopen the link before retrying a single chat."
+        : setsInboxDuration(action) ? "Check the IDs, router key and matching duration. Use a verified chat without a timer. Accept within 15 minutes or renew the request on the linked device."
+        : body.additional ? "Check that every selected inbox is current and uses this router. Try each inbox separately."
+        : inbox ? "Check the IDs, test router and approval expiry. Choose Check inbox before sending again."
+        : action === "set_offline" || action === "set_phone_only" ? "Cannot switch modes. Check your link and existing network settings."
+        : "Check the IDs, current approval, code and 15-minute window. Use a verified chat without a timer. The contact sends first.";
+    } finally {
+      if (controller === deviceTextRequest) {
+        if (keepChat) clearDeviceThread();
+        deviceTextRequest = null;
+        for (const control of controls) control.disabled = false;
+        showSetupRetry(action);
+        limitInboxSelection();
+        status.scrollIntoView({block: "nearest"});
+      }
+    }
+  }
+
+  async function copyDeviceText() {
+    const field = el("device-text-code");
+    const code = field.value;
+    if (!code || !el("device-text").open) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      if (field.value === code) el("device-text-status").textContent = "Code copied. Share it privately.";
+    } catch {
+      if (field.value !== code) return;
+      field.focus();
+      field.select();
+      el("device-text-status").textContent = "Copy the selected code manually.";
+    }
+  }
+
+  let historyOffset = 0;
+
+  function clearLinkedHistory() {
+    historyRequest?.abort();
+    historyRequest = null;
+    el("history-approved").open = false;
+    el("history-start-sharing").open = false;
+    for (const side of ["owner", "target"]) {
+      const panel = el("history-" + side);
+      panel.open = false;
+      for (const input of panel.querySelectorAll("input, textarea")) input.value = "";
+      for (const control of panel.querySelectorAll("input, select, button, textarea")) control.disabled = false;
+      el("history-" + side + "-status").textContent = "";
+    }
+    el("history-contact").replaceChildren();
+    el("history-contact-id").textContent = "";
+    el("history-choices").replaceChildren();
+    el("history-more").classList.add("hidden");
+    el("history-full").checked = false;
+    el("history-full-row").classList.add("hidden");
+    savedHistoryPicker([]);
+    el("history-view").replaceChildren();
+    el("history-roster").replaceChildren();
+    hideHistoryRequest();
+    offerFirstSharedChat();
+    el("history-output").classList.add("hidden");
+    el("history-copy-qrs").replaceChildren();
+  }
+
+  function chooseHistoryContact() {
+    const picker = el("history-contact");
+    const eligible = state.contacts.filter(c => c.verified && !dmBlocked(c.contact_id) && !dmRemoved(c.contact_id));
+    const prompt = makeEl("option", "", "Choose what to share");
+    prompt.value = "";
+    const listOnly = makeEl("option", "", "Device list only");
+    listOnly.value = "list-only";
+    const contactsOnly = makeEl("option", "", "Contact names and IDs only");
+    contactsOnly.value = "contacts-only";
+    contactsOnly.disabled = !eligible.length;
+    picker.replaceChildren(prompt, listOnly, contactsOnly);
+    for (const contact of eligible) {
+      const option = makeEl("option", "", "Device list and texts with " + recipientName(contact.contact_id));
+      option.value = contact.contact_id;
+      picker.append(option);
+    }
+    el("history-contact-id").textContent = "";
+  }
+
+  function otherHistoryContacts() {
+    const selected = el("history-contact").value;
+    const list = el("history-choices");
+    el("history-choices-title").textContent = selected === "contacts-only"
+      ? "Choose contacts to copy without texts" : "Other contacts in this recent copy";
+    list.replaceChildren();
+    if (selected && selected !== "list-only") {
+      for (const contact of state.contacts) {
+        const id = contact.contact_id;
+        if (id === selected || !contact.verified || dmBlocked(id) || dmRemoved(id)) continue;
+        const label = makeEl("label");
+        if (selected === "contacts-only") {
+          const box = makeEl("input");
+          box.type = "checkbox";
+          box.value = id;
+          label.append(box);
+        }
+        label.append(makeEl("span", "", recipientName(id)), makeEl("code", "", id));
+        if (selected !== "contacts-only") {
+          const scope = makeEl("select", "field-input");
+          scope.dataset.contact = id;
+          for (const [value, text] of [["", "Leave out"], ["name", "Name and ID only"], ["texts", "Include recent texts"]]) {
+            const option = makeEl("option", "", text);
+            option.value = value;
+            scope.append(option);
+          }
+          label.append(scope);
+        }
+        list.append(label);
+      }
+    }
+    el("history-more").classList.toggle("hidden", !list.childElementCount);
+  }
+
+  function updateNewTextButton() {
+    const contact = el("history-saved").value;
+    const count = linkedTextIdentity?.sealedChats?.[contact];
+    const selected = privateInboxClient() && linkedTextIdentity &&
+      contact === el("history-saved-id").textContent &&
+      linkedTextIdentity.contacts.some(item => item.contact === contact);
+    const enabled = selected && Number.isSafeInteger(count) && count > 0;
+    const button = el("history-unopened");
+    button.classList.toggle("hidden", !enabled);
+    button.textContent = enabled ? "Read new texts (" + count + ")" : "Read new texts";
+    const copies = linkedTextIdentity?.unseenReplies?.get(contact);
+    const canRead = selected && Number.isSafeInteger(copies) && copies > 0;
+    const linked = el("history-linked-replies");
+    linked.classList.toggle("hidden", !canRead);
+    linked.textContent = canRead ? "Read linked replies (" + copies + ")" : "Read linked replies";
+    const mixed = !!(enabled && canRead);
+    el("history-activity").classList.toggle("hidden", !mixed);
+    button.classList.toggle("btn-primary", !mixed);
+    button.classList.toggle("btn-secondary", mixed);
+    return {incoming: !!enabled, replies: !!canRead, activity: mixed};
+  }
+
+  function showUnreadNavigation(current) {
+    const box = el("history-next-unread");
+    const pass = el("history-target-pass");
+    const hint = el("history-enter-hint");
+    // Only an explicit continuation overrides the form's latest-page default.
+    pass.onkeydown = null;
+    hint.textContent = "";
+    box.replaceChildren();
+    box.classList.add("hidden");
+    const identity = linkedTextIdentity;
+    if (!current || !identity || !privateInboxClient()) return;
+    const contacts = identity.contacts;
+    const index = contacts.findIndex(item => item.contact === current);
+    if (index < 0) return;
+    const remaining = savedUnreadLabel(current);
+    if (remaining) {
+      const resume = makeEl("button", "btn btn-secondary", "Continue in this chat · " + remaining);
+      resume.type = "button";
+      const ready = () => box.contains(resume) && identity === linkedTextIdentity && el("history-target").open &&
+        !linkRequest && !deviceTextRequest && !historyRequest && el("history-saved").value === current;
+      resume.addEventListener("click", () => {
+        if (!ready()) return;
+        const available = updateNewTextButton();
+        if (!available.incoming && !available.replies) return;
+        const button = el(available.activity ? "history-activity" :
+          available.incoming ? "history-unopened" : "history-linked-replies");
+        hint.textContent = "Press Enter to continue with the oldest unread activity in this chat.";
+        pass.onkeydown = event => {
+          if (event.key !== "Enter" || composingKey(event)) return;
+          event.preventDefault();
+          if (!event.repeat && ready() && !button.disabled) pass.form.requestSubmit(button);
+        };
+        pass.value = "";
+        pass.focus();
+        pass.scrollIntoView({block:"center"});
+      });
+      box.append(resume);
+      box.classList.remove("hidden");
+    }
+    for (let offset = 1; offset < contacts.length; offset++) {
+      const {contact} = contacts[(index + offset) % contacts.length];
+      const label = savedUnreadLabel(contact);
+      if (!label) continue;
+      const choose = makeEl("button", "btn btn-secondary", "Select next unread chat");
+      choose.type = "button";
+      choose.addEventListener("click", () => {
+        if (!box.contains(choose) || identity !== linkedTextIdentity || !el("history-target").open ||
+            el("history-saved").value !== current || !savedUnreadLabel(contact)) return;
+        selectSavedChat(contact);
+      });
+      box.append(makeEl("bdi", "", linkedContactLabel(contact) + " · " + label), choose);
+      box.classList.remove("hidden");
+      break;
+    }
+  }
+
+  function resetSavedHistory(contacts = linkedTextIdentity?.contacts || []) {
+    window.clearTimeout(readerDeadline);
+    showUnreadNavigation();
+    historyOffset = 0;
+    const id = el("history-saved").value;
+    const incomplete = !!id && contacts.some(chat => chat.contact === id && chat.history_incomplete);
+    el("history-target-pass").value = "";
+    el("history-inbox").replaceChildren();
+    el("history-inbox").classList.add("hidden");
+    el("history-sync").classList.add("hidden");
+    el("history-pages").classList.toggle("hidden", !incomplete);
+    el("history-continue").classList.toggle("hidden", !incomplete);
+    el("history-older").classList.add("hidden");
+    el("history-newer").classList.add("hidden");
+    el("history-page-label").textContent = incomplete
+      ? "More changes are available. Continue catch-up creates a private request from the last saved page." : "";
+    el("history-confirm-remove").checked = false;
+    el("history-remove").open = false;
+    el("history-saved-id").textContent = id;
+    updateNewTextButton();
+    // A continuation code is bound to one conversation. Do not present it
+    // beside another selection, even if the names are identical.
+    const bound = el("history-request-contact");
+    if (bound.textContent && bound.textContent !== id) {
+      hideHistoryRequest();
+      offerFirstSharedChat();
+    }
+    el("history-view").replaceChildren();
+    el("history-target-status").textContent = "";
+  }
+
+  function savedHistoryPicker(contacts, current) {
+    const picker = el("history-saved");
+    picker.replaceChildren(...contacts.map(contact => {
+      const option = makeEl("option", "", contact.alias + " · " + contact.contact.slice(-8));
+      option.value = contact.contact;
+      return option;
+    }));
+    if (current) picker.value = current;
+    el("history-library").classList.toggle("hidden", !contacts.length);
+    el("history-remove").classList.toggle("hidden", !contacts.length);
+    resetSavedHistory(contacts);
+  }
+
+  function showLinkedRoster(roster) {
+    const view = el("history-roster");
+    view.replaceChildren(makeEl("h4", "", "Last received device list · Revision " + roster.revision),
+      makeEl("p", "", "Original device"), makeEl("code", "", roster.primary));
+    for (const key of roster.approved) {
+      const label = key === el("link-device-id").textContent ? "This device" : "Approved device";
+      view.append(makeEl("p", "", label), makeEl("code", "", key));
+    }
+  }
+
+  function showLinkedHistory(history, offset = 0, displayedRows, page = {}) {
+    historyOffset = offset;
+    // Live texts can push a recent copy past one page without ever
+    // requesting a full export. Local paging needs no sync permission.
+    const hasCheckpoint = typeof history.catch_up === "boolean";
+    el("history-pages").classList.toggle("hidden", !hasCheckpoint && !history.older && offset === 0);
+    el("history-continue").classList.toggle("hidden", !hasCheckpoint);
+    el("history-older").classList.toggle("hidden", !history.older);
+    el("history-newer").classList.toggle("hidden", offset === 0);
+    el("history-page-label").textContent = "Saved page " + (offset / 50 + 1) +
+      (!hasCheckpoint ? "" : history.catch_up
+        ? " · History incomplete. Some saved texts may still have pending edits or deletions."
+        : " · Caught up through the last export");
+    const view = el("history-view");
+    view.replaceChildren(makeEl("h4", "", history.alias), makeEl("code", "", history.contact));
+    showUnreadNavigation(history.contact);
+    if (displayedRows) {
+      view.append(...displayedRows);
+      return;
+    }
+    if (!history.messages.length) view.append(makeEl("p", "", "No eligible texts in this update."));
+    let firstNew;
+    for (const [index, message] of history.messages.entries()) {
+      const article = makeEl("article", message.outgoing ? "outgoing" : "incoming");
+      const fresh = !message.outgoing && page.new_positions?.includes(index);
+      if (fresh) {
+        article.classList.add("new-text");
+        firstNew ??= article;
+      }
+      if (message.outgoing && page.linked_reply_position === index && page.other_device_positions?.includes(index)) {
+        firstNew = article;
+      }
+      const who = linkedTextAuthor(message, index, page, history.alias);
+      const body = makeEl("p", "", message.body);
+      body.dir = "auto";
+      article.append(makeEl("small", "", who + " · " + new Date(message.created_at_ms).toLocaleString()), body);
+      view.append(article);
+    }
+    return firstNew;
+  }
+
+  function displaySavedPage(result, offset = 0, activity = false) {
+    // An explicit linked reply request takes priority over earlier texts.
+    // A combined read starts at the first reminder of either kind.
+    const incomingFirst = activity && result.new_positions?.some(i => i < result.linked_reply_position);
+    const firstNew = showLinkedHistory(result.history, result.offset ?? offset, null,
+      incomingFirst ? {...result, linked_reply_position:undefined} : result);
+    showSavedInbox(result);
+    el("history-sync").classList.toggle("hidden", !result.history_shared ||
+      !["setup", "desktop_link"].includes(state.deviceTextMode));
+    return firstNew;
+  }
+
+  function focusSavedText(article) {
+    article.tabIndex = -1;
+    article.focus({preventScroll:true});
+    article.scrollIntoView({block:"start"});
+  }
+
+  function showResumedPage(result, status, option) {
+    const lastChat = option === "read_last_chat";
+    const replies = option === "read_linked_replies_if_single";
+    const activity = option === "read_activity_if_single";
+    const identity = linkedTextIdentity;
+    const page = result.opened;
+    if (!page) {
+      if (activity) {
+        const chats = new Set([...Object.keys(result.unopened_chats || {}), ...Object.keys(result.unseen_replies || {})]);
+        status.textContent = result.read_unavailable || !result.unseen_replies || !result.unopened_chats
+          ? "Link reopened. Choose a saved chat to check its activity."
+          : chats.size > 1 ? "Several chats have new activity. Select a chat to read it."
+          : "Link reopened. No unread texts or unseen linked replies.";
+        return;
+      }
+      if (replies) {
+        status.textContent = result.read_unavailable || !identity?.unseenReplies
+          ? "Link reopened. Could not open linked replies. Choose a saved chat to try again."
+          : identity.unseenReplies.size
+          ? "Several chats have linked replies. Select a chat to read its replies."
+          : "Link reopened. No unseen replies from your other devices.";
+        return;
+      }
+      status.textContent = lastChat
+        ? "Link reopened. No last chat available. Choose a saved conversation to read."
+        : result.read_unavailable
+        ? "Link reopened. Could not open new texts. Select a saved chat to try again."
+        : Object.keys(result.unopened_chats || {}).length > 1
+        ? "Several chats have new texts. Select a chat to read its new texts."
+        : (identity?.unseenReplies ?? identity?.sealedReplies)?.size ? "Link reopened. No unread incoming texts."
+        : "Link reopened. No new texts saved on this device.";
+      return;
+    }
+    const contact = page.history.contact;
+    if (!identity?.contacts.some(entry => entry.contact === contact)) return;
+    const target = el("history-target");
+    status.textContent = lastChat ? "Link reopened. Showing the latest saved page of your last chat."
+      : activity ? "Link reopened. Showing the oldest unread activity in this chat."
+      : replies ? "Link reopened. Showing the oldest unseen reply from another linked device."
+      : "Link reopened. New texts are marked in the saved conversation.";
+    // Let the normal reader toggle initialize the picker before selecting
+    // the opened chat. Never render into a different or closed link.
+    target.addEventListener("toggle", () => {
+      if (!target.open || !el("link-new").open || identity !== linkedTextIdentity ||
+          !privateInboxClient() || historyRequest || deviceTextRequest) return;
+      savedHistoryPicker(identity.contacts, contact);
+      const firstNew = displaySavedPage(page, 0, activity);
+      const message = el("history-target-status");
+      if (activity) {
+        const next = updateNewTextButton();
+        message.textContent = next.activity ? "Choose Read oldest activity to continue in this chat."
+          : next.incoming ? "Choose Read new texts to continue in this chat."
+          : next.replies ? "Choose Read linked replies to continue in this chat."
+          : "All saved activity in this chat has been opened on this device.";
+      } else if (replies) {
+        message.textContent = identity.unseenReplies?.has(contact)
+          ? "Choose Read linked replies to continue in this chat."
+          : "Linked reply opened on this device. No network check was made.";
+      } else {
+        message.textContent = identity.sealedChats?.[contact]
+          ? "More new texts are saved on this device. Choose Read new texts to continue."
+          : lastChat ? "Latest saved page. No network check was made."
+          : "All new texts in this chat have been opened on this device.";
+      }
+      const focus = firstNew || (lastChat && el("history-view").lastElementChild);
+      if (focus) focusSavedText(focus);
+    }, {once:true});
+    target.open = true;
+  }
+
+  function showSavedInbox(result) {
+    window.clearTimeout(readerDeadline);
+    const now = Date.now();
+    const box = el("history-inbox");
+    const {history, inbox, history_shared: shared} = result;
+    if (!inbox || !linkedTextIdentity || state.unlocked ||
+        !["setup", "desktop_link"].includes(state.deviceTextMode)) return;
+    const identity = linkedTextIdentity;
+    const deadline = inbox.expires_at * 1000;
+    const status = makeEl("p");
+    box.replaceChildren(status);
+    const warning = deliveryWarning(history.contact);
+    if (warning) box.append(makeEl("p", "muted-note", warning));
+    box.classList.remove("hidden");
+    const expired = () => inbox.state !== "unconfigured" &&
+      (!Number.isFinite(deadline) || deadline <= Date.now());
+    const stale = () => box.replaceChildren(makeEl("p", "", "Read the saved copy again to refresh inbox access."));
+    const offer = (action, label, current, {waitForText = false} = {}) => {
+      const button = makeEl("button", "btn btn-secondary", label);
+      button.type = "button";
+      button.addEventListener("click", () => {
+        if (!box.contains(button) || identity !== linkedTextIdentity) return;
+        if (expired() || (current && !current())) return stale();
+        openSavedAction(history.contact, action, current, waitForText);
+      });
+      box.append(button);
+    };
+    if (inbox.state === "unconfigured") {
+      status.textContent = "To send and receive new texts while your desktop is off, request an inbox. Your desktop and contact must both approve.";
+      offer(shared ? "send_request_inbox" : "request_inbox", "Set up this inbox");
+      if (shared) offerSharedSetup(box, history.contact, () =>
+        el("history-target").open && el("history-saved").value === history.contact);
+      return;
+    }
+    if (expired()) return stale();
+    const until = new Date(deadline).toLocaleString();
+    const renewal = inbox.state === "renewing" && identity.renewals?.find(item =>
+      item.contact === history.contact && item.expires_at === inbox.expires_at);
+    refreshInboxReader(history.contact, inbox, shared, status, now, renewal);
+    if (inbox.state === "closed") {
+      status.textContent = "Inbox closed. Request again after " + until + ".";
+    } else if (inbox.state === "renewing") {
+      status.textContent = "Replies paused. Finish renewal by " + until + ".";
+      offer("fetch_inbox", "Check for confirmation");
+      if (renewal && renewalApproval(renewal)) {
+        status.textContent += " " + renewalGuidance(renewal, now);
+        offerRenewalRecovery(renewal, (label, action, current) => offer(action, label, current));
+      }
+    } else if (inbox.needs_reapproval) {
+      status.textContent = reapprovalHelp(inbox) + " Access ends " + until + ".";
+      if (inbox.state === "pending") offer("review_queue_inbox", "View queued replies");
+      else offer(renewalAction(history.contact, shared), "Renew this inbox");
+      offer("receive_inbox", "Receive only");
+    } else if (inbox.state === "pending") {
+      status.textContent = inbox.setup?.kind === "renewed"
+        ? "Reply pending. Waiting for setup. " + heldSetupGuidance() + " Access ends " + until + "."
+        : "Reply pending. Access ends " + until + ".";
+      if (inbox.reply_count) status.textContent += " " + replyReminderNote(inbox);
+      offer("check_inbox", "Review pending reply");
+      offer("receive_inbox", "Receive only");
+      offer("review_queue_inbox", "View queued replies");
+    } else if (inbox.state === "waiting") {
+      status.textContent = "Waiting for setup. " + setupGuidance(inbox.setup) + " Access ends " + until + ".";
+      offer("check_inbox", "Check this inbox");
+      offerSetupRecovery(history.contact, inbox, shared, (label, action, current) => offer(action, label, current));
+    } else if (inbox.state === "ready") {
+      status.textContent = "Inbox access ends " + until + ".";
+      offer("reply_inbox", "Reply from this device");
+      offer("check_inbox", "Check this inbox");
+      if (privateInboxClient()) {
+        const hint = savedInboxGroups(identity).flat().find(item => item.contact === history.contact);
+        offerChatReceive(history.contact, hint, () => privateInboxClient() && !expired(),
+          (label, action, current, options) => offer(action, label, current, options));
+      }
+      offer(renewalAction(history.contact, shared), "Renew this inbox");
+    } else stale();
+  }
+
+  function openSavedAction(contact, action, current, waitForText = false) {
+    if (contact !== el("history-saved").value || !el("history-target").open) return;
+    let page;
+    if (action === "reply_inbox" || waitForText) {
+      const view = el("history-view");
+      if (view.querySelector("code")?.textContent !== contact) return;
+      const rows = Array.from(view.querySelectorAll("article"));
+      if (rows.length) page = {rows, number:historyOffset / 50 + 1, local:true};
+    }
+    prepareLinkedAction(contact, action, current ? {contacts:[contact], current, waitForText} : undefined, page);
+  }
+
+  function prepareLinkedAction(contact, action, group, page) {
+    const panel = el("device-text");
+    const identity = linkedTextIdentity;
+    if (!contact || !identity || state.unlocked || deviceTextRequest || historyRequest || linkRequest ||
+        !el("link-new").open ||
+        panel.classList.contains("hidden") || !["setup", "desktop_link"].includes(state.deviceTextMode)) return;
+    // Selecting the saved ID is local. Never copy a passphrase or start a
+    // network request before the user has checked the router and consented.
+    const select = () => {
+      if (!panel.open || !el("link-new").open || identity !== linkedTextIdentity || state.unlocked ||
+          deviceTextRequest || linkRequest || historyRequest) return;
+      // Opening a closed panel is asynchronous. Recheck the entire group
+      // before selecting even the first contact.
+      if (group && !group.current()) {
+        showSavedInboxes();
+        el("device-text-status").textContent = "Access changed. Review your selection again.";
+        return;
+      }
+      el("device-text-action").value = action;
+      if (el("device-text-action").value !== action) return;
+      el("device-text-contact").value = contact;
+      el("device-text-router").value = "";
+      resetDeviceTextAction();
+      if (group) {
+        for (const box of el("device-text-choices").querySelectorAll("input")) {
+          box.checked = group.contacts.includes(box.value);
+        }
+        limitInboxSelection();
+        // Continue on the address just reviewed, even if the user chose
+        // not to save it or the saved shortcut points somewhere else.
+        if (group.router) {
+          showSavedRouter();
+          el("device-text-router").value = group.router;
+        } else useSavedRouter();
+        if (group.summaryOnly && group.contacts.length === 1 && (checksInbox(action) || action === "sync_history")) {
+          el("device-text-single-display").value = "summary";
+        }
+        if (group.waitForText && action === "receive_inbox") {
+          el("device-text-wait-for-text").checked = true;
+          const router = el("device-text-router").value.trim();
+          if (page && router && group.contacts.length === 1 && group.contacts[0] === contact) {
+            showReplyThread(contact, page.rows, page.number);
+          }
+        }
+      } else if (action === "send_request_inbox" || (action === "send_renewal_inbox" && initialSetup(contact))) {
+        useSavedRouter();
+      }
+      if (page && action === "reply_inbox") showReplyThread(contact, page.rows, page.number, page.local);
+      el(page && action === "reply_inbox" && group?.router ? "device-text-input"
+        : group ? "device-text-saved" : "device-text-router").focus();
+    };
+    clearLinkedHistory();
+    if (panel.open) select();
+    else {
+      panel.addEventListener("toggle", select, {once:true});
+      panel.open = true;
+    }
+  }
+
+  function hideHistoryRequest() {
+    el("history-request-contact").textContent = el("history-request-code").value = "";
+    el("history-qr").width = 0;
+    el("history-request-result").classList.add("hidden");
+  }
+
+  function showHistoryRequest(result, contact = "", reopening = false) {
+    if (!reopening) el("history-sealed").value = "";
+    el("history-request-contact").textContent = contact;
+    el("history-request-code").value = result.request;
+    drawLinkCode("history", result.qr);
+    el("history-request-result").classList.remove("hidden");
+    if (linkedTextIdentity) {
+      linkedTextIdentity.pendingUpdateUntil = Number.isSafeInteger(result.expires_at) ? result.expires_at * 1000 : null;
+      offerFirstSharedChat();
+    }
+  }
+
+  async function transferLinkedHistory(event) {
+    event.preventDefault();
+    const action = event.submitter?.value;
+    const owner = action === "history_export";
+    const side = owner ? "owner" : "target";
+    const panel = el("history-" + side);
+    if (!action || historyRequest || linkRequest || deviceTextRequest || !panel.open ||
+        (owner ? !state.unlocked : state.unlocked || state.vaultStatus !== "missing")) return;
+    const field = el("history-" + side + "-pass");
+    const body = { action, passphrase: field.value };
+    field.value = "";
+    const status = el("history-" + side + "-status");
+    if (owner) {
+      const selection = el("history-contact").value;
+      body.contact = selection === "list-only" ? null : selection;
+      if (body.contact) {
+        const choices = el("history-choices");
+        const additional = [];
+        const names = [];
+        if (selection === "contacts-only") {
+          for (const box of choices.querySelectorAll("input:checked")) additional.push(box.value);
+          if (!additional.length) {
+            status.textContent = "Select at least one verified contact to copy without texts.";
+            return;
+          }
+          body.contacts_only = true;
+          body.contact = additional.shift();
+        } else {
+          for (const scope of choices.querySelectorAll("select")) {
+            if (scope.value === "name") names.push(scope.dataset.contact);
+            if (scope.value === "texts") additional.push(scope.dataset.contact);
+          }
+          if (names.length) body.names_only = names;
+        }
+        if (additional.length + names.length >= 16) {
+          status.textContent = "Choose up to 16 contacts at a time.";
+          return;
+        }
+        if (additional.length) body.additional = additional;
+      }
+      body.device = el("history-device").value.trim();
+      body.request = el("history-request").value.trim();
+      if ((body.contacts_only || body.names_only) && !body.request.startsWith("WBG-HISTORY-2:")) {
+        status.textContent = "Choose Request an update on the linked device to include names and IDs without texts.";
+        return;
+      }
+      if (body.request.startsWith("WBG-CATCHUP-1:")) {
+        if (!body.contact || body.additional || !el("history-full").checked) {
+          status.textContent = "Select one verified conversation and confirm sharing a page of its full text history.";
+          return;
+        }
+        body.catch_up = true;
+        el("history-full").checked = false;
+      }
+      body.account = state.account.account_id;
+      body.consent = true;
+      el("history-copy").value = "";
+      el("history-copy-qrs").replaceChildren();
+      el("history-output").classList.add("hidden");
+    } else if (action === "history_import") {
+      body.sealed = el("history-sealed").value.trim();
+      body.consent = true;
+    } else if (action === "history_shared_request") {
+      body.consent = true;
+    } else if (action === "history_continue" || action === "history_catchup") {
+      body.action = "history_catchup";
+      body.consent = true;
+      if (action === "history_continue") {
+        body.contact = el("history-saved").value;
+        if (!body.contact || body.contact !== el("history-saved-id").textContent ||
+            el("history-continue").classList.contains("hidden")) return;
+      }
+    } else if (["history_unopened", "history_linked_replies", "history_activity"].includes(action)) {
+      const activity = action === "history_activity";
+      const replies = action === "history_linked_replies";
+      const available = updateNewTextButton();
+      if (!(activity ? available.activity : replies ? available.replies : available.incoming)) return;
+      body.action = "history_show";
+      body.contact = el("history-saved").value;
+      if (activity) body.first_activity = true;
+      else if (replies) body.first_linked_reply = true;
+      else body.first_unopened = true;
+    } else if (action === "history_older" || action === "history_newer") {
+      body.action = "history_show";
+      body.contact = el("history-saved").value;
+      if (!body.contact) return;
+      body.offset = Math.max(0, historyOffset + (action === "history_older" ? 50 : -50));
+    } else if (action === "history_show" || action === "history_forget") {
+      const contact = el("history-saved").value;
+      if (contact) body.contact = contact;
+      if (action === "history_forget") {
+        if (!contact || !el("history-confirm-remove").checked || !el("history-remove").open) {
+          status.textContent = "Check the selected contact and confirm removal of this local copy.";
+          return;
+        }
+        body.consent = true;
+      }
+    }
+    // Stop advertising the previous code while its replacement is being made.
+    if (["history_resume", "history_request", "history_shared_request", "history_catchup"].includes(body.action)) {
+      hideHistoryRequest();
+    }
+    el("history-confirm-remove").checked = false;
+    if (["history_show", "history_import"].includes(body.action) && linkedTextIdentity &&
+        ["setup", "desktop_link"].includes(state.deviceTextMode)) body.include_inbox = true;
+    const controller = historyRequest = new AbortController();
+    const controls = panel.querySelectorAll("input, select, button, textarea");
+    for (const control of controls) control.disabled = true;
+    let firstNew;
+    status.textContent = body.action === "history_show" ? "Opening saved texts…" : "Checking the transfer…";
+    try {
+      const result = await apiRequest("POST", deviceLinkPath, body, controller.signal);
+      if (controller !== historyRequest || !panel.open) return;
+      if (owner) {
+        el("history-copy").value = result.sealed;
+        showCopyCodes(el("history-copy-qrs"), result.copy_qrs);
+        el("history-output").classList.remove("hidden");
+        status.textContent = (body.contact === null ? "Device list only. No contacts or messages included. " :
+          body.contacts_only ? "Contact names and IDs included without texts. " :
+          body.names_only ? "Recent chats included (" + (1 + (body.additional?.length || 0)) +
+            "). Contacts without texts (" + body.names_only.length + "). " : "") +
+          "Copy the entire encrypted code to the requesting device before its request expires.";
+      } else if (action === "history_resume") {
+        if (!result.request || !result.qr?.length || !Number.isSafeInteger(result.expires_at)) throw new Error();
+        if (result.contact) {
+          const contacts = linkedTextIdentity?.contacts || [];
+          if (!contacts.some(chat => chat.contact === result.contact)) throw new Error();
+          savedHistoryPicker(contacts, result.contact);
+        }
+        showHistoryRequest(result, result.contact || "", true);
+        const kind = result.request.startsWith("WBG-SHARED-CHATS-1:") ? "Shared chats"
+          : result.request.startsWith("WBG-CATCHUP-1:") ? "Full conversation" : "One-time update";
+        status.textContent = kind + " request reopened. Expires at " +
+          new Date(result.expires_at * 1000).toLocaleTimeString() + ". You can still import the copy prepared for this request.";
+      } else if (result.request) {
+        showHistoryRequest(result, body.contact || "");
+        status.textContent = action === "history_shared_request"
+          ? "Give this request privately to your original desktop. Choose Manage device → Review shared chats → Set up sharing. Check your device ID separately and choose two to four new chats."
+          : "Send this request to the original device. Check the device ID separately. Re-enter your passphrase to import.";
+      } else {
+        if (action === "history_import" || result.forgotten) {
+          if (linkedTextIdentity) linkedTextIdentity.pendingUpdateUntil = null;
+          hideHistoryRequest();
+          offerFirstSharedChat();
+          el("history-sealed").value = "";
+        }
+        if (result.roster) showLinkedRoster(result.roster);
+        if (result.device_list_changed) pauseSharedInboxes();
+        if (result.contacts) {
+          savedHistoryPicker(result.contacts, result.history?.contact);
+          if (linkedTextIdentity) {
+            linkedTextIdentity.contacts = result.contacts;
+            if (action === "history_import" && result.history) refreshImportedChats(result);
+            if (result.expired_replies) linkedTextIdentity.expired_replies = result.expired_replies;
+            if (result.forgotten) {
+              setUnopenedCount(body.contact, 0);
+              linkedTextIdentity.unseenReplies?.delete(body.contact);
+              linkedTextIdentity.sealedReplies?.delete(body.contact);
+            }
+            if (result.history) {
+              setUnopenedCount(result.history.contact, result.unopened ?? 0);
+              updateReplyReminders(result.unseen_replies, [result.history.contact]);
+            }
+            showSealedChats();
+            if (result.forgotten) {
+              linkedTextIdentity.inboxes = linkedTextIdentity.inboxes.filter(id => id !== body.contact);
+              linkedTextIdentity.closed_inboxes = (linkedTextIdentity.closed_inboxes || []).filter(item => item.contact !== body.contact);
+              linkedTextIdentity.inbox_access = (linkedTextIdentity.inbox_access || []).filter(item => item.contact !== body.contact);
+              linkedTextIdentity.renewals = linkedTextIdentity.renewals.filter(item => item.contact !== body.contact);
+              linkedTextIdentity.pending_replies = linkedTextIdentity.pending_replies.filter(item => item.contact !== body.contact);
+              linkedTextIdentity.expired_replies = linkedTextIdentity.expired_replies.filter(item => item.contact !== body.contact);
+              removeRouterHint(body.contact);
+              removeHistoryRouter(body.contact);
+              updateInboxTitle();
+              clearDeviceText();
+            } else if (el("device-text").open) {
+              showLinkedContacts();
+              resetDeviceTextAction();
+            }
+            showSavedInboxes();
+          }
+        }
+        if (result.history) {
+          firstNew = displaySavedPage(result, body.offset, body.first_activity);
+        }
+        else resetSavedHistory();
+        status.textContent = result.forgotten ? "Removed the local copy and cancelled outstanding updates."
+          : body.first_activity ? "Showing the oldest unread activity in this chat."
+          : body.first_linked_reply ? "Showing the next reply from another linked device."
+          : body.first_unopened ? (result.unopened > 0
+            ? "New texts are marked on this page. Choose Read new texts again to continue."
+            : "All new texts in this chat have been opened on this device.")
+          : result.kept_names ? (result.refreshed ? "Recent chats updated (" + result.refreshed + "). " : "") +
+            (result.contacts_only ? "Contacts updated without texts (" + result.contacts_only + "). " : "") +
+            "Kept names from shared history (" + result.kept_names + "). Sync again to check for later changes."
+          : result.contacts_only && result.refreshed ? "Recent chats updated (" + result.refreshed +
+            "). Contacts updated without texts (" + result.contacts_only + "). Sharing permissions are unchanged."
+          : result.contacts_only ? "Contacts updated without texts (" + result.contacts_only +
+            "). Your saved messages are unchanged."
+          : result.history_shared && result.refreshed > 1 ? "Shared history configured for " + result.refreshed + " conversations. Select a saved chat and choose Read saved copy to view it or sync more texts."
+          : result.history_shared ? "Shared history configured. In a network-enabled linked app, choose Sync this conversation to check for changes on your original desktop."
+          : result.history?.catch_up === true ? "More changes available. Use Continue catch-up to request the next transfer."
+          : result.history?.catch_up === false ? "Caught up through the last export. Use Continue catch-up to check for later changes."
+          : result.refreshed > 1 ? "Updated " + result.refreshed + " conversations. Choose a saved chat and enter the device passphrase to read it."
+          : result.history && result.inbox ? "Saved conversation on this device."
+          : result.history
+          ? "Read-only copy. Changes on the original device will not appear automatically."
+          : "Saved device list. It can be out of date. Request another update to check for changes.";
+        if (result.device_list_changed) offerPausedInboxes(status, el("history-target"));
+      }
+    } catch (err) {
+      if (controller !== historyRequest) return;
+      status.textContent = err.code === "invalid_passphrase" ? "Incorrect passphrase."
+        : owner ? "Use the latest original vault. Check approval, request age and selection. Exclude chats with timers and try fewer chats if the update is too large."
+        : action === "history_forget" ? "Could not remove this copy. Check the saved contact and device link."
+        : action === "roster_show" ? "No saved device list. Request an update first."
+        : action === "history_resume" ? "No current request to reopen. If you already have an encrypted copy, try Import update before creating another request."
+        : body.first_activity ? "Could not find unread activity. Reopen the link to refresh this chat."
+        : body.first_linked_reply ? "Could not find the next linked reply. Reopen the link to refresh this chat."
+        : body.first_unopened ? "Could not find the next new text. Reopen the link to refresh this chat."
+        : action === "history_show" ? "No saved copy available on this device."
+        : action === "history_import" ? "Check the link and code. Each request works once within 15 minutes. A recent copy can’t replace full history. Leave those chats out of the export and use Continue catch-up or sync shared history."
+        : "Check the link and code. Each request works once within 15 minutes. For a full chat, reopen the saved copy and use Continue catch-up.";
+    } finally {
+      if (controller === historyRequest) {
+        historyRequest = null;
+        for (const control of controls) control.disabled = false;
+        if ((body.first_unopened || body.first_linked_reply || body.first_activity) && firstNew) {
+          focusSavedText(firstNew);
+        } else status.scrollIntoView({ block: "nearest" });
+      }
+    }
+  }
+
+  function showLinkDeadline(result = null) {
+    window.clearTimeout(linkDeadline);
+    linkDeadline = null;
+    const view = el("link-deadline");
+    view.replaceChildren();
+    if (!result?.request) return;
+    const until = result.expires_at;
+    if (!Number.isSafeInteger(until) || until <= 0 || until > 8640000000000) {
+      view.textContent = "Finish within 15 minutes of creating this request.";
+      return;
+    }
+    const end = until * 1000;
+    const panel = el("link-new");
+    const device = result.device;
+    const current = () => panel.open && !state.unlocked && state.vaultStatus === "missing" &&
+      el("link-device-id").textContent === device;
+    const update = () => {
+      if (!current() || el("link-pending").classList.contains("hidden")) return;
+      const left = end - Date.now();
+      if (left > 0) {
+        view.textContent = "Finish before " + new Date(end).toLocaleString() + ".";
+        linkDeadline = window.setTimeout(update, Math.min(left, 900000));
+        return;
+      }
+      el("link-new-status").textContent = "Device request expired.";
+      el("link-pending").classList.add("hidden");
+      el("link-new-qr").width = 0;
+      showDeviceIdCode();
+      clearScannedAccount();
+      el("link-request-code").value = el("link-proof").value = el("link-original-id").value = el("link-finish-password").value = "";
+      const back = makeEl("button", "btn btn-secondary", "Return to device sign-in");
+      back.type = "button";
+      back.addEventListener("click", () => {
+        if (!current() || !view.contains(back) || linkRequest) return;
+        clearDeviceLinks();
+        panel.open = true;
+        el("link-password").focus();
+      });
+      view.replaceChildren(makeEl("p", "", "Reopen the link with your device passphrase to get a new request and device ID."), back);
+    };
+    update();
+  }
+
+  function showLinkReplacement(result) {
+    const review = el("link-replace-review");
+    review.open = false;
+    el("link-replace-password").value = "";
+    el("link-replace-confirm").checked = false;
+    const available = result?.revoked === true && !!result.device && !!result.account;
+    review.classList.toggle("hidden", !available);
+    review.dataset.device = available ? result.device : "";
+    review.dataset.account = available ? result.account : "";
+  }
+
+  function clearDeviceLinks() {
+    showLinkReplacement();
+    showLinkDeadline();
+    el("link-read-kind").open = false;
+    showOwnerAccountCode();
+    showDeviceIdCode();
+    clearScannedAccount();
+    linkedTextIdentity = null;
+    showSealedChats();
+    showSavedInboxes();
+    updateInboxTitle();
+    clearDeviceText();
+    el("device-text").classList.add("hidden");
+    clearLinkedHistory();
+    el("history-target").classList.add("hidden");
+    linkRequest?.abort();
+    rosterRequest?.abort();
+    linkRequest = rosterRequest = null;
+    for (const side of ["new", "owner"]) {
+      const panel = el("link-" + side);
+      panel.open = false;
+      for (const input of panel.querySelectorAll("input, textarea")) input.value = "";
+      for (const button of panel.querySelectorAll("button")) button.disabled = false;
+      el("link-" + side + "-qr").width = 0;
+      el("link-" + side + "-result").classList.add("hidden");
+      el("link-" + side + "-status").textContent = "";
+    }
+    reviewDeviceId();
+    el("link-start").classList.remove("hidden");
+    el("link-pending").classList.add("hidden");
+    el("link-sync-options").open = false;
+    el("link-apply").classList.add("hidden");
+    el("link-recent").classList.add("hidden");
+    el("link-notice-status").textContent = "";
+    el("link-revoked").replaceChildren();
+    cancelDeviceRevocation();
+    el("link-roster").replaceChildren();
+    showTransferDevices();
+    for (const name of ["device-id", "account-id", "owner-account", "roster-label"]) {
+      el("link-" + name).textContent = "";
+    }
+  }
+
+  function drawLinkCode(side, rows) {
+    const canvas = el(side === "history" ? "history-qr" : "link-" + side + "-qr");
+    paintLinkCode(canvas, rows);
+  }
+
+  function paintLinkCode(canvas, rows) {
+    const scale = 6;
+    canvas.width = canvas.height = (rows.length + 8) * scale;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#000";
+    rows.forEach((row, y) => {
+      for (let x = 0; x < row.length; x++) {
+        if (row[x] === "1") ctx.fillRect((x + 4) * scale, (y + 4) * scale, scale, scale);
+      }
+    });
+  }
+
+  function cancelDeviceRevocation() {
+    el("link-management").classList.add("hidden");
+    el("link-update-list").classList.add("hidden");
+    el("link-shared-chats").classList.add("hidden");
+    el("link-inbox-requests").classList.add("hidden");
+    el("link-inbox-approvals").classList.add("hidden");
+    el("link-rename").classList.add("hidden");
+    el("link-name-password").value = el("link-name").value = "";
+    el("link-current-name").textContent = "";
+    el("link-revoke-password").value = "";
+    el("link-revoke-id").textContent = "";
+    el("link-revoke-submit").value = "";
+    el("link-revoke").classList.add("hidden");
+    el("link-approve").classList.remove("hidden");
+  }
+
+  function clearOwnerProof() {
+    el("link-account-source").open = false;
+    el("link-first-copy").replaceChildren();
+    el("link-owner-result").classList.add("hidden");
+    el("link-approval-code").value = "";
+    el("link-owner-account").textContent = "";
+    el("link-owner-qr").width = 0;
+  }
+
+  function reviewManagedChats(event) {
+    const button = event.currentTarget;
+    const action = button === el("link-inbox-requests") ? "review_device_inbox"
+      : button === el("link-inbox-approvals") ? "review_approvals_inbox" : "review_device_history";
+    const device = el("link-revoke-id").textContent;
+    const selected = () =>
+      !button.classList.contains("hidden") && !el("link-management").classList.contains("hidden") &&
+      el("link-revoke-id").textContent === device && el("link-revoke-submit").value === "revoke";
+    if (button === el("link-update-list")) return prepareListUpdate(state.account?.account_id, device, selected);
+    reviewDeviceSharing(state.account?.account_id, device, selected, action);
+  }
+
+  function prepareListUpdate(account, device, selected) {
+    const list = el("history-approved-list");
+    const row = Array.from(list.children).find(item => item.querySelector("code")?.textContent === device);
+    const panel = el("history-owner");
+    const current = () => account && device && state.account?.account_id === account && state.unlocked &&
+      desktopInbox() && state.deviceTextMode === "desktop_account" && el("link-owner").open &&
+      row && list.contains(row) && selected() && !linkRequest && !historyRequest && !deviceTextRequest;
+    if (!current()) return;
+    const prepare = () => {
+      if (!panel.open || !current()) return;
+      clearDeviceText();
+      cancelDeviceRevocation();
+      selectTransferDevice(device, true);
+      el("history-owner-status").textContent = "Check the full device ID. Choose Request an update on that device and paste its request here. This selection shares no contacts or messages.";
+      el("history-request").focus();
+    };
+    // Let the normal open handler populate the choices before selecting one.
+    if (panel.open) prepare();
+    else {
+      panel.addEventListener("toggle", prepare, {once:true});
+      panel.open = true;
+    }
+  }
+
+  function reviewDeviceSharing(account, device, selected, action = "review_device_history") {
+    const panel = el("device-text");
+    const current = () => account && device && account === state.account?.account_id &&
+      state.unlocked && desktopInbox() && state.deviceTextMode === "desktop_account" &&
+      el("link-owner").open && selected() &&
+      !linkRequest && !historyRequest && !deviceTextRequest;
+    if (!current()) return;
+    el("link-name-password").value = el("link-revoke-password").value = "";
+    clearLinkedHistory();
+    clearDeviceText();
+    // The normal toggle handler builds the action and contact pickers first.
+    panel.addEventListener("toggle", () => {
+      if (!panel.open || !current()) return;
+      clearOwnerProof();
+      el("link-owner-status").textContent = "";
+      cancelDeviceRevocation();
+      prepareDeviceReview(action, device);
+    }, {once:true});
+    panel.open = true;
+  }
+
+  function deviceRow(id, revoked, paused = false, name = "") {
+    const row = makeEl("li");
+    const account = state.account?.account_id;
+    const rename = !revoked && !paused;
+    const manage = !revoked && desktopInbox() && state.deviceTextMode === "desktop_account";
+    const button = makeEl("button", "btn btn-secondary btn-sm",
+      revoked ? "Show notice" : manage ? "Manage device…" : rename ? "Name or revoke…" : "Revoke…");
+    button.type = "button";
+    button.addEventListener("click", () => {
+      if (linkRequest || historyRequest || deviceTextRequest || !state.unlocked || !account ||
+          account !== state.account?.account_id || !el("link-owner").open ||
+          !el(revoked ? "link-revoked" : "link-roster").contains(row)) return;
+      clearDeviceText();
+      clearLinkedHistory();
+      clearOwnerProof();
+      cancelDeviceRevocation();
+      el("link-owner-password").value = el("link-revoke-password").value = "";
+      el("link-owner-name").value = "";
+      el("link-owner-status").textContent = "";
+      el("link-approve").classList.add("hidden");
+      el("link-management").classList.remove("hidden");
+      el("link-update-list").classList.toggle("hidden", !manage || paused);
+      el("link-shared-chats").classList.toggle("hidden", !manage);
+      el("link-inbox-requests").classList.toggle("hidden", !manage || paused);
+      el("link-inbox-approvals").classList.toggle("hidden", !manage);
+      el("link-current-name").textContent = name;
+      el("link-name").value = name;
+      el("link-rename").classList.toggle("hidden", !rename);
+      el("link-revoke").classList.remove("hidden");
+      el("link-revoke-warning").textContent = revoked
+        ? "Get another copy of the signed notice for this revoked device."
+        : "Check the full device ID. Revoking permanently blocks this key on the original account. It cannot erase files or notify an offline device.";
+      el("link-revoke-id").textContent = id;
+      el("link-revoke-submit").textContent = revoked ? "Get signed notice" : "Revoke permanently";
+      el("link-revoke-submit").value = revoked ? "notice" : "revoke";
+      el(manage ? "link-shared-chats" : rename ? "link-name" : "link-revoke-password").focus();
+    });
+    if (paused) row.append(makeEl("strong", "", "Paused "));
+    if (name) row.append(makeEl("bdi", "", name));
+    row.append(makeEl("code", "", id), button);
+    return row;
+  }
+
+  function selectTransferDevice(id, listOnly = false) {
+    // Always require a fresh signed request and a fresh passphrase.
+    chooseHistoryContact();
+    if (listOnly) el("history-contact").value = "list-only";
+    otherHistoryContacts();
+    el("history-request").value = "";
+    const device = el("history-device");
+    device.value = id;
+    device.dispatchEvent(new Event("input", {bubbles:true}));
+    el("history-approved").open = false;
+  }
+
+  function showTransferDevices(devices = [], paused = [], names = {}, justApproved = null) {
+    const picker = el("history-approved");
+    const list = el("history-approved-list");
+    const first = el("link-first-copy");
+    first.replaceChildren();
+    const inboxList = el("device-text-approved-list");
+    const account = state.account?.account_id;
+    approvedDeviceNames.clear();
+    inboxList.replaceChildren();
+    picker.open = false;
+    list.replaceChildren();
+    for (const id of devices) {
+      if (account && names[id]) approvedDeviceNames.set(id, {account, text:names[id]});
+      if (paused.includes(id)) continue;
+      const row = makeEl("article");
+      const use = makeEl("button", "btn btn-secondary btn-sm", "Use this device");
+      use.type = "button";
+      const choose = shortcut => {
+        if (!state.unlocked || !account || account !== state.account?.account_id ||
+            linkRequest || historyRequest || !el("link-owner").open || !list.contains(row)) return;
+        if (shortcut) {
+          if (!first.contains(shortcut) || el("link-owner-account").textContent !== account ||
+              el("link-owner-result").classList.contains("hidden") || deviceTextRequest) return;
+          clearOwnerProof();
+          el("link-owner-status").textContent = "Compare the selected device ID, then choose what to copy. On the linked device, choose Request an update.";
+          el("history-owner").open = true;
+        } else if (!el("history-owner").open || !picker.open) return;
+        selectTransferDevice(id);
+        el("history-contact").focus();
+      };
+      use.addEventListener("click", () => choose(null));
+      if (id === justApproved && account === el("link-owner-account").textContent) {
+        const shortcut = makeEl("button", "btn btn-secondary", "Choose what to copy to this device");
+        shortcut.type = "button";
+        shortcut.addEventListener("click", () => choose(shortcut));
+        first.append(makeEl("p", "muted-note", "After the new device confirms the link, compare its full ID. Choose a one-time copy or review ongoing sync."),
+          makeEl("code", "", id), shortcut);
+        if (desktopInbox() && state.deviceTextMode === "desktop_account") {
+          const sync = makeEl("button", "btn btn-secondary", "Review sync for this device");
+          sync.type = "button";
+          sync.addEventListener("click", () => reviewDeviceSharing(account, id, () =>
+            list.contains(row) && first.contains(sync) && el("link-owner-account").textContent === account &&
+            !el("link-owner-result").classList.contains("hidden")));
+          first.append(sync);
+        }
+      }
+      appendDeviceName(row, id);
+      row.append(makeEl("code", "", id), use);
+      list.append(row);
+      const choice = makeEl("article");
+      const select = makeEl("button", "btn btn-secondary btn-sm", "Use this device");
+      select.type = "button";
+      select.addEventListener("click", () => {
+        if (!canChooseInboxDevice() || !account || account !== state.account?.account_id ||
+            !el("link-owner").open || !el("device-text").open || !el("device-text-approved").open ||
+            !inboxList.contains(choice) || deviceTextRequest || linkRequest || historyRequest) return;
+        el("device-text-key").value = id;
+        el("device-text-router").value = "";
+        resetDeviceTextAction();
+        el("device-text-status").textContent = "Check this device ID against your linked screen before approving.";
+        el("device-text-key").focus();
+      });
+      appendDeviceName(choice, id);
+      choice.append(makeEl("code", "", id), select);
+      inboxList.append(choice);
+    }
+    updateInboxDevicePicker();
+    picker.classList.toggle("hidden", !list.children.length);
+  }
+
+  function groupedDeviceId(id) {
+    return id.match(/.{8}/g).join(" ");
+  }
+
+  function showDeviceIdCode(id, rows) {
+    const source = el("link-device-source");
+    const canvas = el("link-device-source-qr");
+    source.open = false;
+    source.classList.add("hidden");
+    canvas.width = 0;
+    el("link-device-groups").textContent = "";
+    if (!rows?.length || !/^[0-9a-f]{64}$/.test(id)) return;
+    el("link-device-groups").textContent = groupedDeviceId(id);
+    paintLinkCode(canvas, rows);
+    source.classList.remove("hidden");
+  }
+
+  // Never fill the comparison ID from the request being authorized.
+  function enteredDeviceId() {
+    const value = el("link-owner-device").value.trim();
+    const scan = /^WBG-LINK-DEVICE-1:([0-9a-f]{64})$/.exec(value);
+    if (scan) return {id: scan[1], scanned: true};
+    if (/^[a-fA-F0-9]{8}(?:[ -]?[a-fA-F0-9]{8}){7}$/.test(value)) {
+      return {id: value.replace(/[ -]/g, "").toLowerCase(), scanned: false};
+    }
+    return null;
+  }
+
+  function reviewDeviceId() {
+    const value = enteredDeviceId();
+    const input = el("link-owner-device");
+    input.setCustomValidity(input.value && !value ? "Enter the full 64-digit device ID or its separate QR code." : "");
+    el("link-owner-groups").textContent = value ? groupedDeviceId(value.id) : "";
+    el("link-device-review").classList.toggle("hidden", !value?.scanned);
+    const check = el("link-device-checked");
+    check.required = !!value?.scanned;
+    check.checked = false;
+    el("link-owner-password").value = "";
+  }
+
+  function showOwnerAccountCode(account, rows) {
+    const source = el("link-account-source");
+    const canvas = el("link-account-source-qr");
+    source.open = false;
+    source.classList.add("hidden");
+    canvas.width = 0;
+    el("link-account-source-id").textContent = "";
+    if (!state.unlocked || !el("link-owner").open || !account ||
+        state.account?.account_id !== account || !rows?.length) return;
+    paintLinkCode(canvas, rows);
+    el("link-account-source-id").textContent = account;
+    source.classList.remove("hidden");
+  }
+
+  function renderRevocations(revoked, counts) {
+    el("link-revoked").replaceChildren(...revoked.map(id => {
+      const row = deviceRow(id, true);
+      const count = counts?.[id];
+      let status = "Contact notice status unavailable.";
+      if (Number.isSafeInteger(count) && count >= 0) {
+        status = count === 0 ? "No contact notices pending here."
+          : `Awaiting confirmation from ${count} ${count === 1 ? "contact" : "contacts"}.`;
+      }
+      row.append(makeEl("p", "", status));
+      return row;
+    }));
+    el("link-recent").classList.toggle("hidden", !revoked.length);
+  }
+
+  async function refreshNoticeStatus() {
+    const button = el("link-notice-refresh");
+    const label = el("link-notice-status");
+    const controller = rosterRequest;
+    const account = state.account?.account_id;
+    const current = () => controller === rosterRequest && state.unlocked &&
+      account === state.account?.account_id && el("link-owner").open;
+    if (!controller || !account || button.disabled || !current()) return;
+    button.disabled = true;
+    label.textContent = "Checking this vault…";
+    try {
+      const result = await apiRequest("POST", deviceLinkPath, { action: "list" }, controller.signal);
+      if (!current()) return;
+      if (result.account !== account) throw new Error("Account changed");
+      renderRevocations(result.revoked || [], result.pending_notice_contacts);
+      label.textContent = "Checked this vault.";
+    } catch {
+      if (current()) label.textContent = "Could not refresh. Showing the previous status.";
+    } finally {
+      if (controller === rosterRequest) button.disabled = false;
+    }
+  }
+
+  async function loadApprovals(justApproved = null) {
+    rosterRequest?.abort();
+    showOwnerAccountCode();
+    cancelDeviceRevocation();
+    el("link-roster").replaceChildren();
+    el("link-recent").classList.add("hidden");
+    el("link-notice-refresh").disabled = false;
+    el("link-notice-status").textContent = "";
+    el("link-revoked").replaceChildren();
+    showTransferDevices();
+    const controller = rosterRequest = new AbortController();
+    const label = el("link-roster-label");
+    try {
+      const { devices, revoked = [], pending_notice_contacts, paused = [], names = {}, account, account_qr } =
+        await apiRequest("POST", deviceLinkPath, { action: "list" }, controller.signal);
+      if (controller !== rosterRequest) return;
+      showOwnerAccountCode(account, account_qr);
+      label.textContent = devices.length + " of 16 approvals saved. Only the other device can confirm completion.";
+      if (paused.length) {
+        label.textContent += " Local approval records are missing or have changed. Paused devices cannot sync history or get new inbox approvals here. Existing inboxes may still work until expiry. Check for a missed revocation or revoke the device and link a fresh profile.";
+      }
+      el("link-roster").replaceChildren(...devices.map(id => deviceRow(id, false, paused.includes(id), names[id])));
+      showTransferDevices(devices, paused, names, account === state.account?.account_id ? justApproved : null);
+      renderRevocations(revoked, pending_notice_contacts);
+    } catch {
+      if (controller === rosterRequest) {
+        el("link-roster").replaceChildren();
+        el("link-revoked").replaceChildren();
+        label.textContent = "Could not load approvals. Reopen this section to retry.";
+      }
+    }
+  }
+
+  function clearScannedAccount() {
+    const input = el("link-original-id");
+    if (input.readOnly) input.value = "";
+    input.readOnly = false;
+    el("link-id-scanned").textContent = "";
+    el("link-id-review").classList.add("hidden");
+    const check = el("link-id-checked");
+    check.required = check.checked = false;
+    delete check.dataset.device;
+    el("link-finish-password").value = "";
+  }
+
+  function accountReviewed() {
+    const input = el("link-original-id");
+    const check = el("link-id-checked");
+    if (!input.readOnly) return !el("link-id-scanned").textContent;
+    return check.checked && input.value === el("link-id-scanned").textContent &&
+      check.dataset.device === el("link-device-id").textContent;
+  }
+
+  // A history share alone does not qualify a chat for an inbox scan.
+  // Keep the selected grants so a renewal cannot inherit an earlier scan.
+  function inboxScanGrants(action, contacts) {
+    const reply = action === "reply_inbox";
+    if (!linkedTextIdentity || replyQueue || !contacts.length || contacts.length > 4 ||
+        new Set(contacts).size !== contacts.length ||
+        (reply ? contacts.length !== 1 || el("device-text-later").checked
+          : action !== "check_inbox" && action !== "receive_inbox")) return null;
+    const now = Date.now();
+    const grants = contacts.map(id => linkedTextIdentity.inbox_access?.find(item =>
+      item.contact === id && linkedTextIdentity.inboxes?.includes(id) &&
+      Number.isSafeInteger(item.expires_at) && item.expires_at * 1000 > now &&
+      (!reply || (item.established && !item.needs_reapproval &&
+        !linkedTextIdentity.renewals?.some(entry => entry.contact === id) &&
+        !linkedTextIdentity.pending_replies?.some(entry => entry.contact === id)))));
+    return grants.every(Boolean) ? grants : null;
+  }
+
+  function enableLinkScanner() {
+    if (!androidWebView || !/\bWobbegongLinkScanner\b/.test(navigator.userAgent)) return;
+    const panel = el("link-new");
+    let pending = null;
+    panel.addEventListener("toggle", () => { pending = null; });
+    el("link-id-clear").addEventListener("click", () => {
+      pending = null;
+      clearScannedAccount();
+      el("link-new-status").textContent = "";
+      el("link-original-id").focus();
+    });
+    for (const id of ["link-proof", "link-original-id"]) {
+      el(id).addEventListener("input", () => {
+        pending = null;
+        el("link-id-checked").checked = false;
+        el("link-finish-password").value = "";
+      });
+    }
+    const reader = el("history-target");
+    const cancelCopy = () => { if (pending?.kind === "copy") pending = null; };
+    reader.addEventListener("toggle", cancelCopy);
+    reader.addEventListener("input", cancelCopy);
+    reader.addEventListener("submit", cancelCopy);
+    const canScanCopy = () => reader.open && !historyRequest && !deviceTextRequest &&
+      linkedTextIdentity && linkedTextIdentity.device === el("link-device-id").textContent;
+    const inbox = el("device-text");
+    const cancelRouter = () => { if (pending?.kind === "router") pending = null; };
+    for (const name of ["toggle", "input", "change", "submit"]) inbox.addEventListener(name, cancelRouter);
+    function routerSelection() {
+      if (!inbox.open || historyRequest || deviceTextRequest || privateInboxClient() !== "android" ||
+          !linkedTextIdentity || linkedTextIdentity.device !== el("link-device-id").textContent) return "";
+      const action = el("device-text-action").value;
+      const contacts = [el("device-text-contact").value.trim(), ...additionalInboxes()];
+      const history = action === "send_request_inbox" || action === "sync_history";
+      const grants = history ? [] : inboxScanGrants(action, contacts);
+      if (!grants || (history && !contacts.every(id =>
+          linkedTextIdentity.contacts?.some(chat => chat.contact === id && chat.history_shared)))) return null;
+      return {key:JSON.stringify([action, ...contacts]), grants};
+    }
+    for (const [kind, field, pass] of [["approval", "link-proof", "link-finish-password"],
+      ["account", "link-original-id", "link-finish-password"],
+      ["copy", "history-sealed", "history-target-pass"],
+      ["router", "device-text-router", "device-text-pass"],
+      ["revocation", "link-notice", "link-apply-password"]]) {
+      const button = el("link-scan-" + kind);
+      button.classList.remove("hidden");
+      button.addEventListener("click", event => {
+        pending = null;
+        const selection = kind === "router" && routerSelection();
+        if (!event.isTrusted || !panel.open || linkRequest || !button.getClientRects().length ||
+            (kind === "copy" && !canScanCopy()) || (kind === "router" && !selection)) {
+          event.preventDefault();
+          return;
+        }
+        if (kind === "router" && el("device-text-input").value) {
+          event.preventDefault();
+          el("device-text-status").textContent = "Scan the router before writing a reply. Your draft is unchanged.";
+          return;
+        }
+        if (el(field).value) {
+          event.preventDefault();
+          el(kind === "router" ? "device-text-status" : kind === "copy" ? "history-target-status" : "link-new-status").textContent =
+            "Clear the existing code before scanning another.";
+          el(field).focus();
+          return;
+        }
+        el(pass).value = "";
+        pending = {kind, field, pass, device: el("link-device-id").textContent};
+        if (kind === "copy" || kind === "router") pending.identity = linkedTextIdentity;
+        if (kind === "router") {
+          pending.selection = selection;
+          el("device-text-consent").checked = false;
+          el("device-text-remember").checked = false;
+        }
+      });
+    }
+    document.addEventListener("wbg-link-scan", event => {
+      const scan = pending;
+      pending = null;
+      if (!scan || linkRequest || !panel.open || document.hidden || !scan.device ||
+          scan.device !== el("link-device-id").textContent || !el(scan.field).getClientRects().length ||
+          el(scan.field).value || typeof event.detail !== "string") return;
+      const approval = scan.kind === "approval";
+      if (scan.kind === "router") {
+        const current = routerSelection();
+        if (scan.identity !== linkedTextIdentity || !current || current.key !== scan.selection.key ||
+            current.grants.some((grant, index) => grant !== scan.selection.grants[index]) ||
+            el("device-text-input").value) return;
+        const match = /^([0-9.]+):([1-9]\d{0,4})#([\w-]{42}[AEIMQUYcgkosw048])$/.exec(event.detail);
+        if (!match || match[3] === "A".repeat(43) || Number(match[2]) > 65535 ||
+            (match[1] !== "127.0.0.1" && !validWifiRouter(match[1] + ":" + match[2]))) return;
+        const field = el(scan.field);
+        field.value = event.detail;
+        resetDeviceTextAction({target:field});
+        el("device-text-status").textContent = "Router scanned. Compare the full address and public key with your desktop before confirming.";
+        field.scrollIntoView({block:"center"});
+        return;
+      }
+      if (scan.kind === "account") {
+        const prefix = "WBG-LINK-ACCOUNT-1:";
+        const account = event.detail.slice(prefix.length);
+        if (!event.detail.startsWith(prefix) || !REQUEST_ACCOUNT_ID.test(account)) return;
+        el(scan.pass).value = "";
+        el(scan.field).value = account;
+        el(scan.field).readOnly = true;
+        el("link-id-scanned").textContent = account;
+        const check = el("link-id-checked");
+        check.dataset.device = scan.device;
+        check.checked = false;
+        check.required = true;
+        const review = el("link-id-review");
+        review.classList.remove("hidden");
+        el("link-new-status").textContent = "Compare the full account ID with the desktop you unlocked.";
+        review.scrollIntoView({block:"center"});
+        return;
+      }
+      const copy = scan.kind === "copy";
+      if (copy && (scan.identity !== linkedTextIdentity || !canScanCopy())) return;
+      const pattern = copy ? /^WBG-HISTORY-COPY-2:(?:[\w-]{1366}|[\w-]{5462}|[\w-]{21846})$/
+        : approval ? /^WBG-APPROVAL-2:[\w-]{171}\.[\w-]{43}$/ : /^WBG-REVOKED-1:[\w-]{171}$/;
+      if (!pattern.test(event.detail)) return;
+      if (approval) el("link-id-checked").checked = false;
+      el(scan.pass).value = "";
+      el(scan.field).value = event.detail;
+      el(copy ? "history-target-status" : "link-new-status").textContent = copy
+        ? "Encrypted copy scanned. Check the source, enter this device’s passphrase and choose Import update."
+        : approval
+        ? "Approval scanned. Check the device ID. Enter the account ID separately or scan Show account ID on your unlocked desktop."
+        : "Notice scanned. Check the device ID before recording the revocation.";
+      el(scan.field).scrollIntoView({block: "center"});
+    });
+  }
+
+  async function submitDeviceLink(event) {
+    event.preventDefault();
+    const startButton = event.currentTarget.id === "link-start" && event.submitter?.id;
+    const resumeOption = startButton === "link-resume-read" ? "read_new_if_single"
+      : startButton === "link-resume-activity" ? "read_activity_if_single"
+      : startButton === "link-resume-last" ? "read_last_chat"
+      : startButton === "link-resume-replies" ? "read_linked_replies_if_single" : null;
+    if (resumeOption && !privateInboxClient()) return;
+    const action = {
+      // Implicit submission reopens the directory without displaying messages.
+      "link-start": startButton === "link-request" ? "request" : "resume",
+      "link-approve": "approve", "link-finish": "finish", "link-rename": "rename",
+      "link-revoke": el("link-revoke-submit").value, "link-apply": "apply_revocation",
+      "link-replace": "replace_withdrawn",
+    }[event.currentTarget.id];
+    if (!action) return;
+    const owner = ["approve", "rename", "revoke", "notice"].includes(action);
+    const side = owner ? "owner" : "new";
+    const panel = el("link-" + side);
+    if (linkRequest || !panel.open || (owner ? !state.unlocked : state.vaultStatus !== "missing")) return;
+    if (!owner && linkedTextIdentity) {
+      delete linkedTextIdentity.sealedChats;
+      delete linkedTextIdentity.sealedReplies;
+      delete linkedTextIdentity.unseenReplies;
+      showSealedChats();
+      showSavedConversations();
+    }
+    clearDeviceText();
+    clearLinkedHistory();
+    const status = el("link-" + side + "-status");
+    const field = el({
+      approve: "link-owner-password", finish: "link-finish-password", rename: "link-name-password",
+      revoke: "link-revoke-password", notice: "link-revoke-password", apply_revocation: "link-apply-password",
+      replace_withdrawn: "link-replace-password",
+    }[action] || "link-password");
+    const body = { action, passphrase: field.value };
+    if (action === "resume") body.include_contacts = true;
+    field.value = "";
+    const confirmation = el("link-confirm").value;
+    el("link-confirm").value = "";
+    if (action === "request" && (body.passphrase !== confirmation || body.passphrase.trim().length < 8)) {
+      status.textContent = "Enter the same passphrase twice, with at least eight characters.";
+      return;
+    }
+    if (owner) {
+      el("link-name-password").value = el("link-revoke-password").value = "";
+      if (action === "rename" || action === "approve") {
+        const rename = action === "rename";
+        if (el(rename ? "link-rename" : "link-approve").classList.contains("hidden")) return;
+        const name = el(rename ? "link-name" : "link-owner-name").value.trim();
+        if ([...name].length > 64 || /[\p{Cc}\p{Bidi_Control}]/u.test(name)) {
+          status.textContent = "Use up to 64 characters without control characters.";
+          return;
+        }
+        if (rename || name) body.name = name;
+        if (rename) body.expected = el("link-current-name").textContent;
+      }
+      if (action === "approve") {
+        const value = enteredDeviceId();
+        const check = el("link-device-checked");
+        if (!value || (value.scanned && (!check.checked ||
+            el("link-owner-groups").textContent !== groupedDeviceId(value.id)))) {
+          status.textContent = "Check the full device ID on the new screen before approving.";
+          return;
+        }
+        check.checked = false;
+        body.request = el("link-owner-request").value.trim();
+        body.device = value.id;
+      } else {
+        body.device = el("link-revoke-id").textContent;
+      }
+      body.account = state.account.account_id;
+      clearOwnerProof();
+    } else if (action === "replace_withdrawn") {
+      const review = el("link-replace-review");
+      const {device, account} = review.dataset;
+      const confirmed = el("link-replace-confirm").checked;
+      el("link-replace-confirm").checked = false;
+      if (!review.open || review.classList.contains("hidden") || linkedTextIdentity ||
+          !device || !account || device !== el("link-device-id").textContent ||
+          "Account ID " + account !== el("link-account-id").textContent ||
+          !confirmed || !body.passphrase) return;
+      Object.assign(body, {device, account, clear_local_data:true});
+    } else if (action === "apply_revocation") {
+      el("link-replace-password").value = "";
+      el("link-replace-confirm").checked = false;
+      body.notice = el("link-notice").value.trim();
+    } else if (action === "finish") {
+      if (!accountReviewed()) {
+        status.textContent = "Compare the full ID on the original desktop before confirming.";
+        return;
+      }
+      el("link-id-checked").checked = false;
+      body.approval = el("link-proof").value.trim();
+      body.account = el("link-original-id").value.trim();
+      if (event.submitter?.id === "link-finish-copy") body.request_copy = true;
+      if (["link-finish-single", "link-finish-group"].includes(event.submitter?.id)) {
+        if (!privateInboxClient() || !el("link-sync-options").open) return;
+        body.request_sync = event.submitter.id === "link-finish-single" ? "single" : "group";
+        body.history_consent = true;
+      }
+    }
+    const controller = linkRequest = new AbortController();
+    const buttons = panel.querySelectorAll("button");
+    for (const button of buttons) button.disabled = true;
+    status.textContent = "Checking device link…";
+    try {
+      const client = action === "resume" && privateInboxClient();
+      const result = client
+        ? await apiRequest("POST", "/api/v1/" + client + "/resume-inboxes",
+          {passphrase: body.passphrase, ...(resumeOption ? {[resumeOption]:true} : {})}, controller.signal)
+        : await apiRequest("POST", deviceLinkPath, body, controller.signal);
+      if (controller !== linkRequest || !panel.open) return;
+      if (owner) {
+        if (action === "rename") {
+          if (result.renamed !== true) throw new Error();
+          status.textContent = body.name ? "Device name saved." : "Device name removed.";
+          void loadApprovals();
+          return;
+        }
+        cancelDeviceRevocation();
+        el("link-owner-name").value = "";
+        el("link-result-kind").textContent = result.notice ? "Revoked device ID" : "Account ID";
+        el("link-owner-account").textContent = result.device || result.account;
+        el("link-code-label").textContent = result.notice ? "Signed revocation notice" : "Approval for the new device";
+        el("link-approval-code").value = result.notice || result.approval;
+        drawLinkCode(side, result.qr);
+        status.textContent = result.notice
+          ? "Revoked on this account. If the device is available, record this signed notice there."
+          : "Approved. Transfer the approval and check the account ID separately on your new device.";
+        void loadApprovals(action === "approve" ? body.device : null);
+      } else {
+        // A newly created request can be reopened before the next status refresh.
+        if (result.device && privateInboxClient()) {
+          state.savedLinkPresent = true;
+          el("link-first-time").classList.add("hidden");
+        }
+        el("link-start").classList.add("hidden");
+        showLinkReplacement(result);
+        clearScannedAccount();
+        el("link-device-id").textContent = result.device;
+        el("link-pending").classList.toggle("hidden", !result.request);
+        el("link-sync-options").open = false;
+        el("link-request-code").value = result.request || "";
+        showDeviceIdCode(result.device, result.request && result.device_qr);
+        if (result.request) {
+          el("link-account-id").textContent = "";
+          el("link-apply").classList.add("hidden");
+          el("link-notice").value = el("link-apply-password").value = "";
+          drawLinkCode(side, result.qr);
+          status.textContent = action === "replace_withdrawn"
+            ? "Local copies cleared. Compare the new device ID on both screens. Your desktop must approve this new link."
+            : result.renewed
+            ? "Request renewed. Your device ID changed. Compare the new ID on both screens and use only the new approval."
+            : "Request ready. Compare the full device ID on both screens.";
+          showLinkDeadline(result);
+        } else {
+          showLinkDeadline();
+          el("link-new-qr").width = 0;
+          el("link-proof").value = el("link-original-id").value = "";
+          el("link-account-id").textContent = "Account ID " + result.account;
+          el("link-apply").classList.toggle("hidden", !!result.revoked && !result.cleanup_available);
+          el("history-target").classList.toggle("hidden", Boolean(result.revoked));
+          // These outgoing copies were saved on this reopen. They can
+          // identify a chat for review but never count as incoming mail.
+          const sealedReplies = new Map();
+          if (!result.revoked && client === "android" && result.sealed_linked_replies) {
+            for (const {contact} of result.contacts || []) {
+              const count = result.sealed_linked_replies[contact];
+              if (Number.isSafeInteger(count) && count > 0) sealedReplies.set(contact, count);
+            }
+          }
+          linkedTextIdentity = result.revoked ? null : {
+            account: result.account, device: result.device,
+            sealedReplies,
+            pendingUpdateUntil: Number.isSafeInteger(result.pending_update_expires_at)
+              ? result.pending_update_expires_at * 1000 : null,
+            contacts: result.contacts || [], inboxes: result.inboxes || [], renewals: result.renewals || [],
+            inbox_access: resumedInboxAccess(result),
+            closed_inboxes: result.closed_inboxes || [],
+            pending_replies: result.pending_replies || [],
+            expired_replies: result.expired_replies || [],
+            inbox_routers: result.inbox_routers || [],
+            history_routers: (result.history_routers || []).map(hint => !hint.confirmation_until
+              ? bindHistoryInbox(hint, result.inbox_access) : {
+              ...hint, confirmation:result.renewals?.find(item => item.contact === hint.contact &&
+                item.expires_at === hint.confirmation_until)
+            }),
+            setup_groups: result.setup_groups || [],
+            sealedChats: client && result.unopened_chats ||
+              (client === "android" && result.sealed_copy === "received" ? result.sealed_chats : null),
+          };
+          if (linkedTextIdentity) updateReplyReminders(result.unseen_replies, linkedTextIdentity.contacts.map(item => item.contact));
+          showSealedChats();
+          showSavedInboxes();
+          renderDeviceTextAccess();
+          el("link-notice").value = "";
+          status.textContent = result.revoked
+            ? "Account link revoked. This device key cannot be approved again." +
+              (result.cleanup_available ? " To clear the locked local copies, enter the signed notice below." : "")
+            : "Account link confirmed locally. Check approval on the original device." +
+              (result.renewals?.length && ["setup", "desktop_link"].includes(state.deviceTextMode)
+                ? " Open Linked inbox to finish a pending renewal."
+                : linkedTextIdentity?.pendingUpdateUntil > Date.now() ? ""
+                : result.contacts?.length || result.inboxes?.length
+                ? " Choose a saved contact to read a copy or check an inbox."
+                : client ? " Set up shared history or request a one-time copy."
+                : " You can now request a read-only conversation copy.");
+          if ((body.request_copy || body.request_sync) && !result.revoked) {
+            el("history-target").open = true;
+            if (result.first_copy?.request && result.first_copy.qr?.length) {
+              showHistoryRequest(result.first_copy);
+              status.textContent = "Account link confirmed. Give the update request below to your original device within 15 minutes.";
+              el("history-target-status").textContent = body.request_sync
+                ? "On your desktop, choose Review sync for this device. Check the device ID and set up sharing for " +
+                  (body.request_sync === "single" ? "one chat." : "two to four chats.") + " Import the encrypted copy here to finish."
+                : "On the original device, choose what to copy and check the device ID. Enter this device’s passphrase again to import the encrypted copy.";
+            } else if (body.request_sync) {
+              el("history-start-sharing").open = true;
+              status.textContent = "Account link confirmed. Enter this device’s passphrase and retry the history request below.";
+            } else {
+              status.textContent = "Account link confirmed. To retry the copy request, enter this device’s passphrase and choose Request an update.";
+            }
+          }
+          if (resumeOption && client && !result.revoked) showResumedPage(result, status, resumeOption);
+          if (!result.revoked && (result.sealed_copy === "received" || sealedReplies.size)) {
+            if (result.sealed_copy === "received") status.textContent += " New texts were saved from a sealed copy.";
+            if (sealedReplies.size) {
+              const total = [...sealedReplies.values()].reduce((sum, count) => sum + count, 0);
+              status.textContent += " " + linkedReplyStatus(total);
+            }
+            status.textContent += " Use Receive only online to return receipts without sending queued replies.";
+            if (result.sealed_copy_incomplete) {
+              status.textContent += " Some sealed mail could not be read. Check available storage and reopen the link.";
+            }
+          } else if (!result.revoked && result.sealed_copy === "unavailable") {
+            status.textContent += " Could not open the sealed copy. Check available storage and reopen the link.";
+          }
+          if (client && !result.revoked) offerPausedInboxes(status, el("link-new"));
+        }
+      }
+      el("link-" + side + "-result").classList.remove("hidden");
+    } catch (error) {
+      if (controller !== linkRequest) return;
+      status.textContent = error.code === "invalid_passphrase" ? "Incorrect passphrase. Try again."
+        : action === "rename" ? "Could not save the name. Reopen the device list and check the current name and ID."
+        : action === "approve" && body.name ? "Could not verify the link. Check both IDs and the request. If already approved, retry with the name blank and rename the device separately."
+        : action === "revoke" ? "Could not confirm revocation. Reopen the list and check the device ID."
+        : action === "notice" ? "Could not retrieve this notice. Reopen the list to check the current status."
+        : action === "apply_revocation" ? "Could not verify a notice for this device and account."
+        : action === "replace_withdrawn" ? "Could not confirm the new request. Reopen the saved link and check its device ID before trying again."
+        : error.code === "conflict" ? "This profile is already in use. Reopen the saved link."
+        : error.code === "not_found" && state.savedLinkPresent
+          ? "Could not find the saved link. Recheck this profile before creating another request."
+        : error.code === "not_found" ? "No saved link found. Create a device request first."
+        : "Could not verify this link. Check both IDs, codes and clocks. Reopen the new device’s saved link to renew an expired request.";
+    } finally {
+      if (controller === linkRequest) {
+        linkRequest = null;
+        for (const button of buttons) button.disabled = false;
+        const requestReady = (body.request_copy || body.request_sync) && !el("history-request-result").classList.contains("hidden");
+        (requestReady ? el("history-request-result") : status).scrollIntoView({ block: "nearest" });
+      }
+    }
+  }
+
   function clearVaultPanel() {
+    clearDeviceLinks();
     if (androidTrialUpdates) setUpdateReview(false);
     clearSettingsTransfer();
     el("settings-transfer").open = false;
@@ -3580,6 +9871,8 @@
     androidShareTarget = null;
     syncDmVideoPreference(null);
     state.offlineDmCodes = false;
+    state.deviceTextMode = "";
+    state.savedLinkPresent = false;
     state.mobileMailWarningShown = false;
     if (offlineDm) closeModals();
     clearOfflineSaveSubmissions();
@@ -3703,6 +9996,16 @@
     }
     state.unlocked = Boolean(status.unlocked) && !state.vaultViewRequiresUnlock;
     state.offlineDmCodes = state.unlocked && !state.pairedBrowser && status.offline_dm_codes === true;
+    const textMode = state.pairedBrowser && ["desktop_link", "desktop_account"].includes(status.desktop_inbox_mode)
+      ? status.desktop_inbox_mode
+      : androidWebView && !state.pairedBrowser && ["setup", "linked", "account"].includes(status.device_text_mode)
+      ? status.device_text_mode : "";
+    if (state.deviceTextMode !== textMode) {
+      clearDeviceText();
+      state.deviceTextMode = textMode;
+      renderDeviceTextAccess();
+    }
+    state.desktopInboxLan = textMode === "desktop_account" && status.desktop_inbox_lan === true;
     const version = typeof status.build_version === "string" ? status.build_version : "";
     const commit = typeof status.build_source_commit === "string" &&
       /^[0-9a-f]{40}$/.test(status.build_source_commit) ? status.build_source_commit : "";
@@ -3751,6 +10054,8 @@
       state.vaultUnlockError = null;
     }
     state.vaultStatus = vaultStatus;
+    state.savedLinkPresent = vaultStatus === "missing" && !!privateInboxClient() &&
+      status.saved_link_present === true;
     if (vaultStatus !== "missing" || state.unlocked) cancelSignupPreview?.();
     if (status.listen_addr) {
       state.listenAddr = String(status.listen_addr);
@@ -3815,7 +10120,7 @@
       renderTopRibbon();
       renderMeshModalList();
       renderLocalAccountFooter();
-      renderVaultStageVisibility();
+      renderVaultStageVisibility(previousVaultStatus === "checking");
       updateSecurityInspector();
       updateGateHandlePreview();
 
@@ -4149,6 +10454,76 @@
     return restored;
   }
 
+  let contactNameView = null;
+
+  function renderContactName() {
+    const panel = el("contact-name-panel");
+    const account = state.account?.account_id;
+    const id = state.activeContactId;
+    const contact = state.unlocked && account && state.navMode === "dm" && !dmBlocked(id)
+      ? state.contacts.find(entry => entry.contact_id === id) : null;
+    const previous = contactNameView;
+    const sameChat = contact && previous?.id === id && previous.account === account &&
+      previous.session === state.mediaSession;
+    if (sameChat && previous.alias === contact.alias && previous.original === contact.originalAlias) return;
+    panel.classList.toggle("hidden", !contact);
+    if (!sameChat) panel.open = false;
+    contactNameView = contact ? {account, id, alias:contact.alias, original:contact.originalAlias, session:state.mediaSession} : null;
+    el("contact-name-id").textContent = contact ? id : "";
+    el("contact-name-original").textContent = contact?.originalAlias || contact?.alias || "";
+    el("contact-name-input").value = contact?.alias || "";
+    el("contact-name-reset").classList.toggle("hidden", !contact?.originalAlias);
+    for (const key of ["input", "save", "reset"]) el("contact-name-" + key).disabled = !contact;
+    el("contact-name-status").textContent = sameChat
+      ? (previous.saving ? "Contact name updated." : "The saved name changed. Review it before editing.") : "";
+  }
+
+  async function saveContactName(reset) {
+    const view = contactNameView;
+    renderContactName();
+    if (!view || view !== contactNameView || view.saving || !el("contact-name-panel").open ||
+        (reset && !view.original)) return;
+    const name = reset ? "" : el("contact-name-input").value.trim();
+    const status = el("contact-name-status");
+    if (!reset && (!name || [...name].length > 64 || /[\p{Cc}\p{Bidi_Control}]/u.test(name))) {
+      status.textContent = "Use 1 to 64 characters without control characters.";
+      return;
+    }
+    if (!reset && name === view.alias) {
+      status.textContent = "This name is already saved.";
+      return;
+    }
+    view.saving = true;
+    for (const key of ["input", "save", "reset"]) el("contact-name-" + key).disabled = true;
+    status.textContent = "Saving name…";
+    try {
+      const response = await apiRequest("POST", "/api/v1/contacts/display-name", {
+        account_id:view.account, contact_id:view.id, expected:view.alias, name, reset,
+      });
+      renderContactName();
+      if (view !== contactNameView) return;
+      const updated = normalizeContact(response);
+      if (updated?.contact_id !== view.id) throw new Error();
+      // An event may already have updated verification or routing details.
+      // Apply only the name fields from the edit response.
+      const current = state.contacts.find(entry => entry.contact_id === view.id);
+      upsertContact({...current, alias:updated.alias, originalAlias:updated.originalAlias});
+      renderSidebar();
+      renderConversationHeader();
+      updateSecurityInspector();
+    } catch (error) {
+      if (contactNameView !== view) return;
+      status.textContent = error.code === "conflict"
+        ? "This contact changed. Check the current name and try again." : "Could not save the contact name.";
+      if (error.code === "conflict") void refreshContacts(false).catch(() => {});
+    } finally {
+      if (contactNameView === view) {
+        view.saving = false;
+        for (const key of ["input", "save", "reset"]) el("contact-name-" + key).disabled = false;
+      }
+    }
+  }
+
   function dmBlockContact() {
     const scope = currentScope();
     return state.unlocked && state.dmBlocks && scope?.kind === "dm"
@@ -4157,6 +10532,7 @@
 
   function renderDmBlockControls() {
     const contact = dmBlockContact();
+    renderChatDeviceReviews();
     renderOfflineDmControls();
     const id = contact?.contact_id;
     const blocked = dmBlocked(id);
@@ -8888,11 +15264,14 @@
     }
   }
 
-  function renderVaultStageVisibility() {
+  function renderVaultStageVisibility(startup = false) {
     const gate = el("vault-gate-panel");
     const conv = el("conversation-panel");
     document.body.classList.toggle("vault-locked", !state.unlocked);
     el("vault-passphrase-form").classList.toggle("hidden", !state.unlocked);
+    el("link-owner").classList.toggle("hidden", !state.unlocked);
+    el("link-new").classList.toggle("hidden", state.unlocked || state.vaultStatus !== "missing");
+    if (el("link-new").open && (state.unlocked || state.vaultStatus !== "missing")) clearDeviceLinks();
     el("btn-modal-lock").classList.toggle("hidden", !state.unlocked);
     el("public-handle").classList.toggle("hidden", !state.unlocked);
     el("request-limits").classList.toggle("hidden", !state.unlocked);
@@ -8907,27 +15286,32 @@
       conv.classList.add("hidden");
       renderVaultDiscovery();
     }
+    offerLinkedSignIn(startup);
   }
 
   function renderVaultDiscovery() {
     const feedback = androidWebView ? {
       checking: "Checking for a vault on this phone…",
       found: "Vault found on this phone. Enter the original passphrase to unlock it.",
-      missing: "No vault found in this app. If you already have one, check the original phone and Android user profile.",
+      missing: "No vault found in this app. For a saved link, choose Use an existing account on this device. For a missing phone vault, check the original Android user profile.",
       invalid: "This phone’s vault is incomplete or unreadable. Keep the app and its data intact.",
     } : {
       checking: "Checking for a vault…",
       found: "Vault files found. Enter your passphrase to verify and unlock them.",
-      missing: "No vault found here. If you already have an account, find your original vault below.",
+      missing: "No vault found here. Reopen a saved link, link this device to your original desktop or find your existing vault below.",
       invalid: "Invalid or incomplete vault. Select a folder with the original vault.db and matching vault.salt.",
       selection_required: "Multiple vaults found. Use the steps below to choose the vault for your account.",
       remembered_unavailable: "Your remembered vault is unavailable. Reconnect its drive or locate the original vault files, then restart.",
     };
     const status = el("gate-vault-discovery");
     const canUnlock = state.vaultStatus === "found";
+    const savedLink = state.savedLinkPresent && state.vaultStatus === "missing" && privateInboxClient();
+    el("link-first-time").classList.toggle("hidden", !!savedLink);
     const hasProblem = Boolean(state.vaultUnlockError) ||
-      ["missing", "invalid", "selection_required", "remembered_unavailable"].includes(state.vaultStatus);
-    status.textContent = state.vaultUnlockError?.message || feedback[state.vaultStatus] || feedback.checking;
+      (!savedLink && ["missing", "invalid", "selection_required", "remembered_unavailable"].includes(state.vaultStatus));
+    status.textContent = state.vaultUnlockError?.message || (savedLink
+      ? "Saved device link found. Enter this device’s separate passphrase to check the link."
+      : feedback[state.vaultStatus] || feedback.checking);
     status.classList.toggle("found", canUnlock && !state.vaultUnlockError);
     status.classList.toggle("problem", hasProblem);
     el("gate-vault-help").classList.toggle("hidden", androidWebView || !hasProblem);
@@ -13276,6 +19660,9 @@
       makeEl("span", "msg-author", resolveAuthorLabel(msg.sender_id, msg.sender_alias))
     );
     authorRow.appendChild(makeEl("span", "msg-time", formatTimestamp(msg.created_at_ms)));
+    if (isMine && msg.scope_kind === "dm" && !msg.deleted && msg.sent_from_linked_device) {
+      authorRow.appendChild(makeEl("span", "msg-time", "Sent from a linked device"));
+    }
 
     const edit = state.messageEdit;
     const editingHere = isMine && edit?.messageId === msg.message_id && edit.listId === listId;
@@ -18327,7 +24714,7 @@
       preview.legacy_record === owner.legacy_record && review.legacy_record === owner.legacy_record &&
       preview.contact_id === id && review.contact_id === id &&
       review.owner_id === owner.owner_id && review.epoch === owner.epoch &&
-      review.alias === contact.alias && review.verified === contact.verified &&
+      review.alias === (contact.originalAlias ?? contact.alias) && review.verified === contact.verified &&
       Array.isArray(review.members) && review.members.every(nonemptyText) &&
       JSON.stringify([...review.members].sort()) === JSON.stringify([...owner.members].sort());
   }
@@ -18379,12 +24766,17 @@
   }
 
   function updateSecurityInspector() {
+    renderContactName();
     renderDmBlockControls();
     renderRelayCopyGoal();
     renderRelayPlacement();
     const addrEl = el("sec-local-address");
     const domEl = el("sec-home-domain");
     const idEl = el("sec-local-account-id");
+    const deviceEl = el("sec-local-device-id");
+    const deviceId = state.unlocked && state.account?.local_device_id;
+    deviceEl.disabled = !deviceId;
+    deviceEl.textContent = deviceId ? shortId(deviceId) : (state.unlocked ? "Unavailable" : "Locked");
     const pkEl = el("sec-local-identity-pk");
     const vaultEl = el("sec-vault-state");
     domEl.textContent = computeActiveDomainLabel() || "Offline";
@@ -18984,6 +25376,7 @@
   }
 
   function renderMeshModalList() {
+    if (el("device-text").open && state.deviceTextMode === "desktop_account") showConnectedInboxRouters();
     renderRelayPlacement();
     if (relayRepairView?.target) {
       renderRelayRepairTargets();
@@ -19611,7 +26004,8 @@
       const attempt = ++generation;
       const current = () => attempt === generation && session === state.mediaSession &&
         input.value.trim() === address && (signup
-          ? !state.unlocked && state.vaultStatus === "missing" && !activeModal && !form.classList.contains("hidden")
+          ? !state.unlocked && state.vaultStatus === "missing" && !el("link-new").open &&
+            !activeModal && !form.classList.contains("hidden")
           : state.unlocked && activeModal === el("modal-mesh"));
       const { host, port } = relayHostAndPort(raw.split("#")[0]);
       const attempted = host.length > 255 || /^WBG0:/i.test(host) ? "Relay" : host + ":" + port;
@@ -19923,7 +26317,12 @@
     await refreshDaemonStatus();
   }
 
-  function setGateTab(target) {
+  let accountTab = "unlock";
+  function setGateTab(target = accountTab) {
+    accountTab = target;
+    // Reopening a linked profile and creating a local account are separate
+    // choices. Restore the previous tab when the link panel closes.
+    if (el("link-new").open) target = null;
     if (target !== "create") cancelSignupPreview?.();
     document.querySelectorAll("[data-gate-tab]").forEach((b) => {
       const selected = b.dataset.gateTab === target;
@@ -19971,6 +26370,7 @@
     state.mediaSession += 1;
     androidShareTarget = null;
     state.offlineDmCodes = false;
+    state.deviceTextMode = "";
     if (offlineDm) closeModals();
     clearOfflineSaveSubmissions();
     clearVaultPanel();
@@ -20293,7 +26693,7 @@
       space.space_id === review?.space_id && space.name === review.space_name &&
       space.epoch === review.epoch && space.owner_id === review.owner_id &&
       space.legacy_record === review.legacy_record && memberId === review.member_id &&
-      review.alias === (contact?.alias ?? null) && review.verified === Boolean(contact?.verified) &&
+      review.alias === (contact?.originalAlias ?? contact?.alias ?? null) && review.verified === Boolean(contact?.verified) &&
       JSON.stringify(review.members) === JSON.stringify([...space.members].sort());
   }
 
@@ -20784,6 +27184,10 @@
     });
     document.addEventListener("click", closeEmojiPicker);
     if (androidWebView) {
+      document.addEventListener("wbg-android-open-link", () => {
+        linkedAlertPending = true;
+        offerLinkedSignIn();
+      }, {once:true});
       document.addEventListener("wbg-android-picker-ready", event => {
         if (event.cancelable && canLeaveForAndroidPicker()) event.preventDefault();
       });
@@ -21125,6 +27529,7 @@
     for (const [id, field, label] of [
       ["local-account-id", "account_id", "account ID"],
       ["sec-local-account-id", "account_id", "account ID"],
+      ["sec-local-device-id", "local_device_id", "local device ID"],
       ["sec-local-identity-pk", "identity_pk", "public identity key"],
     ]) {
       const button = el(id);
@@ -21138,6 +27543,7 @@
     // Gate Tabs
     document.querySelectorAll("[data-gate-tab]").forEach((tabBtn) => {
       tabBtn.addEventListener("click", () => {
+        el("link-new").open = false;
         setGateTab(tabBtn.dataset.gateTab);
       });
     });
@@ -21162,6 +27568,174 @@
     el("gate-create-domain").addEventListener("input", updateGateHandlePreview);
 
     // Gate Forms
+    enableLinkScanner();
+    el("device-text").addEventListener("toggle", event => {
+      if (event.currentTarget.open) openDeviceText();
+      else clearDeviceText();
+    });
+    el("device-text-form").addEventListener("submit", submitDeviceText);
+    el("device-text-use-router").addEventListener("click", () => useSavedRouter(true));
+    el("device-text-after-renewal").addEventListener("change", () => {
+      el("device-text-pass").value = "";
+      resetPageChoice();
+      el("device-text-consent").checked = el("device-text-remember").checked = false;
+      showSavedRouter();
+    });
+    for (const id of ["device-text-remember", "device-text-extended", "device-text-wait", "device-text-read-single",
+        "device-text-read-replies", "device-text-read-activity", "device-text-summary", "device-text-single-display",
+        "device-text-wait-for-text"]) {
+      el(id).addEventListener("change", () => {
+        if (id === "device-text-wait-for-text" && el(id).checked) clearBackgroundChoices();
+        if (id === "device-text-extended") {
+          el("device-text-wait").checked = false;
+          el("device-text-wait-row").classList.toggle("hidden", !el(id).checked);
+        }
+        el("device-text-pass").value = "";
+        el("device-text-consent").checked = false;
+      });
+    }
+    el("device-text-saved").addEventListener("change", event => {
+      el("device-text-contact").value = event.target.value;
+      el("device-text-router").value = "";
+      resetDeviceTextAction(event);
+    });
+    el("device-text-choices").addEventListener("change", () => {
+      usingConfirmationShortcut = false;
+      discardDeviceTextResult();
+      const router = el("device-text-router");
+      if (pickedSetupRouter || router.value === el("device-text-router-saved").textContent) router.value = "";
+      pickedSetupRouter = null;
+      el("device-text-consent").checked = el("device-text-sync").checked = false;
+      el("device-text-pass").value = "";
+      limitInboxSelection();
+      el("device-text-remember").checked = false;
+      resetReadingOptions();
+      el("device-text-after-renewal").checked = false;
+      showSavedRouter();
+    });
+    el("device-text-background-choices").addEventListener("change", () => {
+      el("device-text-pass").value = "";
+      el("device-text-consent").checked = false;
+      updateBackgroundSummary();
+    });
+    for (const id of ["device-text-background", "device-text-sync"]) {
+      el(id).addEventListener("change", () => {
+        el("device-text-pass").value = "";
+        el("device-text-consent").checked = false;
+        if (id === "device-text-background" && el(id).checked) {
+          el("device-text-sync").checked = false;
+          el("device-text-wait-for-text").checked = false;
+          showBackgroundChoices();
+        } else clearBackgroundChoices();
+        showHistoryTiming();
+      });
+    }
+    el("device-text-action").addEventListener("change", event => {
+      reviewedInbox = null;
+      if (desktopInbox() && state.unlocked) {
+        el("device-text-key").value = el("device-text-select").value = "";
+      }
+      resetDeviceTextAction(state.unlocked ? undefined : event);
+    });
+    for (const id of ["device-text-key", "device-text-contact", "device-text-select", "device-text-router", "device-text-duration"]) {
+      el(id).addEventListener("input", resetDeviceTextAction);
+    }
+    el("device-text-input").addEventListener("input", editDeviceTextInput);
+    el("device-text-later").addEventListener("change", chooseReplyTiming);
+    el("device-text-wait-after-reply").addEventListener("change", chooseReplyTiming);
+    el("device-text-background-after-reply").addEventListener("change", chooseReplyTiming);
+    el("device-text-copy").addEventListener("click", copyDeviceText);
+    el("device-text-restart").addEventListener("click", event => {
+      if (androidWebView && event.isTrusted && ["setup", "linked"].includes(state.deviceTextMode) &&
+          !el("device-text-restart").classList.contains("hidden")) window.location.assign("/android/restart-network");
+    });
+    for (const id of ["history-receive", "history-send"]) {
+      el(id).addEventListener("submit", transferLinkedHistory);
+    }
+    for (const side of ["owner", "target"]) {
+      el("history-" + side).addEventListener("toggle", event => {
+        if (!event.currentTarget.open) {
+          if (!el("history-owner").open && !el("history-target").open) clearLinkedHistory();
+        } else if (side === "owner" && state.unlocked) {
+          chooseHistoryContact();
+        } else if (side === "target" && linkedTextIdentity?.contacts.length) {
+            savedHistoryPicker(linkedTextIdentity.contacts);
+        }
+      });
+    }
+    el("link-search").addEventListener("input", showSavedConversations);
+    el("link-directory").addEventListener("toggle", event => {
+      if (event.currentTarget.open) showSavedConversations();
+    });
+    el("history-saved").addEventListener("input", () => resetSavedHistory());
+    el("history-sync").addEventListener("click", () => {
+      if (!el("history-sync").classList.contains("hidden")) openSavedAction(el("history-saved").value, "sync_history");
+    });
+    el("history-contact").addEventListener("input", otherHistoryContacts);
+    for (const id of ["history-contact", "history-device", "history-request", "history-choices", "history-full"]) {
+      el(id).addEventListener("input", () => {
+        if (id !== "history-full") el("history-full").checked = false;
+        el("history-owner-pass").value = "";
+        const selected = el("history-contact").value;
+        el("history-full-row").classList.toggle("hidden", selected === "contacts-only" ||
+          !el("history-request").value.trim().startsWith("WBG-CATCHUP-1:"));
+        el("history-contact-id").textContent = ["list-only", "contacts-only"].includes(selected) ? "" : selected;
+        el("history-output").classList.add("hidden");
+        el("history-copy-qrs").replaceChildren();
+        el("history-copy").value = "";
+        el("history-owner-status").textContent = "";
+      });
+    }
+    el("history-select").addEventListener("click", () => {
+      el("history-copy").focus();
+      el("history-copy").select();
+    });
+    el("link-revoke-cancel").addEventListener("click", cancelDeviceRevocation);
+    for (const id of ["link-owner-request", "link-owner-device", "link-owner-name"]) {
+      el(id).addEventListener("input", () => {
+        if (id === "link-owner-name") {
+          el("link-owner-password").value = "";
+        } else {
+          el("link-owner-name").value = "";
+          reviewDeviceId();
+        }
+        clearOwnerProof();
+        el("link-owner-status").textContent = "";
+      });
+    }
+    el("link-shared-chats").addEventListener("click", reviewManagedChats);
+    el("link-inbox-requests").addEventListener("click", reviewManagedChats);
+    el("link-inbox-approvals").addEventListener("click", reviewManagedChats);
+    el("link-update-list").addEventListener("click", reviewManagedChats);
+    el("link-replace-review").addEventListener("toggle", event => {
+      if (!event.currentTarget.open) {
+        el("link-replace-password").value = "";
+        el("link-replace-confirm").checked = false;
+      }
+    });
+    for (const form of ["link-start", "link-approve", "link-finish", "link-rename", "link-revoke", "link-apply", "link-replace"]) {
+      el(form).addEventListener("submit", submitDeviceLink);
+    }
+    el("link-notice-refresh").addEventListener("click", refreshNoticeStatus);
+    el("link-confirm").addEventListener("keydown", event => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      event.preventDefault();
+      if (!event.repeat) el("link-start").requestSubmit(el("link-request"));
+    });
+    for (const side of ["new", "owner"]) {
+      el("link-" + side).addEventListener("toggle", event => {
+        if (side === "new") {
+          if (event.currentTarget.open) el("gate-create-passphrase").value = "";
+          setGateTab();
+        }
+        if (!event.currentTarget.open) {
+          if (!el("link-owner").open && !el("link-new").open) clearDeviceLinks();
+        } else if (side === "owner" && state.unlocked) {
+          renderDeviceTextAccess();
+          void loadApprovals();
+        }
+      });
+    }
     el("gate-unlock-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
       if (state.vaultStatus !== "found") {
@@ -21486,6 +28060,11 @@
       el("dm-retention-days").focus();
     });
     el("dm-retention-confirm").addEventListener("click", confirmDmRetention);
+    el("contact-name-form").addEventListener("submit", event => {
+      event.preventDefault();
+      return saveContactName(false);
+    });
+    el("contact-name-reset").addEventListener("click", () => saveContactName(true));
     el("btn-toggle-dm-block").addEventListener("click", () => toggleDmBlockPrompt());
     el("dm-block-cancel").addEventListener("click", () => {
       cancelDmBlockPrompt();
@@ -21923,6 +28502,7 @@
     el("btn-youtube-watch-stop").addEventListener("click", () => stopYouTubeWatch(youtubeReview));
     window.addEventListener("blur", clearRouterInvitationCopy);
     document.addEventListener("visibilitychange", () => {
+      if (document.hidden) clearDeviceLinks();
       renderAndroidNetworkControls();
       // Background throttling can stop the clock and defer timers. A
       // hidden interval says nothing about the viewer's connection.
@@ -21974,6 +28554,7 @@
       }
     });
     window.addEventListener("pagehide", () => {
+      clearDeviceLinks();
       clearOfflineSaves();
       closeMessageNotifications();
       stopScreenSharingOnDisconnect();

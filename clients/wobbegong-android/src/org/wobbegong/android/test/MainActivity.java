@@ -34,11 +34,10 @@ import android.widget.TextView;
 import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
-import java.io.BufferedReader;
+import java.io.DataInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
@@ -64,9 +63,11 @@ public final class MainActivity extends Activity {
     private final ClientForeground foreground = new ClientForeground(
         Build.VERSION.SDK_INT, this::startClient, this::leaveForeground);
     private boolean updatesAvailable;
+    private boolean showLinkForm;
     private Session active;
     private WebView webView;
     private AlertDialog restartPrompt;
+    private LinkScanner scanner;
     private AlertDialog transferPrompt;
     private ShareTextActivity.Draft sharedText;
     private LinearLayout shareBar;
@@ -79,7 +80,7 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        if (savedInstanceState == null) receiveShare(getIntent());
+        if (savedInstanceState == null) receiveLaunch(getIntent());
         updatesAvailable = AppUpdates.available(this);
         if (updatesAvailable) AppUpdates.registerShortcut(this);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -90,6 +91,17 @@ public final class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        receiveLaunch(intent);
+    }
+
+    private void receiveLaunch(Intent intent) {
+        // MainActivity is exported. The action can only select a blank
+        // form on a fresh page. Never take credentials or a target from it.
+        if (intent != null && MailboxCheckService.OPEN_LINK.equals(intent.getAction())) {
+            showLinkForm = !clientBusy() && sharedText == null;
+            return;
+        }
+        showLinkForm = false;
         receiveShare(intent);
     }
 
@@ -201,12 +213,17 @@ public final class MainActivity extends Activity {
     }
 
     private void leaveForeground() {
+        showLinkForm = false;
         documentPicker.onPause();
         documentExport.onPause();
         stopClient();
     }
 
     private void stopClient() {
+        if (scanner != null) {
+            scanner.close();
+            scanner = null;
+        }
         discardSharedText();
         mailboxSettings.dismiss();
         dismissTransferStatus();
@@ -467,6 +484,11 @@ public final class MainActivity extends Activity {
     }
 
     enum NativeRequest {
+        APPROVAL("/android/scan-approval"),
+        ACCOUNT("/android/scan-account"),
+        REVOCATION("/android/scan-revocation"),
+        COPY("/android/scan-copy"),
+        ROUTER("/android/scan-router"),
         RESTART("/android/restart-network"),
         MAILBOX("/android/mailbox-notifications"),
         TRANSFERS("/android/transfer-status");
@@ -482,6 +504,25 @@ public final class MainActivity extends Activity {
             return current && mainFrame && gesture && !redirect && "GET".equals(method)
                 && path.equals(requestedPath) && query == null && fragment == null;
         }
+    }
+
+    private void scanLink(WebView view, Session session, NativeRequest action) {
+        if (!currentPage(view, session) || isFinishing() || isDestroyed()
+                || (scanner != null && scanner.active())) return;
+        String permission = android.Manifest.permission.CAMERA;
+        if (checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            // Permission UI can lock the vault. Never resume a scan on a new page.
+            Toast.makeText(this, "After granting camera access, reopen the link and tap Scan again.",
+                Toast.LENGTH_LONG).show();
+            requestPermissions(new String[]{permission}, 19415);
+            return;
+        }
+        scanner = new LinkScanner(this, action, code -> {
+            if (!currentPage(view, session)) return;
+            view.evaluateJavascript("document.dispatchEvent(new CustomEvent('wbg-link-scan',"
+                + "{detail:" + JSONObject.quote(code) + "}))", null);
+        });
+        scanner.show();
     }
 
     private void showTransferStatus(WebView view, Session session) {
@@ -600,7 +641,8 @@ public final class MainActivity extends Activity {
         final int port = Uri.parse(url).getPort();
         session.uiPort = port;
         WebSettings settings = view.getSettings();
-        settings.setUserAgentString(settings.getUserAgentString() + " WobbegongAndroidTest"
+        settings.setUserAgentString(settings.getUserAgentString() + " WobbegongAndroidTest WobbegongLinkScanner"
+            + (session.linkedMail && Build.VERSION.SDK_INT >= 28 ? " WobbegongLinkedMail" : "")
             + (Build.VERSION.SDK_INT >= 28 ? " WobbegongMailboxTrial" : "")
             + (updatesAvailable ? " WobbegongTrialUpdates" : ""));
         settings.setJavaScriptEnabled(true);
@@ -646,8 +688,15 @@ public final class MainActivity extends Activity {
                 // A successful HTML response alone does not mean the vault controls work.
                 v.evaluateJavascript("document.documentElement.dataset.wbgReady === 'true'", ready -> {
                     if (startupTimeout == null || !currentPage(v, session)) return;
-                    if ("true".equals(ready)) cancelStartupTimeout();
-                    else pageFailed();
+                    if (!"true".equals(ready)) {
+                        pageFailed();
+                        return;
+                    }
+                    cancelStartupTimeout();
+                    if (showLinkForm) {
+                        showLinkForm = false;
+                        v.evaluateJavascript("document.dispatchEvent(new Event('wbg-android-open-link'))", null);
+                    }
                 });
             }
 
@@ -666,6 +715,10 @@ public final class MainActivity extends Activity {
                             v.post(() -> mailboxSettings.open(() -> currentPage(v, session)));
                         } else if (action == NativeRequest.RESTART) {
                             v.post(() -> confirmNetworkRestart(v, session));
+                        } else if (action == NativeRequest.APPROVAL || action == NativeRequest.REVOCATION
+                                || action == NativeRequest.COPY || action == NativeRequest.ACCOUNT
+                                || action == NativeRequest.ROUTER) {
+                            v.post(() -> scanLink(v, session, action));
                         }
                     }
                     return true;
@@ -765,6 +818,7 @@ public final class MainActivity extends Activity {
         private Handler controls;
         private Runnable stopTimeout;
         private volatile boolean stopped;
+        private boolean linkedMail;
         private int uiPort;
         private TransferSample transferSample;
 
@@ -908,6 +962,38 @@ public final class MainActivity extends Activity {
             }
         }
 
+        private String readStartup(DataInputStream pipe) throws IOException {
+            StringBuilder line = new StringBuilder();
+            while (line.length() < 64) {
+                int c = pipe.readUnsignedByte();
+                if (c == '\n') return line.toString();
+                if (c < 32 || c > 126) break;
+                line.append((char)c);
+            }
+            throw new IOException();
+        }
+
+        private void readGrants(DataInputStream pipe) throws IOException {
+            while (!stopped && pipe.readInt() == 0x574c4d32) { // WLM2
+                int count = pipe.readUnsignedByte();
+                if (count < 1 || count > 4) throw new IOException();
+                byte[] grant = new byte[count * 48];
+                try {
+                    pipe.readFully(grant);
+                    if (mainHandler.post(() -> {
+                        try {
+                            if (!stopped && active == this && webView != null && currentPage(webView, this))
+                                mailboxSettings.reviewLinked(grant);
+                        } finally { Arrays.fill(grant, (byte)0); }
+                    })) continue;
+                } catch (IOException failure) {
+                    Arrays.fill(grant, (byte)0);
+                    throw failure;
+                }
+                Arrays.fill(grant, (byte)0);
+            }
+        }
+
         void run() {
             MailboxProcess.awaitProfile();
             if (stopped) return;
@@ -921,7 +1007,7 @@ public final class MainActivity extends Activity {
                 controls = new Handler(controlThread.getLooper());
                 child = new ProcessBuilder(executable.getAbsolutePath(), vault.getAbsolutePath())
                     .directory(getFilesDir())
-                    .redirectErrorStream(true)
+                    .redirectError(new File("/dev/null"))
                     .start();
                 synchronized (this) {
                     if (stopped) return;
@@ -940,9 +1026,10 @@ public final class MainActivity extends Activity {
                 control.write((token + "\n").getBytes(StandardCharsets.US_ASCII));
                 control.flush();
 
-                try (BufferedReader ready = new BufferedReader(
-                    new InputStreamReader(child.getInputStream(), StandardCharsets.US_ASCII))) {
-                    String url = ready.readLine();
+                try (DataInputStream ready = new DataInputStream(child.getInputStream())) {
+                    String first = readStartup(ready);
+                    linkedMail = "WLM2".equals(first);
+                    String url = linkedMail ? readStartup(ready) : first;
                     if (url == null || !url.matches("http://127\\.0\\.0\\.1:[0-9]{1,5}/")) {
                         throw new IOException("Invalid startup response");
                     }
@@ -951,6 +1038,7 @@ public final class MainActivity extends Activity {
                         monitor.start();
                         runOnUiThread(() -> openClient(this, url, token));
                     }
+                    if (linkedMail) readGrants(ready);
                     child.waitFor();
                 }
             } catch (IOException | InterruptedException error) {

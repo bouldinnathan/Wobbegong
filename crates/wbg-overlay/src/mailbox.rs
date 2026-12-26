@@ -21,7 +21,8 @@ pub const MAX_TUNNEL_MAILBOX_FRAMES: usize = 512;
 /// Cap a non-consuming copy below the largest sealed reply bucket, including
 /// room for the control message. The router still owns the original queue.
 pub const MAX_MAILBOX_COPY_BYTES: usize = 120 * 1024;
-const MAX_COPY_FRAMES: usize = 32;
+/// Frame limit shared by the router, decoder and linked phone's saved copy.
+pub const MAX_MAILBOX_COPY_FRAMES: usize = 32;
 
 /// Parse a bounded concatenation of canonical, still-sealed mailbox frames.
 /// No content, routing instruction or message is opened by this operation.
@@ -39,7 +40,7 @@ pub fn mailbox_copy_frames(mut bytes: &[u8]) -> Result<Vec<SealedEnvelope>> {
             .and_then(|code| ENVELOPE_BUCKETS.get(usize::from(*code)))
             .copied()
             .ok_or(OverlayError::InvalidBucketLength(bytes.len()))?;
-        if size > bytes.len() || out.len() == MAX_COPY_FRAMES {
+        if size > bytes.len() || out.len() == MAX_MAILBOX_COPY_FRAMES {
             return Err(OverlayError::InvalidBucketLength(bytes.len()));
         }
         out.push(SealedEnvelope::from_wire_bytes(bytes[..size].to_vec())?);
@@ -290,7 +291,8 @@ impl TunnelMailboxStore {
         let waiting = self.activity_waiting(target)?;
         let mut bytes = Vec::new();
         if waiting {
-            for (_, envelope) in self.per_hop.get(target)?.iter().take(MAX_COPY_FRAMES) {
+            let queue = self.per_hop.get(target)?;
+            for (_, envelope) in queue.iter().take(MAX_MAILBOX_COPY_FRAMES) {
                 let frame = envelope.as_wire_bytes();
                 if bytes.len() + frame.len() > MAX_MAILBOX_COPY_BYTES {
                     break;

@@ -1060,6 +1060,20 @@ impl DaemonConfig {
         }
     }
 
+    // A sign-in hint for private linked clients only. The encrypted profile
+    // can still be pending or revoked. Only a successful unlock can tell.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn saved_link_present(&self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = self.data_dir.join("device-link");
+        fs::symlink_metadata(&dir).is_ok_and(|meta| {
+            meta.is_dir()
+                && meta.uid() == rustix::process::geteuid().as_raw()
+                && meta.mode() & 0o077 == 0
+        }) && VaultDb::inspect_files(&dir) == VaultFiles::Found
+    }
+
     /// Checks the selected vault files without opening the database.
     #[must_use]
     pub fn vault_status(&self) -> VaultStatus {
@@ -2656,6 +2670,197 @@ fn compare_leased_vaults(
     Ok(report)
 }
 
+#[cfg(target_os = "linux")]
+fn with_link_owner<T>(
+    dir: &Path,
+    passphrase: &[u8],
+    operation: impl FnOnce(&VaultDb, &wbg_crypto::IdentityKeyPair) -> Result<T>,
+) -> Result<T> {
+    let dir = checked_vault_directory(dir)?;
+    let _lease = lock_initialized_profile(&dir)?;
+    let vault = VaultDb::open_existing(&dir, passphrase)?;
+    let record = vault
+        .get_local_account()?
+        .ok_or(DaemonError::VaultNotInitialized)?;
+    let (_, owner) =
+        crate::service::checked_identity(&record.account_id, &record.identity_seed_or_keys_blob)?;
+    operation(&vault, &owner)
+}
+
+/// Open the dedicated target directory after checking ownership and path components.
+///
+/// # Errors
+/// Rejects symlinks, unsafe directories, bad credentials and invalid target stores.
+#[cfg(target_os = "linux")]
+pub fn open_device_link(dir: &Path, passphrase: &[u8]) -> Result<VaultDb> {
+    let dir = checked_vault_directory(dir)?;
+    Ok(VaultDb::open_existing(&dir, passphrase)?)
+}
+
+/// Device link records on a stopped source profile.
+#[cfg(target_os = "linux")]
+pub struct DeviceLinkRoster {
+    /// Approved keys, including unconfirmed requests.
+    pub approved: Vec<[u8; 32]>,
+    /// Subset of approvals without matching local permission.
+    pub paused: Vec<[u8; 32]>,
+    /// Most recent revoked keys, newest first.
+    pub revoked: Vec<[u8; 32]>,
+}
+
+/// List approvals and recent revocations on an authenticated stopped source profile.
+///
+/// # Errors
+/// Refuses a live or invalid profile, failed authentication or unreadable roster.
+#[cfg(target_os = "linux")]
+pub fn device_link_roster(dir: &Path, passphrase: &[u8]) -> Result<DeviceLinkRoster> {
+    with_link_owner(dir, passphrase, |vault, _| {
+        Ok(DeviceLinkRoster {
+            approved: vault.device_approvals()?,
+            paused: vault.paused_device_approvals()?,
+            revoked: vault.recent_device_revocations()?,
+        })
+    })
+}
+
+/// Retire one lost device permission store on a stopped Linux profile.
+///
+/// # Errors
+/// Refuses a live or invalid profile, failed authentication or a role
+/// without a lost independent permission record.
+#[cfg(target_os = "linux")]
+pub fn retire_device_storage(
+    dir: &Path,
+    passphrase: &[u8],
+    scope: wbg_vault::vault::device_link::PermissionScope,
+) -> Result<usize> {
+    with_link_owner(dir, passphrase, |vault, owner| {
+        Ok(vault.retire_device_storage(owner, scope)?)
+    })
+}
+
+/// Revoke an approved key under the original vault's exclusive lease.
+///
+/// # Errors
+/// Rejects unknown keys, a live profile, an invalid vault or failed authentication.
+#[cfg(target_os = "linux")]
+pub fn revoke_device_link(dir: &Path, passphrase: &[u8], device: &[u8; 32]) -> Result<String> {
+    with_link_owner(dir, passphrase, |vault, owner| {
+        Ok(vault.revoke_device_link(owner, device)?)
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn with_personal_device_vault<T>(
+    dir: &Path,
+    passphrase: &[u8],
+    operation: impl FnOnce(&VaultDb, &wbg_crypto::IdentityKeyPair) -> Result<T>,
+) -> Result<T> {
+    with_link_owner(dir, passphrase, |vault, owner| {
+        if !matches!(fs::symlink_metadata(dir.join(crate::mesh_access::FILE)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Err(DaemonError::Forbidden(
+                "device transfer unavailable for restricted profiles".into(),
+            ));
+        }
+        operation(vault, owner)
+    })
+}
+
+/// Export the account device list and selected eligible text conversations.
+///
+/// # Errors
+/// Refuses managed profiles, live vaults, invalid credentials or unauthorized requests.
+#[cfg(target_os = "linux")]
+pub fn export_device_history(
+    dir: &Path,
+    passphrase: &[u8],
+    device: &[u8; 32],
+    request: &str,
+    contacts: &[&str],
+) -> Result<wbg_overlay::SealedEnvelope> {
+    with_personal_device_vault(dir, passphrase, |vault, owner| {
+        crate::device_history::export(vault, owner, device, request, contacts)
+    })
+}
+
+/// Export selected verified names and IDs without copying conversations.
+///
+/// # Errors
+/// Refuses live or managed profiles, invalid credentials or unauthorized requests.
+#[cfg(target_os = "linux")]
+pub fn export_device_contacts(
+    dir: &Path,
+    passphrase: &[u8],
+    device: &[u8; 32],
+    request: &str,
+    contacts: &[&str],
+) -> Result<wbg_overlay::SealedEnvelope> {
+    with_personal_device_vault(dir, passphrase, |vault, owner| {
+        crate::device_history::export_contacts(vault, owner, device, request, contacts)
+    })
+}
+
+/// Export recent conversations alongside separate names-only contacts.
+///
+/// # Errors
+/// Refuses live or managed profiles, unauthorized transfers and overlapping groups.
+#[cfg(target_os = "linux")]
+pub fn export_device_mixed(
+    dir: &Path,
+    passphrase: &[u8],
+    device: &[u8; 32],
+    request: &str,
+    conversations: &[&str],
+    names_only: &[&str],
+) -> Result<wbg_overlay::SealedEnvelope> {
+    with_personal_device_vault(dir, passphrase, |vault, owner| {
+        crate::device_history::export_mixed(
+            vault,
+            owner,
+            device,
+            request,
+            conversations,
+            names_only,
+        )
+    })
+}
+
+/// Authorize a page of full text history for one confirmed device and contact.
+///
+/// # Errors
+/// Refuses managed profiles, live vaults, invalid credentials or unauthorized requests.
+#[cfg(target_os = "linux")]
+pub fn export_device_catchup(
+    dir: &Path,
+    passphrase: &[u8],
+    device: &[u8; 32],
+    request: &str,
+    contact: &str,
+) -> Result<wbg_overlay::SealedEnvelope> {
+    with_personal_device_vault(dir, passphrase, |vault, owner| {
+        crate::device_history::catch_up(vault, owner, device, request, contact)
+    })
+}
+
+/// Approve a verified offline association under the original vault's exclusive lease.
+/// This neither creates a messaging session nor grants access to account secrets.
+///
+/// # Errors
+/// Refuses a live profile, a wrong passphrase, an invalid account or a stale request.
+#[cfg(target_os = "linux")]
+pub fn approve_device_link(
+    dir: &Path,
+    passphrase: &[u8],
+    request: &wbg_vault::vault::device_link::LinkRequest,
+) -> Result<(wbg_crypto::AccountId, String)> {
+    with_link_owner(dir, passphrase, |vault, owner| {
+        let proof = vault.approve_device_link(owner, request, crate::service::unix_ms() / 1000)?;
+        Ok((owner.account_id(), proof))
+    })
+}
+
 /// Changes the local vault passphrase while the daemon is stopped.
 ///
 /// # Errors
@@ -2687,6 +2892,17 @@ pub fn compact_media_store(dir: &Path) -> Result<BlockStoreCompaction> {
 #[cfg(target_os = "linux")]
 pub(crate) fn lock_initialized_profile(dir: &Path) -> Result<File> {
     lock_data_dir(dir, false)
+}
+
+/// A standalone linked store can predate the daemon's profile lease.
+#[cfg(target_os = "linux")]
+pub(crate) fn lock_link_profile(dir: &Path) -> Result<File> {
+    let dir = checked_vault_directory(dir)?;
+    let lease = lock_data_dir(&dir, true)?;
+    if inspect_vault_status(&dir) != VaultStatus::Missing {
+        return Err(DaemonError::ProfileRoleConflict);
+    }
+    Ok(lease)
 }
 
 fn lock_data_dir(dir: &Path, create: bool) -> Result<File> {

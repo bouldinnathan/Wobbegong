@@ -4,6 +4,7 @@ import android.content.Context;
 
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.EOFException;
 import java.io.File;
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -12,6 +13,8 @@ import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.concurrent.CancellationException;
@@ -22,9 +25,12 @@ import java.util.concurrent.TimeoutException;
 
 /** One worker-thread request. Cancellation is permanent, including during start(). */
 final class MailboxProcess {
+    // Internal transport outcome only. Never accept this from a worker pipe.
+    static final String LINKED_RESPONSE_LOST = "linked-response-lost";
     private static final Object PROFILE = new Object();
     private static final int SOCKET_TIMEOUT_MS = 4_000;
     private final boolean saveSealed;
+    private final byte[] linkedGrant;
     private FutureTask<String> task;
     private volatile boolean cancelled;
     private Process running;
@@ -36,9 +42,19 @@ final class MailboxProcess {
 
     MailboxProcess() { this(false); }
 
-    MailboxProcess(boolean saveSealed) { this.saveSealed = saveSealed; }
+    MailboxProcess(boolean saveSealed) {
+        this.saveSealed = saveSealed;
+        linkedGrant = null;
+    }
+
+    MailboxProcess(byte[] grant) {
+        if (grant.length != 48) throw new IllegalArgumentException();
+        linkedGrant = grant.clone();
+        saveSealed = true;
+    }
 
     String childMode(boolean targetMode) {
+        if (linkedGrant != null) return "--linked-mailbox-pipe";
         if (targetMode) return "--mailbox-target";
         return saveSealed ? "--mailbox-copy-pipe" : "--mailbox-pipe";
     }
@@ -57,11 +73,12 @@ final class MailboxProcess {
     }
 
     String target(Context context) {
+        if (linkedGrant != null) return null;
         return request(context, null, null);
     }
 
     String check(Context context, String approvedTarget, WifiSocket wifi) {
-        if (wifi == null || !validTarget(approvedTarget)) return null;
+        if (wifi == null || (linkedGrant == null ? !validTarget(approvedTarget) : approvedTarget != null)) return null;
         return request(context, approvedTarget, wifi);
     }
 
@@ -78,6 +95,7 @@ final class MailboxProcess {
         synchronized (this) {
             if (cancelled) return;
             cancelled = true;
+            if (linkedGrant != null) Arrays.fill(linkedGrant, (byte)0);
             child = running;
             socket = connection;
             work = task;
@@ -143,7 +161,8 @@ final class MailboxProcess {
             }
             try (DataInputStream output = new DataInputStream(child.getInputStream())) {
                 try (OutputStream input = child.getOutputStream()) {
-                    if (!targetMode) exchange(approvedTarget, wifi, output, input);
+                    if (!targetMode && !exchange(approvedTarget, wifi, output, input))
+                        return LINKED_RESPONSE_LOST;
                 }
                 if (cancelled || child.waitFor() != 0) return null;
                 byte[] buffer = new byte[66]; // 64 hex digits, LF, one overflow byte
@@ -194,7 +213,7 @@ final class MailboxProcess {
         return new InetSocketAddress(address, port);
     }
 
-    private void copyFrame(DataInputStream from, DataOutputStream to) throws IOException {
+    private byte[] readFrame(DataInputStream from) throws IOException {
         checkActive();
         int size = from.readInt();
         if (size != 1024 && size != 4096 && size != 16384 && size != 65536 && size != 131072) {
@@ -202,18 +221,36 @@ final class MailboxProcess {
         }
         byte[] payload = new byte[size];
         from.readFully(payload);
+        return payload;
+    }
+
+    private void writeFrame(DataOutputStream to, byte[] payload) throws IOException {
         checkActive();
-        to.writeInt(size);
+        to.writeInt(payload.length);
         to.write(payload);
         to.flush();
     }
 
-    void exchange(String target, WifiSocket wifi, DataInputStream child, OutputStream input) throws IOException {
+    // False only for a lost linked response after the native worker verified
+    // the pinned router and sent its second request. All other errors abort.
+    boolean exchange(String target, WifiSocket wifi, DataInputStream child, OutputStream input) throws IOException {
         checkActive();
-        if (!validTarget(target)) throw new IOException();
         DataOutputStream toChild = new DataOutputStream(input);
-        toChild.writeBytes(target);
-        toChild.writeByte('\n');
+        if (linkedGrant == null) {
+            if (!validTarget(target)) throw new IOException();
+            toChild.writeBytes(target);
+            toChild.writeByte('\n');
+        } else {
+            if (target != null) throw new IOException();
+            byte[] ticket;
+            synchronized (this) {
+                checkActive();
+                ticket = linkedGrant.clone();
+                Arrays.fill(linkedGrant, (byte)0);
+            }
+            try { toChild.write(ticket); }
+            finally { Arrays.fill(ticket, (byte)0); }
+        }
         toChild.flush();
         InetSocketAddress endpoint = readEndpoint(child);
         checkActive();
@@ -226,10 +263,19 @@ final class MailboxProcess {
             socket.connect(endpoint, SOCKET_TIMEOUT_MS);
             DataInputStream fromRouter = new DataInputStream(socket.getInputStream());
             DataOutputStream toRouter = new DataOutputStream(socket.getOutputStream());
-            for (int round = 0; round < 2; round++) {
-                copyFrame(child, toRouter);
-                copyFrame(fromRouter, toChild);
+            writeFrame(toRouter, readFrame(child));
+            writeFrame(toChild, readFrame(fromRouter));
+            writeFrame(toRouter, readFrame(child));
+            byte[] response;
+            try {
+                response = readFrame(fromRouter);
+            } catch (EOFException | SocketException | SocketTimeoutException lost) {
+                checkActive();
+                if (linkedGrant == null) throw lost;
+                return false;
             }
+            writeFrame(toChild, response);
+            return true;
         } finally {
             synchronized (this) { connection = null; }
         }

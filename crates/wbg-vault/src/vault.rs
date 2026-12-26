@@ -31,6 +31,12 @@ use zeroize::Zeroizing;
 #[path = "request_limits.rs"]
 mod request_limits;
 
+#[path = "local_device.rs"]
+mod local_device;
+
+#[path = "device_link.rs"]
+pub mod device_link;
+
 /// Default filename for the `SQLCipher` 4 database inside a vault directory.
 pub const VAULT_DB_FILENAME: &str = "vault.db";
 
@@ -204,6 +210,12 @@ CREATE TABLE IF NOT EXISTS contacts (
     route_blob BLOB NOT NULL,
     dht_record_cap_opt BLOB,
     updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= 0)
+);
+
+-- Private labels are separate from the alias used by peer endpoint records.
+CREATE TABLE IF NOT EXISTS contact_display_names (
+    contact_id TEXT PRIMARY KEY NOT NULL REFERENCES contacts(contact_id) ON DELETE CASCADE,
+    name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 64)
 );
 
 CREATE TABLE IF NOT EXISTS dm_sessions (
@@ -643,6 +655,7 @@ DELETE FROM discord_import_progress WHERE observed_ms < (unixepoch() - 86400) * 
 pub struct VaultDb {
     conn: Mutex<Connection>,
     vault_dir: Option<PathBuf>,
+    permission_store: Option<device_link::PermissionStore>,
     passphrase_check: PassphraseCheck,
 }
 
@@ -815,6 +828,7 @@ impl VaultDb {
         Ok(Self {
             conn: Mutex::new(conn),
             vault_dir: Some(dir.to_path_buf()),
+            permission_store: device_link::PermissionStore::configured(),
             passphrase_check,
         })
     }
@@ -844,6 +858,7 @@ impl VaultDb {
         Ok(Self {
             conn: Mutex::new(conn),
             vault_dir: Some(dir.to_path_buf()),
+            permission_store: device_link::PermissionStore::configured(),
             passphrase_check,
         })
     }
@@ -859,6 +874,22 @@ impl VaultDb {
         passphrase: &[u8],
         account: &LocalAccountRecord,
         initial_prekeys: &[PreKeyRecord],
+    ) -> Result<Self> {
+        Self::create_initialized_with_device(dir, passphrase, account, initial_prekeys, None)
+    }
+
+    /// With a verified account signer, stage its first local device before publication.
+    /// Passing no signer preserves the legacy account-only creation path.
+    ///
+    /// # Errors
+    /// Fails on an account mismatch, key generation or storage failure, or any
+    /// of the setup errors described by [`Self::create_initialized`].
+    pub fn create_initialized_with_device(
+        dir: &Path,
+        passphrase: &[u8],
+        account: &LocalAccountRecord,
+        initial_prekeys: &[PreKeyRecord],
+        signer: Option<&wbg_crypto::IdentityKeyPair>,
     ) -> Result<Self> {
         if Self::inspect_files(dir) != VaultFiles::Missing {
             return Err(VaultError::AlreadyExists);
@@ -882,7 +913,7 @@ impl VaultDb {
             .tempfile_in(dir)?
             .into_temp_path();
         let mut conn = open_vault_file(&staged, raw_key.as_str(), OpenFlags::default())?;
-        Self::initialize_local_account(&mut conn, account, initial_prekeys)?;
+        Self::initialize_local_account(&mut conn, account, initial_prekeys, signer)?;
         conn.close().map_err(|(_, error)| error)?;
         fs::OpenOptions::new()
             .write(true)
@@ -911,6 +942,7 @@ impl VaultDb {
         Ok(Self {
             conn: Mutex::new(conn),
             vault_dir: Some(dir.to_path_buf()),
+            permission_store: device_link::PermissionStore::configured(),
             passphrase_check: PassphraseCheck {
                 salt,
                 verifier: passphrase_verifier(&derived),
@@ -936,6 +968,7 @@ impl VaultDb {
         Ok(Self {
             conn: Mutex::new(conn),
             vault_dir: Some(dir.to_path_buf()),
+            permission_store: device_link::PermissionStore::configured(),
             passphrase_check,
         })
     }
@@ -1102,6 +1135,7 @@ impl VaultDb {
         if expected.is_some_and(|id| id.to_wbg0_string() != account) {
             return Err(VaultError::InvalidInput("vault account mismatch".into()));
         }
+        local_device::read(&conn, &account)?;
         Ok(conn)
     }
 
@@ -1206,6 +1240,7 @@ impl VaultDb {
         Ok(Self {
             conn: Mutex::new(conn),
             vault_dir: None,
+            permission_store: None,
             passphrase_check: PassphraseCheck {
                 salt,
                 verifier: passphrase_verifier(&derived),
@@ -1986,6 +2021,7 @@ impl VaultDb {
         conn: &mut Connection,
         account: &LocalAccountRecord,
         initial_prekeys: &[PreKeyRecord],
+        signer: Option<&wbg_crypto::IdentityKeyPair>,
     ) -> Result<()> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let has_account: bool = tx.query_row(
@@ -2000,6 +2036,9 @@ impl VaultDb {
             Self::write_prekey(&tx, prekey)?;
         }
         Self::write_local_account(&tx, account)?;
+        if let Some(signer) = signer {
+            local_device::issue(&tx, &account.account_id, signer)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -2442,6 +2481,84 @@ impl VaultDb {
             out.push(tuple_to_contact(row?)?);
         }
         Ok(out)
+    }
+
+    /// Read a name override for the local contact view, never a peer endpoint.
+    ///
+    /// # Errors
+    /// Returns an error if the encrypted vault cannot be read.
+    pub fn contact_display_name(&self, id: &str) -> Result<Option<String>> {
+        let conn = self.lock_conn()?;
+        Self::display_name_in(&conn, id)
+    }
+
+    fn display_name_in(conn: &Connection, id: &str) -> Result<Option<String>> {
+        Ok(conn
+            .query_row(
+                "SELECT name FROM contact_display_names WHERE contact_id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Read all local overrides in one query for the unlocked contact list.
+    ///
+    /// # Errors
+    /// Returns an error if the encrypted vault cannot be read.
+    pub fn contact_display_names(&self) -> Result<BTreeMap<String, String>> {
+        let conn = self.lock_conn()?;
+        let mut query = conn.prepare("SELECT contact_id, name FROM contact_display_names")?;
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Set or clear a local name only while the displayed name still matches.
+    /// A removed, blocked or changed contact returns false. No identity,
+    /// verification, session, or route data is rewritten.
+    ///
+    /// # Errors
+    /// Rejects an invalid name or an inaccessible vault.
+    pub fn set_contact_display_name(
+        &self,
+        id: &str,
+        expected: &str,
+        name: Option<&str>,
+    ) -> Result<bool> {
+        if name.is_some_and(|s| !valid_display_name(s)) {
+            return Err(VaultError::InvalidInput(
+                "invalid contact display name".into(),
+            ));
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let alias: Option<String> = tx
+            .query_row(
+                "SELECT c.alias FROM contacts c LEFT JOIN contact_display_names n USING(contact_id)
+             WHERE c.contact_id=?1 AND COALESCE(n.name,c.alias)=?2
+             AND NOT EXISTS (SELECT 1 FROM blocked_dm_contacts WHERE contact_id=?1)
+             AND NOT EXISTS (SELECT 1 FROM removed_dm_contacts WHERE contact_id=?1)",
+                params![id, expected],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(alias) = alias else {
+            return Ok(false);
+        };
+        if let Some(name) = name.filter(|s| *s != alias) {
+            tx.execute(
+                "INSERT INTO contact_display_names(contact_id,name) VALUES(?1,?2)
+                ON CONFLICT(contact_id) DO UPDATE SET name=excluded.name",
+                params![id, name],
+            )?;
+        } else {
+            tx.execute(
+                "DELETE FROM contact_display_names WHERE contact_id=?1",
+                [id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Return the outgoing DM policy. An unconfigured vault retains its original behavior.
@@ -3166,7 +3283,8 @@ impl VaultDb {
     }
 
     /// Remembers a route after the caller has authenticated its author and sequence.
-    /// An older or equal sequence leaves the cached announcement intact.
+    /// A newer announcement also schedules this contact's pending deliveries in
+    /// the same transaction. Returns true if the sender should wake up.
     ///
     /// # Errors
     /// Returns an error on database failure or an out-of-range sequence.
@@ -3175,17 +3293,20 @@ impl VaultDb {
         contact_id: &str,
         seq: u64,
         announcement: &[u8],
-    ) -> Result<()> {
-        let conn = self.lock_conn()?;
-        conn.execute(
+    ) -> Result<bool> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let advanced = tx.execute(
             "INSERT INTO verified_dm_routes (contact_id, seq, signed_announcement)
              VALUES (?1, ?2, ?3)
              ON CONFLICT(contact_id) DO UPDATE SET
                  seq = excluded.seq, signed_announcement = excluded.signed_announcement
              WHERE excluded.seq > verified_dm_routes.seq",
             params![contact_id, u64_to_sql(seq, "route seq")?, announcement],
-        )?;
-        Ok(())
+        )? != 0;
+        let wake = advanced && Self::wake_dm_outbox_on(&tx, contact_id)?;
+        tx.commit()?;
+        Ok(wake)
     }
 
     /// Sets the `verified` flag on an existing contact.
@@ -3440,6 +3561,7 @@ impl VaultDb {
             return Err(VaultError::Tombstoned(msg.message_id.clone()));
         }
         Self::insert_dm_receipt_key(&tx, &msg.message_id, receipt_key)?;
+        device_link::chat::inbox::enqueue(self, &tx, msg)?;
         if let Some((id, digest)) = operation {
             tx.execute(
                 "INSERT INTO dm_send_operations (operation_id, message_id, request_digest) VALUES (?1, ?2, ?3)",
@@ -5973,6 +6095,7 @@ impl VaultDb {
             )?;
             revoke_media_handles(tx, saved.query([message_id])?, handle)?;
         }
+        device_link::chat::inbox::record_deletion(tx, message_id)?;
         tx.execute(
             "INSERT INTO tombstones (message_id, deleted_by, deleted_at_ms)
              VALUES (?1, ?2, ?3)
@@ -6177,17 +6300,23 @@ impl VaultDb {
         )?)
     }
 
-    /// Wake DMs, DM retractions, receipts and route updates when a contact's route recovers.
+    /// Wake DMs, linked-device copies and notices, retractions, receipts and route updates
+    /// when a contact's route recovers.
     /// Keep the original packets, ordering and attempt counts.
     ///
     /// # Errors
     /// Returns an error if the journal cannot be updated.
     pub fn wake_dm_outbox(&self, target_id: &str) -> Result<bool> {
         let conn = self.lock_conn()?;
+        Self::wake_dm_outbox_on(&conn, target_id)
+    }
+
+    fn wake_dm_outbox_on(conn: &Connection, target_id: &str) -> Result<bool> {
         Ok(conn.execute(
             "UPDATE outbox_journal SET next_retry_ms = 0
              WHERE target_id = ?1 AND (entry_id GLOB 'dm:*' OR entry_id GLOB 'ack-[23]:*'
-                  OR entry_id GLOB 'route:*'
+                  OR entry_id GLOB 'route:*' OR entry_id GLOB 'device-sync:*'
+                  OR entry_id GLOB 'device-notice:*'
                   OR (entry_id GLOB 'del:*' AND entry_id IN (
                       SELECT 'del:' || message_id || ':' || ?1 FROM messages
                        WHERE scope_kind = 'dm' AND scope_id = ?1 AND deleted = 1
@@ -6731,7 +6860,11 @@ fn open_and_unlock_file(
 ) -> Result<(Connection, PassphraseCheck)> {
     let derived = derive_vault_key(passphrase, &salt)?;
     let raw_key = format_sqlcipher_raw_key(&derived);
-    let conn = open_vault_file(db_path, raw_key.as_str(), flags)?;
+    let mut conn = open_vault_file(db_path, raw_key.as_str(), flags)?;
+    device_link::restore_withdrawal(
+        &mut conn,
+        db_path.parent().ok_or(VaultError::NotInitialized)?,
+    )?;
     Ok((
         conn,
         PassphraseCheck {
@@ -6831,6 +6964,12 @@ fn remove_tombstoned_updates(conn: &Connection, parent: Option<&str>) -> Result<
         }
     }
     Ok(())
+}
+
+fn valid_display_name(name: &str) -> bool {
+    !name.is_empty() && name.trim() == name && name.chars().count() <= 64
+        && !name.chars().any(|c| c.is_control() || matches!(c,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
 }
 
 fn initialize_connection(conn: &mut Connection) -> Result<()> {

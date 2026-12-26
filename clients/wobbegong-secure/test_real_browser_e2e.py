@@ -449,6 +449,2733 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 page.close()
             browser.close()
 
+    def test_link_device_from_two_profiles(self) -> None:
+        """A link needs both confirmations and must never open chat on the target."""
+        try:
+            from playwright.sync_api import expect, sync_playwright
+        except ImportError as exc:
+            self.skipTest(f"Python playwright package is unavailable: {exc}")
+
+        def open_profile(browser, name, width):
+            profile = self.temp_dir / name
+            process = self._spawn([
+                str(locate_wbg_binary("wobbegong")), "--data-dir", str(profile),
+                "--ui-port", "0", "--offline", "--headless",
+            ])
+            process.wait_for_regex(r"Wobbegong E2EE ready at http://127\.0\.0\.1:\d+/")
+            cli = [str(locate_wbg_binary("wbg")), "--data-dir", str(profile), "ui"]
+            page = browser.new_page(viewport={"width": width, "height": 760})
+            page.goto(subprocess.check_output([*cli, "url"], text=True, timeout=10).strip())
+            code = subprocess.check_output([*cli, "access-code"], text=True, timeout=10).strip()
+            page.get_by_label("Browser access code").fill(code)
+            page.get_by_role("button", name="Connect browser").click()
+            expect(page.locator("#link-new")).to_be_visible()
+            return process, page
+
+        def check_qr(page, side, expected):
+            canvas = page.locator("#history-qr" if side == "history" else "#link-" + side + "-qr")
+            expect(canvas).to_be_visible()
+            if shutil.which("zbarimg"):
+                scan = subprocess.run(["zbarimg", "--quiet", "--raw", "-"],
+                                      input=canvas.screenshot(), capture_output=True, timeout=8)
+                self.assertTrue(scan.returncode == 0 and scan.stdout.strip() == expected.encode())
+
+        owner_pass = "disposable owner fixture"
+        device_pass = "separate phone fixture"
+        opts = {"executable_path": path} if (path := locate_chromium_executable()) else {}
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(**opts)
+            _, owner = open_profile(browser, "original", 1200)
+            owner.locator("#gate-create-alias").fill("pilot")
+            owner.locator("#gate-create-passphrase").fill(owner_pass)
+            owner.locator("#gate-create-button").click()
+            expect(owner.locator("#vault-status-label")).to_have_text("SQLCipher Unlocked")
+            expect(owner.locator("#link-new")).to_be_hidden()
+            process, new = open_profile(browser, "phone", 375)
+            new.locator("#link-new > summary").click()
+            new.locator("#link-password").fill(device_pass)
+            new.locator("#link-confirm").fill(device_pass)
+            new.locator("#link-request").click()
+            expect(new.locator("#link-new-status")).to_contain_text("Request ready")
+            key = new.locator("#link-device-id").inner_text()
+            request = new.locator("#link-request-code").input_value()
+            check_qr(new, "new", request)
+            new.locator("#link-device-source > summary").click()
+            expect(new.locator("#link-new-qr")).to_be_hidden()
+            grouped = " ".join(key[i:i + 8] for i in range(0, 64, 8))
+            expect(new.locator("#link-device-groups")).to_have_text(grouped)
+            device_code = "WBG-LINK-DEVICE-1:" + key
+            check_qr(new, "device-source", device_code)
+            self.assertTrue(new.locator("#link-new").evaluate("e => e.scrollWidth <= e.clientWidth"))
+            owner.locator("#vault-status-pill").click()
+            owner.locator("#link-owner > summary").click()
+            expect(owner.locator("#link-roster-label")).to_contain_text("0 of 16")
+            owner.locator("#link-owner-request").fill(request)
+            owner.locator("#link-owner-device").fill(device_code)
+            expect(owner.locator("#link-owner-groups")).to_have_text(grouped)
+            confirmation = owner.locator("#link-device-checked")
+            self.assertFalse(owner.locator("#link-approve").evaluate("f => f.elements['link-device-checked'].checkValidity()"))
+            confirmation.check()
+            owner.locator("#link-owner-name").fill("Old request")
+            owner.locator("#link-owner-request").fill(request + "x")
+            expect(confirmation).not_to_be_checked()
+            expect(owner.locator("#link-owner-name")).to_have_value("")
+            owner.locator("#link-owner-request").fill(request)
+            for device, password, result in [
+                ("00" * 32, owner_pass, "Could not verify"),
+                (grouped.upper(), device_pass, "Incorrect passphrase"),
+                (device_code, owner_pass, "Approved."),
+            ]:
+                owner.locator("#link-owner-device").fill(device)
+                if device == device_code:
+                    owner.locator("#link-owner-name").fill("  Phone  ")
+                    confirmation.check()
+                owner.locator("#link-owner-password").fill(password)
+                owner.locator("#link-approve button").click()
+                expect(owner.locator("#link-owner-status")).to_contain_text(result)
+                expect(confirmation).not_to_be_checked()
+                self.assertFalse(owner.locator("#link-owner-password").input_value())
+                if result != "Approved.":
+                    expect(owner.locator("#link-owner-result")).to_be_hidden()
+            expect(owner.locator("#link-roster li")).to_have_count(1)
+            expect(owner.locator("#link-owner-name")).to_have_value("")
+            expect(owner.locator("#link-roster bdi")).to_have_text("Phone")
+            self.assertTrue(owner.locator("#link-roster li code").inner_text() == key)
+            approval = owner.locator("#link-approval-code").input_value()
+            account = owner.locator("#link-owner-account").inner_text()
+            check_qr(owner, "owner", approval)
+            account_toggle = owner.locator("#link-account-source > summary")
+            account_toggle.click()
+            expect(owner.locator("#link-owner-qr")).to_be_hidden()
+            expect(owner.locator("#link-account-source-id")).to_have_text(account)
+            check_qr(owner, "account-source", "WBG-LINK-ACCOUNT-1:" + account)
+            account_toggle.click()
+            expect(owner.locator("#link-owner-qr")).to_be_visible()
+            new.locator("#link-proof").fill(approval)
+            for identity, result in [("wrong", "Could not verify"), (account, "Account link confirmed")]:
+                expect(new.locator("#history-request-result")).to_be_hidden()
+                new.locator("#link-original-id").fill(identity)
+                new.locator("#link-finish-password").fill(device_pass)
+                new.locator("#link-finish-copy").click()
+                expect(new.locator("#link-new-status")).to_contain_text(result)
+            expect(new.locator("#link-device-source-qr")).to_have_attribute("width", "0")
+            expect(new.locator("#link-device-groups")).to_be_empty()
+            expect(new.locator("#history-target-pass")).to_have_value("")
+            first_request = new.locator("#history-request-code").input_value()
+            self.assertTrue(first_request.startswith("WBG-HISTORY-2:"))
+            check_qr(new, "history", first_request)
+            expect(owner.locator("#link-first-copy code")).to_have_text(key)
+            owner.locator("#link-first-copy").get_by_role("button", name="Choose what to copy to this device").click()
+            expect(owner.locator("#history-device")).to_have_value(key)
+            expect(owner.locator("#history-contact")).to_have_value("")
+            expect(owner.locator("#history-request")).to_have_value("")
+            expect(owner.locator("#link-owner-result")).to_be_hidden()
+            owner.locator("#link-roster button").click()
+            expect(owner.locator("#link-revoke-id")).to_have_text(key)
+            owner.locator("#link-name").fill("  Travel phone  ")
+            for password, outcome in [(device_pass, "Incorrect passphrase"), (owner_pass, "Device name saved")]:
+                owner.locator("#link-name-password").fill(password)
+                owner.locator("#link-rename button").click()
+                expect(owner.locator("#link-owner-status")).to_contain_text(outcome)
+                expect(owner.locator("#link-name-password")).to_have_value("")
+                expect(owner.locator("#link-revoke-password")).to_have_value("")
+                if password == device_pass:
+                    expect(owner.locator("#link-roster bdi")).to_have_text("Phone")
+            expect(owner.locator("#link-roster bdi")).to_have_text("Travel phone")
+            expect(owner.locator("#link-roster code")).to_have_text(key)
+            owner.locator("#modal-vault [data-close-modal]").click()
+            expect(owner.locator("#link-roster")).to_be_empty()
+            expect(owner.locator("#link-account-source-id")).to_be_empty()
+            expect(owner.locator("#link-account-source-qr")).to_have_attribute("width", "0")
+            expect(owner.locator("#link-name")).to_have_value("")
+            self.assertFalse(owner.locator("#link-approval-code").input_value())
+            new.close()
+            process.stop()
+            _, reopened = open_profile(browser, "phone", 375)
+            reopened.locator("#link-new > summary").click()
+            reopened.locator("#link-password").fill(device_pass)
+            reopened.locator("#link-resume").click()
+            expect(reopened.locator("#link-new-status")).to_contain_text("Account link confirmed")
+            self.assertTrue(reopened.locator("#link-account-id").inner_text().endswith(account))
+            self.assertTrue(reopened.locator("#link-device-id").inner_text() == key)
+            self.assertFalse((self.temp_dir / "phone" / "vault.db").exists())
+            expect(reopened.locator("#gate-unlock-button")).to_be_disabled()
+            history = reopened.locator("#history-target > summary")
+            history.click()
+            reopened.locator("#history-target-pass").fill(device_pass)
+            reopened.locator('button[value="history_resume"]').click()
+            expect(reopened.locator("#history-request-result")).to_be_visible()
+            self.assertTrue(reopened.locator("#history-request-code").input_value() == first_request)
+            expect(reopened.locator("#history-target-pass")).to_have_value("")
+            reopened.locator("#history-target-pass").fill(device_pass)
+            reopened.locator('button[value="history_request"]').click()
+            expect(reopened.locator("#history-target-status")).to_contain_text("Send this request")
+            expect(reopened.locator("#history-request-result")).to_be_visible()
+            code = reopened.locator("#history-request-code")
+            update_request = code.input_value()
+            self.assertTrue(update_request.startswith("WBG-HISTORY-2:"))
+            self.assertTrue(update_request != first_request)
+            self.assertGreater(reopened.locator("#history-qr").evaluate("e => e.width"), 0)
+            expect(reopened.locator("#history-target-pass")).to_have_value("")
+            history.click()
+            expect(code).to_have_value("")
+            owner.locator("#vault-status-pill").click()
+            owner.locator("#link-owner > summary").click()
+            owner.locator("#history-owner > summary").click()
+            owner.locator("#history-approved > summary").click()
+            expect(owner.locator("#history-approved-list bdi")).to_have_text("Travel phone")
+            owner.locator("#history-approved-list button").click()
+            expect(owner.locator("#history-device")).to_have_value(key)
+            owner.locator("#history-contact").select_option("list-only")
+            owner.locator("#history-request").fill(update_request)
+            owner.locator("#history-owner-pass").fill(owner_pass)
+            owner.locator('button[value="history_export"]').click()
+            expect(owner.locator("#history-output")).to_be_visible()
+            expect(owner.locator("#history-owner-pass")).to_have_value("")
+            sealed = owner.locator("#history-copy").input_value()
+            self.assertTrue(sealed.startswith("WBG-HISTORY-COPY-2:"))
+            owner.locator("#history-owner > summary").click()
+            expect(owner.locator("#history-copy")).to_have_value("")
+            history.click()
+            reopened.locator("#history-sealed").fill(sealed)
+            reopened.locator("#history-target-pass").fill(device_pass)
+            reopened.locator('button[value="history_import"]').click()
+            expect(reopened.locator("#history-roster")).to_contain_text(key)
+            expect(reopened.locator("#history-roster")).to_contain_text("This device")
+            expect(reopened.locator("#history-roster")).not_to_contain_text("Travel phone")
+            expect(reopened.locator("#history-view")).to_be_empty()
+            expect(reopened.locator("#history-sealed")).to_have_value("")
+            history.click()
+            expect(reopened.locator("#history-roster")).to_be_empty()
+            owner.locator("#link-roster button").click()
+            self.assertTrue(owner.locator("#link-revoke-id").inner_text() == key)
+            expect(owner.locator("#link-current-name")).to_have_text("Travel phone")
+            expect(owner.locator("#link-name")).to_have_value("Travel phone")
+            owner.locator("#link-revoke-cancel").click()
+            expect(owner.locator("#link-name")).to_have_value("")
+            expect(owner.locator("#link-revoke")).to_be_hidden()
+            owner.locator("#link-roster button").click()
+            owner.locator("#link-revoke-password").fill(device_pass)
+            owner.locator("#link-revoke-submit").click()
+            expect(owner.locator("#link-owner-status")).to_contain_text("Incorrect passphrase")
+            expect(owner.locator("#link-roster li")).to_have_count(1)
+            owner.locator("#link-revoke-password").fill(owner_pass)
+            owner.locator("#link-revoke-submit").click()
+            expect(owner.locator("#link-owner-status")).to_contain_text("Revoked on this account")
+            expect(owner.locator("#link-roster li")).to_have_count(0)
+            self.assertTrue(owner.locator("#link-revoked code").inner_text() == key)
+            notice = owner.locator("#link-approval-code").input_value()
+            check_qr(owner, "owner", notice)
+            owner.locator("#link-revoked button").click()
+            owner.locator("#link-revoke-password").fill(owner_pass)
+            owner.locator("#link-revoke-submit").click()
+            expect(owner.locator("#link-owner-result")).to_be_visible()
+            self.assertTrue(owner.locator("#link-approval-code").input_value() == notice)
+            reopened.locator("#link-notice").fill(notice)
+            reopened.locator("#link-apply-password").fill(device_pass)
+            reopened.locator("#link-apply button").click()
+            expect(reopened.locator("#link-new-status")).to_contain_text("Account link revoked")
+            expect(reopened.locator("#history-target")).to_be_hidden()
+            expect(reopened.locator("#link-apply")).to_be_hidden()
+            browser.close()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux desktop launcher")
+    def test_desktop_linked_inbox(self) -> None:
+        """A linked profile receives and replies after the original process exits."""
+        self.exercise_linked_inbox()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux desktop launcher")
+    def test_linked_inbox_routed_renewal(self) -> None:
+        """Route initial setup and renewal with separate owner and contact consent."""
+        self.exercise_linked_inbox(routed_renewal=True, routed_request=True, routed_approval=True)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux desktop launcher")
+    def test_linked_inbox_contact_restart(self) -> None:
+        """An offline contact can confirm a queued reply exactly once after restarting."""
+        self.exercise_linked_inbox(restart_contact=True)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux desktop launcher")
+    def test_check_multiple_linked_inboxes(self) -> None:
+        """Two independently approved contacts can deliver while the original is off."""
+        self.exercise_linked_inbox(multiple=True)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux desktop launcher")
+    def test_share_selected_histories(self) -> None:
+        """One transfer grants two read-only chats with independent withdrawal."""
+        self.exercise_linked_inbox(share_multiple=True)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux desktop launcher")
+    def test_recover_missed_device_revocation(self) -> None:
+        """Only a signed withdrawal saved by a verified contact repairs a restored approval."""
+        self.exercise_linked_inbox(recover=True)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux desktop launcher")
+    def test_restored_contact_inbox(self) -> None:
+        """A restored contact sends ordinary DMs without reviving a linked inbox."""
+        self.exercise_linked_inbox(restore_contact=True)
+
+    def exercise_linked_inbox(
+        self, phone=None, restart_contact=False, multiple=False, recover=False, restore_contact=False,
+        routed_renewal=False, routed_request=False, routed_approval=False, full_day=False,
+        share_multiple=False, expire_reply=False, recover_history=False, recover_manual=False,
+        miss_signals=False, group_renewal=False, recover_expired=False, review_expiry=False,
+        linked_replies=False, mixed_activity=False, interrupt_waits=False, recover_setup_pair=False,
+        restore_link=False, renew_across_expiry=False, restore_profile=False, history_inboxes=False,
+        switch_saved_routers=False, interrupt_send=False,
+    ) -> None:
+        """Exercise the same desktop account and contacts with a linked app or emulator."""
+        try:
+            from playwright.sync_api import expect, sync_playwright
+        except ImportError as exc:
+            self.skipTest(f"Python playwright package is unavailable: {exc}")
+
+        def start_test_relay(address):
+            process = self._spawn([str(locate_wbg_binary("wbgd")), "--data-dir", str(relay),
+                                   "--relay", "--listen-addr", address])
+            cli = locate_wbg_binary("wbg")
+            self._wait_relay_listen_addr(cli, relay)
+            status = json.loads(subprocess.check_output(
+                [str(cli), "--data-dir", str(relay), "status"], text=True, timeout=10,
+            ))
+            return process, status["relay_peer_spec"]
+
+        if phone and phone.lab_router:
+            self.assertFalse(interrupt_waits or interrupt_send)
+            spec = phone.lab_router
+        else:
+            relay = self.temp_dir / "relay"
+            relay.mkdir()
+            relay_process, spec = start_test_relay("127.0.0.1:0")
+
+        def interrupt_phone_wait(step, contact):
+            nonlocal relay_process
+            # Dropping an ADB mapping alone leaves established sockets alive.
+            # Stop only this test's router and retain its original pin.
+            relay_process.stop()
+            phone.step(step, peer=contact)
+            relay_process, restored = start_test_relay(spec.split("#", 1)[0])
+            self.assertTrue(restored == spec, "The disposable router changed after restart")
+        stub = self.temp_dir / "chromium"
+        stub.write_text('#!/bin/sh\nprintf "%s\\n" "${1#--app=}" > "$WBG_TEST_LAUNCH"\n')
+        stub.chmod(0o700)
+
+        def launch(name):
+            handoff = self.temp_dir / (name + ".url")
+            handoff.unlink(missing_ok=True)
+            with patch.dict(os.environ, {
+                "PATH": str(self.temp_dir) + os.pathsep + os.environ["PATH"],
+                "DISPLAY": ":wbg-test", "WBG_TEST_LAUNCH": str(handoff),
+            }):
+                process = self._spawn([
+                    str(locate_wbg_binary("wobbegong")), "--data-dir", str(self.temp_dir / name),
+                    "--ui-port", "0", "--no-relay-discovery", "--relay", spec, "--keep-alive",
+                ])
+            process.wait_for_regex(r"Wobbegong E2EE ready at http://127\.0\.0\.1:\d+/")
+            deadline = time.monotonic() + 5
+            while not handoff.exists() or not handoff.stat().st_size:
+                if time.monotonic() > deadline:
+                    self.fail("Missing private desktop launch file")
+                time.sleep(0.05)
+            page = browser.new_page(viewport=VIEWPORT)
+            page.set_default_timeout(12000)
+            page.goto(handoff.read_text().strip(), wait_until="commit")
+            return process, page
+
+        def api(page, endpoint, data=None):
+            headers = {
+                "X-Wbg-Ui-Request": "1",
+                "X-Wbg-Ui-Session": page.evaluate("sessionStorage.getItem('wbg-paired-origin')"),
+            }
+            response = page.request.fetch(
+                page.url + "api/v1/" + endpoint, method="GET" if data is None else "POST",
+                headers=headers, data=data,
+            )
+            self.assertEqual(response.status, 200, endpoint)
+            return response.json()
+
+        def create(page, alias, password):
+            page.locator("#gate-create-alias").fill(alias)
+            page.locator("#gate-create-passphrase").fill(password)
+            page.locator("#gate-create-button").click()
+            expect(page.locator("#vault-status-label")).to_have_text("SQLCipher Unlocked")
+            return api(page, "status")["account"]["account_id"]
+
+        def send(page, message):
+            page.locator("#compose-input").fill(message)
+            page.locator("#btn-send-message").click()
+            expect(page.locator("#message-timeline")).to_contain_text(message)
+
+        def open_links(page):
+            page.locator("#vault-status-pill").click()
+            if not page.locator("#link-owner[open]").count():
+                page.locator("#link-owner > summary").click()
+
+        def handoff(page):
+            expect(page.locator("#device-text-output")).to_be_visible()
+            return page.locator("#device-text-code").input_value()
+
+        def reopen_original():
+            process, page = launch("original")
+            page.locator("#gate-unlock-passphrase").fill(owner_pass)
+            page.locator("#gate-unlock-button").click()
+            page.locator("#contacts-list").get_by_text("diver", exact=True).click()
+            return process, page
+
+        def reopen_contact():
+            nonlocal contact_process
+            contact_process, page = launch("contact")
+            page.locator("#gate-unlock-passphrase").fill(peer_pass)
+            page.locator("#gate-unlock-button").click()
+            page.locator("#contacts-list").get_by_text("pilot", exact=True).click()
+            deadline = time.monotonic() + 15
+            while spec not in api(page, "status")["relay_connections"].get("restore_targets", []):
+                if time.monotonic() > deadline:
+                    self.fail("The contact did not reconnect to the pinned router")
+                time.sleep(0.2)
+            return page
+
+        renewal_duration = "day_with_setup" if full_day else "one_day"
+        group_setup = bool(phone and share_multiple and routed_approval)
+        keep_reply = group_setup and not group_renewal
+        mismatch = "one_day" if full_day else None  # Otherwise leave the 15-minute default.
+
+        def submit(page, action, password, contact, code=None, *, duration=None, sync=False, additional=None,
+                   device=None):
+            page.locator("#device-text-action").select_option(action)
+            if page is linked:
+                page.locator("#device-text-contact").fill(contact)
+            else:
+                page.locator("#device-text-select").select_option(contact)
+                page.locator("#device-text-key").fill(device or key)
+            if action not in ("stop_history", "disconnect_history"):
+                page.locator("#device-text-router").fill(spec)
+            if sync:
+                page.locator("#device-text-sync").check()
+            if restart_contact and action in ("request_inbox", "approve_inbox", "accept_inbox"):
+                duration = duration or "one_day"
+            if duration:
+                choice = page.locator("#device-text-duration")
+                if choice.is_disabled():
+                    self.assertIn(action, ("send_renewal_inbox", "renew_inbox"))
+                    expect(choice).to_have_value(duration)
+                    expect(page.locator("#device-text-help")).to_contain_text("Pending renewal")
+                else:
+                    choice.select_option(duration)
+                if duration.endswith("_replies"):
+                    expect(page.locator("#device-text-consent-label")).to_contain_text("copy new replies between")
+                if not duration.startswith("preview"):
+                    lifetime = "24 hours and 15 minutes" if duration.startswith("day_with_setup") else "24 hours"
+                    if duration.endswith("_replies"):
+                        lifetime += " with linked reply sharing"
+                    expect(page.locator("#device-text-consent-label")).to_contain_text(lifetime + " from")
+            if code:
+                page.locator("#device-text-input").fill(code)
+            if additional:
+                extra = page.locator("#device-text-choices input").all()
+                for selected in additional if isinstance(additional, tuple) else (additional,):
+                    choice, = [box for box in extra if box.input_value() == selected]
+                    choice.check()
+            page.locator("#device-text-pass").fill(password)
+            page.locator("#device-text-consent").check()
+            page.locator("#device-text-submit").click()
+            self.assertFalse(page.locator("#device-text-pass").input_value())
+
+        def request_linux_link(page):
+            page.locator("#link-new > summary").click()
+            page.locator("#link-password").fill(linked_pass)
+            page.locator("#link-confirm").fill(linked_pass)
+            page.locator("#link-request").click()
+            expect(page.locator("#link-new-status")).to_contain_text("Request ready")
+            return page.locator("#link-device-id").inner_text(), page.locator("#link-request-code").input_value()
+
+        def exchange_linked_replies():
+            # Both grants need the roster issued after the last enrollment.
+            phone.background()
+            phone_window = "day_with_setup_and_replies" if full_day else "preview_with_replies"
+            linux_window = "one_day_with_replies" if full_day else "preview_with_replies"
+            if mixed_activity:
+                # Prepare the sharing request last so its review button still
+                # targets the first chat when the original goes offline.
+                extra = phone.step("resume", key=key, account=owner_id, peer=other_id)["code"]
+                phone_code = phone.step("second", peer=peer_id, sharing=phone_window)["code"]
+            else:
+                phone_code = phone.step("resume", key=key, account=owner_id, peer=peer_id, sharing=phone_window)["code"]
+            owner.locator("#history-owner > summary").click()
+            owner.locator("#history-contact").select_option(peer_id)
+            owner.locator("#history-device").fill(linux_key)
+            owner.locator("#history-request").fill(linked.locator("#history-request-code").input_value())
+            owner.locator("#history-owner-pass").fill(owner_pass)
+            owner.locator('button[value="history_export"]').click()
+            expect(owner.locator("#history-output")).to_be_visible()
+            linked.locator("#history-sealed").fill(owner.locator("#history-copy").input_value())
+            linked.locator("#history-target-pass").fill(linked_pass)
+            linked.locator('button[value="history_import"]').click()
+            expect(linked.locator("#history-roster")).to_contain_text(key)
+            owner.locator("#history-owner > summary").click()
+            linked.locator("#history-target > summary").click()
+            linked.locator("#device-text-title").click()
+            submit(linked, "request_inbox", linked_pass, peer_id, duration=linux_window)
+            owner.locator("#device-text-title").click()
+            if mixed_activity:
+                submit(owner, "approve_inbox", owner_pass, other_id, extra, duration="preview")
+                open_links(second)
+                second.locator("#device-text-title").click()
+                submit(second, "accept_inbox", peer_pass, owner_id, handoff(owner), duration="preview")
+                expect(second.locator("#device-text-status")).to_contain_text("Inbox accepted")
+                second.locator("#modal-vault [data-close-modal]").click()
+            open_links(peer)
+            peer.locator("#device-text-title").click()
+            for device, request, duration in [(linux_key, handoff(linked), linux_window), (key, phone_code, phone_window)]:
+                submit(owner, "approve_inbox", owner_pass, peer_id, request, duration=duration, device=device)
+                submit(peer, "accept_inbox", peer_pass, owner_id, handoff(owner), duration=duration, device=device)
+                expect(peer.locator("#device-text-status")).to_contain_text("Inbox accepted")
+            if full_day:
+                # The contact has both accepted grants. Linux ends first,
+                # so both rows must report its deadline for sharing.
+                peer.locator("#device-text-action").select_option("review_destinations_inbox")
+                peer.locator("#device-text-select").select_option(owner_id)
+                peer.locator("#device-text-pass").fill(peer_pass)
+                peer.locator("#device-text-consent").check()
+                peer.locator("#device-text-submit").click()
+                rows = peer.locator("#device-text-messages article")
+                expect(rows).to_have_count(2)
+                self.assertTrue(rows.locator("code").all_text_contents() == [linux_key, key])
+                earlier = rows.first.locator("p").first.inner_text().removeprefix("Access ends ")
+                self.assertTrue(earlier and earlier not in rows.last.locator("p").first.inner_text())
+                for row in rows.all():
+                    expect(row).to_contain_text("Approvals match until " + earlier)
+            peer.locator("#modal-vault [data-close-modal]").click()
+            owner.close()
+            original.stop()
+            phone.step("sibling_send", peer=peer_id, waitAfterReply=phone.detached_check or interrupt_waits)
+            if interrupt_waits:
+                expect(peer.locator("#message-timeline").get_by_text("Written on Android", exact=True)).to_have_count(1)
+                # Allow the receipt to get back, then require the phone to
+                # prove delivery and offer only a new receive for the wait.
+                time.sleep(2)
+                interrupt_phone_wait("delivery_interrupted", peer_id)
+                phone.step("retry_listen", peer=peer_id)
+            if phone.detached_check:
+                time.sleep(9)
+                send(peer, "Answer after delivery")
+                phone.step("sibling_answer")
+            if not phone.background_inbox:
+                stopped = phone.stop_for_restart()
+            submit(linked, "receive_inbox", linked_pass, peer_id)
+            status = linked.locator("#device-text-status")
+            expect(status).to_contain_text("Saved one reply from another linked device", timeout=15000)
+            expect(linked.locator("#device-text-messages article.outgoing p")).to_have_text(["Written on Android"])
+            origins = linked.locator("#device-text-messages article.outgoing small")
+            expect(origins).to_have_text(["You · Another linked device"])
+            if phone.background_inbox:
+                # Schedule just before the send to keep the first job's
+                # window independent of the Linux setup and checks.
+                phone.step("schedule", peer=peer_id, sibling=True)
+            submit(linked, "reply_inbox", linked_pass, peer_id, "Written on Linux")
+            expect(status).to_contain_text("Reply delivered", timeout=15000)
+            expect(origins).to_have_text(["You · Another linked device", "You"])
+            if not mixed_activity:
+                linked.close()
+                linked_process.stop()
+            if phone.background_inbox:
+                phone.reopen_sealed_copy(key, owner_id, peer_id, sibling=True)
+                # The phone started a receive-only wait on the remembered
+                # route. Send after a normal seven-second check would end.
+                time.sleep(9)
+                send(peer, "After the short check")
+                phone.step("late_contact_text")
+                phone.restart()
+            else:
+                if mixed_activity:
+                    send(peer, "After the Linux reply")
+                    if not interrupt_waits:
+                        send(second, "Separate unread chat")
+                phone.resume_after_stop(stopped)
+                if mixed_activity:
+                    pair = dict(key=key, account=owner_id, peer=peer_id, other=other_id)
+                    # Restore the same route only after the failed group
+                    # has started its explicitly authorized receive wait.
+                    phone.step_without_router("mixed_wait", **pair)
+                    if interrupt_waits:
+                        # Let the first inbox finish its quiet interval while
+                        # the second still has no activity in its 30s wait.
+                        time.sleep(15)
+                        interrupt_phone_wait("one_interrupted", other_id)
+                        send(second, "Separate unread chat")
+                        phone.step("retry_listen", peer=other_id, incoming=True)
+                    phone.step("mixed_collect", recovered=interrupt_waits, **pair)
+                    phone.restart()
+                    phone.step_without_router("mixed_read", **pair)
+                    phone.restart()
+                    submit(linked, "reply_inbox", linked_pass, peer_id, "Second Linux reply")
+                    expect(status).to_contain_text("Reply delivered", timeout=15000)
+                    expect(linked.locator("#device-text-messages article.outgoing p")).to_have_text(
+                        ["Written on Android", "Written on Linux", "Second Linux reply"])
+                    linked.close()
+                    linked_process.stop()
+                    phone.step("mixed_reply", **pair)
+                    send(peer, "Open this chat only")
+                    phone.step("mixed_chosen", **pair)
+                    phone.restart()
+            phone.step("siblings_received" if full_day else "siblings_done", key=key, account=owner_id,
+                       peer=peer_id, copied=phone.background_inbox, mixed=mixed_activity,
+                       other=other_id if mixed_activity else None)
+            _, reopened = reopen_original()
+            expected = ["Written on Android", "Written on Linux"]
+            if mixed_activity:
+                expected.extend(["After the Linux reply", "Second Linux reply", "Open this chat only"])
+                expect(reopened.locator("#message-timeline")).not_to_contain_text("Separate unread chat")
+            if phone.detached_check:
+                expected.append("Answer after delivery")
+            if phone.background_inbox:
+                expected.append("After the short check")
+            for page in (reopened, peer):
+                for body in expected:
+                    expect(page.locator("#message-timeline").get_by_text(body, exact=True)).to_have_count(
+                        1, timeout=20000)
+            if full_day:
+                renew_after_removal(reopened)
+
+        def renew_after_removal(reopened):
+            open_links(reopened)
+            reopened.locator("#link-roster li").filter(has_text=linux_key).locator("button").click()
+            expect(reopened.locator("#link-revoke-id")).to_have_text(linux_key)
+            reopened.locator("#link-revoke-password").fill(owner_pass)
+            reopened.locator("#link-revoke-submit").click()
+            expect(reopened.locator("#link-owner-status")).to_contain_text("Revoked on this account")
+            request = phone.step("late_request")["code"]
+            # Only update membership. Replacing texts from the original
+            # would mask a lost or duplicate local reply after renewal.
+            reopened.locator("#link-roster li").filter(has_text=key).locator("button").click()
+            expect(reopened.locator("#link-revoke-id")).to_have_text(key)
+            reopened.locator("#link-inbox-approvals").click()
+            expect(reopened.locator("#device-text-action")).to_have_value("review_approvals_inbox")
+            reopened.locator("#device-text-pass").fill(owner_pass)
+            reopened.locator("#device-text-consent").check()
+            reopened.locator("#device-text-submit").click()
+            approval = reopened.locator("#device-text-messages")
+            expect(approval).to_contain_text("Earlier device list")
+            approval.get_by_role("button", name="Prepare device list update").click()
+            expect(reopened.locator("#history-contact")).to_have_value("list-only")
+            expect(reopened.locator("#history-device")).to_have_value(key)
+            expect(reopened.locator("#history-request")).to_have_value("")
+            expect(reopened.locator("#history-owner-pass")).to_have_value("")
+            reopened.locator("#history-request").fill(request)
+            reopened.locator("#history-owner-pass").fill(owner_pass)
+            reopened.locator('button[value="history_export"]').click()
+            expect(reopened.locator("#history-output")).to_be_visible()
+            expect(reopened.locator("#history-owner-status")).to_contain_text("No contacts or messages included")
+            phone.step("sharing_paused", copy=reopened.locator("#history-copy").input_value(),
+                       key=key, removed=linux_key, peer=peer_id, other=other_id if mixed_activity else None)
+            renewal = phone.step("renew", peer=peer_id, duration="one_day")["code"]
+            reopened.locator("#history-owner > summary").click()
+            reopened.locator("#device-text-title").click()
+            submit(reopened, "approve_inbox", owner_pass, peer_id, renewal, duration="one_day")
+            open_links(peer)
+            if not peer.locator("#device-text[open]").count():
+                peer.locator("#device-text-title").click()
+            submit(peer, "replace_inbox", peer_pass, owner_id, handoff(reopened), duration="one_day")
+            phone.step("sharing_renewed", peer=peer_id, copy=handoff(peer))
+            for page in (reopened, peer):
+                page.locator("#modal-vault [data-close-modal]").click()
+                expect(page.locator("#message-timeline").get_by_text("After renewal", exact=True)).to_have_count(
+                    1, timeout=20000)
+
+        def read_saved(contact):
+            linked.locator("#history-target > summary").click()
+            linked.locator("#history-saved").select_option(contact)
+            linked.locator("#history-target-pass").fill(linked_pass)
+            linked.locator('button[value="history_show"]').click()
+            expect(linked.locator("#history-view code")).to_have_text(contact)
+            return linked.locator("#history-inbox")
+
+        def choose_from_chat(label, action, contact):
+            linked.locator("#history-inbox").get_by_role("button", name=label, exact=True).click()
+            expect(linked.locator("#history-view")).to_be_empty()
+            expect(linked.locator("#history-inbox")).to_be_empty()
+            expect(linked.locator("#device-text-action")).to_have_value(action)
+            expect(linked.locator("#device-text-contact")).to_have_value(contact)
+            for field in ("router", "pass", "input"):
+                expect(linked.locator("#device-text-" + field)).to_have_value("")
+            expect(linked.locator("#device-text-consent")).not_to_be_checked()
+            expect(linked.locator("#device-text-choices input:checked")).to_have_count(0)
+
+        def verified_peer(profile, alias):
+            contact_process, peer = launch(profile)
+            peer_id = create(peer, alias, peer_pass)
+            invite = api(owner, "invites/create", {})["invite_code"]
+            api(peer, "invites/accept", {"invite_code": invite, "alias": "pilot"})
+            peer.locator("#contacts-list").get_by_text("pilot", exact=True).click()
+            send(peer, "Before linking")
+            owner.locator("#contacts-list").get_by_text(alias, exact=True).click()
+            expect(owner.locator("#message-timeline")).to_contain_text("Before linking", timeout=15000)
+            for page in (owner, peer):
+                page.locator("#btn-verify-contact").click()
+                expect(page.locator("#modal-verify")).to_be_visible()
+            safety = owner.locator("#verify-local-code").input_value()
+            self.assertTrue(safety and safety == peer.locator("#verify-local-code").input_value())
+            for page in (owner, peer):
+                page.locator("#verify-safety-input").fill(safety)
+                page.locator('#verify-contact-form button[type="submit"]').click()
+                expect(page.locator("#btn-verify-contact")).to_contain_text("Verified Shield")
+            return contact_process, peer, peer_id
+
+        def review_received(page, password, contact, action, duration=None, other=None, missed=False):
+            # The group renewal run starts from the owner's device list,
+            # without specifying either contact or copying a private code.
+            by_device = group_renewal and other is not None
+            if by_device:
+                page.locator("#device-text-action").select_option("review_device_inbox")
+                expect(page.locator("#device-text-select")).to_be_hidden()
+                expect(page.locator("#device-text-contact")).to_be_hidden()
+                page.locator("#device-text-approved > summary").click()
+                devices = page.locator("#device-text-approved-list article")
+                expect(devices).to_have_count(1)
+                self.assertTrue(devices.locator("code").inner_text() == key)
+                devices.get_by_role("button", name="Use this device").click()
+                self.assertTrue(page.locator("#device-text-key").input_value() == key)
+            else:
+                page.locator("#device-text-action").select_option("review_inbox")
+                page.locator("#device-text-select").select_option(contact)
+                expect(page.locator("#device-text-key")).to_be_hidden()
+            if other and not by_device:
+                extra, = [box for box in page.locator("#device-text-choices input").all()
+                          if box.input_value() == other]
+                extra.check()
+            page.locator("#device-text-router").fill(spec)
+            expect(page.locator("#device-text-duration")).to_be_hidden()
+            page.locator("#device-text-pass").fill(password)
+            page.locator("#device-text-consent").check()
+            with page.expect_response(lambda r: r.url.endswith("/api/v1/desktop/device-inbox")) as captured:
+                page.locator("#device-text-submit").click()
+            row = page.locator("#device-text-messages article")
+            result = captured.value.json()
+            self.assertEqual(set(result), {"offers"})
+            if other:
+                expect(row).to_have_count(2)
+                self.assertEqual(len(result["offers"]), 2)
+                # Device results are ordered by expiry, not picker order.
+                by_contact = {item["contact"]: item for item in result["offers"]}
+                self.assertTrue(set(by_contact) == {contact, other})
+                for index, target in enumerate((contact, other)):
+                    item = by_contact[target] if by_device else result["offers"][index]
+                    self.assertEqual(set(item), {"contact", "device", "own_device", "duration", "renewal", "setup_until"})
+                    self.assertTrue(item["contact"] == target and item["device"] == key)
+                    self.assertTrue(item["own_device"] and not item["renewal"] and item["duration"] == "preview")
+                # Start with the additional contact. Return to the first
+                # without reusing its sibling's approval or fallback code.
+                for index, target in enumerate((other, contact)):
+                    active = row.filter(has=page.locator("code", has_text=target)) if by_device else row.last
+                    self.assertTrue(active.locator("code").all_text_contents() == [target, key])
+                    active.get_by_role("button", name="Review this device").click()
+                    expect(page.locator("#device-text-action")).to_have_value(action)
+                    self.assertTrue(page.locator("#device-text-select").input_value() == target)
+                    self.assertTrue(page.locator("#device-text-key").input_value() == key)
+                    expect(page.locator("#device-text-output")).to_be_hidden()
+                    expect(page.locator("#device-text-choices input")).to_have_count(0)
+                    expect(page.locator("#device-text-pass")).to_have_value("")
+                    expect(page.locator("#device-text-consent")).not_to_be_checked()
+                    expect(page.locator("#device-text-duration")).to_have_value("preview")
+                    page.locator("#device-text-pass").fill(password)
+                    page.locator("#device-text-consent").check()
+                    page.locator("#device-text-submit").click()
+                    expect(page.locator("#device-text-status")).to_contain_text("Delivery unconfirmed")
+                    if index == 0:
+                        page.get_by_role("button", name="Review remaining requests").click()
+                        if by_device:
+                            expect(page.locator("#device-text-action")).to_have_value("review_device_inbox")
+                        expect(row).to_have_count(1)
+                        self.assertFalse(page.locator("#device-text-code").input_value())
+                return
+            expect(row).to_have_count(1)
+            offer, = result["offers"]
+            if missed:
+                self.assertIs(offer.pop("start_after_missed_setup"), True)
+                expect(row).to_contain_text("Renewal without an active inbox")
+            self.assertEqual(set(offer), {"device", "own_device", "duration", "renewal", "setup_until"})
+            self.assertEqual(offer["duration"], duration or "preview")
+            self.assertTrue(offer["own_device"] == action.startswith("forward_"))
+            self.assertTrue(offer["renewal"] == bool(duration))
+            self.assertTrue(row.locator("code").inner_text() == key)
+            expect(row).to_contain_text("Finish setup by")
+            expect(page.locator("#device-text-output")).to_be_hidden()
+            row.get_by_role("button", name="Review this device").click()
+            expect(page.locator("#device-text-action")).to_have_value(action)
+            if missed:
+                expect(page.locator("#device-text-submit")).to_have_text("Start inbox and confirm")
+            expect(page.locator("#device-text-messages")).to_be_empty()
+            self.assertTrue(page.locator("#device-text-key").input_value() == key)
+            self.assertTrue(page.locator("#device-text-select").input_value() == contact)
+            self.assertTrue(page.locator("#device-text-router").input_value() == spec)
+            expect(page.locator("#device-text-pass")).to_have_value("")
+            expect(page.locator("#device-text-consent")).not_to_be_checked()
+            expect(page.locator("#device-text-duration")).to_have_value("preview")
+            if duration:
+                page.locator("#device-text-duration").select_option(duration)
+            page.locator("#device-text-pass").fill(password)
+            page.locator("#device-text-consent").check()
+            page.locator("#device-text-submit").click()
+
+        def exercise_restored_profile():
+            # Start with a working inbox. Its deadline must still be in the
+            # future when the restored device tries both directions again.
+            identity = dict(key=key, account=owner_id, peer=peer_id)
+            phone.background()
+            started = time.monotonic()
+            code = phone.step("resume", **identity)["code"]
+            owner.locator("#device-text-title").click()
+            submit(owner, "approve_inbox", owner_pass, peer_id, code)
+            accept_inbox(peer, handoff(owner))
+            phone.step("start", peer=peer_id, multiple=True)
+            expect(peer.locator("#message-timeline").get_by_text(
+                "Started on the phone", exact=True)).to_have_count(1)
+            phone.restart(database="profile_snapshot")
+            owner.locator("#link-roster button").click()
+            self.assertTrue(owner.locator("#link-revoke-id").inner_text() == key)
+            owner.locator("#link-revoke-password").fill(owner_pass)
+            owner.locator("#link-revoke-submit").click()
+            expect(owner.locator("#link-owner-status")).to_contain_text("Revoked on this account")
+            phone.step("sync_lock", other=other_id, cold=True, **identity)
+            previous = phone.stop_for_restart()
+            deadline = time.monotonic() + 25
+            while True:
+                roster = api(owner, "account/device-link", {"action": "list"})
+                self.assertTrue(key in roster["revoked"] and key not in roster["devices"])
+                if roster["pending_notice_contacts"].get(key) == 0:
+                    break
+                if time.monotonic() >= deadline:
+                    self.fail("Contact did not acknowledge withdrawal")
+                time.sleep(0.5)
+            owner.close()
+            original.stop()
+            peer.close()
+            contact_process.stop()
+            _, current = reopen_original()
+            recipient = reopen_contact()
+            roster = api(current, "account/device-link", {"action": "list"})
+            self.assertTrue(key in roster["revoked"] and key not in roster["devices"])
+            send(recipient, "Only after revocation")
+            expect(current.locator("#message-timeline").get_by_text(
+                "Only after revocation", exact=True)).to_have_count(1, timeout=20000)
+            phone.resume_after_stop(previous, database="profile_restore")
+            phone.step("restored_inbox", **identity)
+            phone.step("sync_lock", **identity)
+            phone.restart()
+            phone.step_without_router("restored_lock", **identity)
+            self.assertLess(time.monotonic() - started, 900)
+            for page in (current, recipient):
+                messages = page.locator("#message-timeline")
+                expect(messages.get_by_text("Only after revocation", exact=True)).to_have_count(1)
+                expect(messages.get_by_text("From restored phone", exact=True)).to_have_count(0)
+
+        def exercise_restored_link():
+            # Both original chats have already opened on the phone. Keep a
+            # stopped encrypted copy inside the disposable app's own storage.
+            phone.restart(database="snapshot")
+            owner.locator("#link-roster button").click()
+            self.assertTrue(owner.locator("#link-revoke-id").inner_text() == key)
+            owner.locator("#link-revoke-password").fill(owner_pass)
+            owner.locator("#link-revoke-submit").click()
+            expect(owner.locator("#link-owner-status")).to_contain_text("Revoked on this account")
+            phone.step("sync_lock", peer=peer_id, other=other_id, key=key, account=owner_id, cold=True)
+            phone.restart(database="restore")
+            fresh = phone.step_without_router("relink_request", key=key, account=owner_id)
+            self.assertTrue(fresh["key"] != key)
+            phone.restart()
+            phone.step("relink_pending", key=fresh["key"], account=owner_id,
+                       code=fresh["code"], oldApproval=proof)
+            owner.locator("#link-owner-request").fill(fresh["code"])
+            owner.locator("#link-owner-device").fill(fresh["device_code"])
+            expect(owner.locator("#link-owner-groups")).to_have_text(
+                " ".join(fresh["key"][i:i + 8] for i in range(0, 64, 8)))
+            owner.locator("#link-device-checked").check()
+            owner.locator("#link-owner-password").fill(owner_pass)
+            owner.locator("#link-approve button").click()
+            expect(owner.locator("#link-owner-status")).to_contain_text("Approved.")
+            update = phone.step("confirm", account=owner_id,
+                                approval=owner.locator("#link-approval-code").input_value())
+            expect(owner.locator("#link-first-copy code")).to_have_text(fresh["key"])
+            self.assertTrue(owner.locator("#link-revoked code").inner_text() == key)
+            owner.locator("#link-first-copy").get_by_role("button", name="Choose what to copy to this device").click()
+            self.assertTrue(owner.locator("#history-device").input_value() == fresh["key"])
+            owner.locator("#history-contact").select_option(peer_id)
+            owner.locator("#history-request").fill(update["code"])
+            owner.locator("#history-owner-pass").fill(owner_pass)
+            owner.locator('button[value="history_export"]').click()
+            expect(owner.locator("#history-output")).to_be_visible()
+            phone.step("relink_done", key=fresh["key"], oldKey=key, peer=peer_id,
+                       copy=owner.locator("#history-copy").input_value())
+
+        def exercise_setup_pair():
+            nonlocal owner, original, peer
+            pair = dict(key=key, account=owner_id, peer=peer_id, other=other_id)
+            preview = renew_across_expiry or history_inboxes
+            if preview:
+                phone.step("preview_pair", **pair)
+            else:
+                phone.step_without_router("interrupt_pair", **pair)
+                phone.restart()
+            owner.locator("#device-text-title").click()
+
+            def review_pair():
+                owner.locator("#device-text-action").select_option("review_inbox")
+                owner.locator("#device-text-select").select_option(peer_id)
+                extra, = [box for box in owner.locator("#device-text-choices input").all()
+                          if box.input_value() == other_id]
+                extra.check()
+                owner.locator("#device-text-router").fill(spec)
+                owner.locator("#device-text-pass").fill(owner_pass)
+                owner.locator("#device-text-consent").check()
+                with owner.expect_response(lambda r: r.url.endswith("/api/v1/desktop/device-inbox")) as response:
+                    owner.locator("#device-text-submit").click()
+                return response.value.json()["offers"]
+
+            if not preview:
+                self.assertFalse(review_pair())
+                phone.step("retry_pair", **pair)
+            offers = review_pair()
+            self.assertEqual(len(offers), 2)
+            self.assertTrue({item["contact"] for item in offers} == {peer_id, other_id})
+            first_duration = "preview" if preview else "one_day"
+            self.assertTrue(all(item["own_device"] and item["device"] == key and not item["renewal"]
+                                and item["duration"] == first_duration for item in offers))
+            deadline, = {item["setup_until"] for item in offers}
+            self.assertTrue(time.time() < deadline <= time.time() + 900)
+            previous = phone.stop_for_restart()
+            if preview:
+                if renew_across_expiry:
+                    # Leave four minutes for approval after the previews expire.
+                    print("Checking preview_window", flush=True)
+                    time.sleep(max(0, deadline - 660 - time.time()))
+                review_received(owner, owner_pass, peer_id, "forward_request_inbox", other=other_id)
+                if history_inboxes:
+                    owner.close()
+                    original.stop()
+                for recipient in (peer, second):
+                    accept_inbox(recipient, None)
+                if history_inboxes:
+                    send(second, "While away")
+                phone.resume_after_stop(previous)
+                if history_inboxes:
+                    phone.step("start", multiple=True, restarted=True, saved_setup=True, **pair)
+                    phone.restart()
+                    phone.step("history_reply", key=key, account=owner_id, peer=other_id)
+                    expect(second.locator("#message-timeline").get_by_text(
+                        "Direct from linked phone", exact=True)).to_have_count(1)
+                    expect(peer.locator("#message-timeline")).not_to_contain_text("Direct from linked phone")
+                    phone.restart()
+                    phone.step_without_router("hold_draft", **pair)
+                    previous = phone.stop_for_restart()
+                    send(peer, "First with desktop off")
+                    send(second, "Second with desktop off")
+                    phone.resume_after_stop(previous)
+                    phone.step("history_receive", **pair)
+                    if switch_saved_routers:
+                        # Keep the same phone session. A fresh desktop text must
+                        # cross history while the local reply remains unsent.
+                        phone.step("save_pair", **pair)
+                        original, owner = reopen_original()
+                        send(owner, "Back on desktop")
+                        expect(peer.locator("#message-timeline")).to_contain_text("Back on desktop")
+                        phone.step("sync_pair", **pair)
+                        owner.close()
+                        original.stop()
+                        phone.step("receive_again", **pair)
+                        for recipient in (peer, second):
+                            expect(recipient.locator("#message-timeline")).not_to_contain_text("Before offline edit")
+                    phone.restart()
+                    phone.step_without_router("review_history_queue", **pair)
+                    replies = ("Held until retry", "Second queued reply")
+                    for recipient in (peer, second):
+                        for text in replies:
+                            expect(recipient.locator("#message-timeline").get_by_text(text, exact=True)).to_have_count(0)
+                    if interrupt_send:
+                        # The router persists the first sealed reply while the
+                        # contact is offline. Restart it before the contact
+                        # can issue a receipt, keeping its address and pin.
+                        peer.close()
+                        contact_process.stop()
+                        phone.step("begin_reviewed_send", **pair)
+                        time.sleep(2)
+                        interrupt_phone_wait("send_interrupted", peer_id)
+                        peer = reopen_contact()
+
+                        def assert_first_only():
+                            rows = api(peer, f"dms/{owner_id}/messages")["messages"]
+                            self.assertTrue([row["body"] for row in rows if row["body"] in replies] == [replies[0]],
+                                            "Expected only the first reply before releasing the draft")
+
+                        expect(peer.locator("#message-timeline").get_by_text(
+                            replies[0], exact=True)).to_have_count(1, timeout=15000)
+                        assert_first_only()
+                        print("Checking first_from_mailbox", flush=True)
+                        phone.step("collect_late_receipt", **pair)
+                        assert_first_only()
+                        print("Checking draft_still_held", flush=True)
+                    phone.step("release_draft", switched=switch_saved_routers, interrupted=interrupt_send, **pair)
+                    for text in replies:
+                        expect(peer.locator("#message-timeline").get_by_text(text, exact=True)).to_have_count(1)
+                        expect(second.locator("#message-timeline")).not_to_contain_text(text)
+                    delivered = [row["body"] for row in api(peer, f"dms/{owner_id}/messages")["messages"]]
+                    self.assertTrue(tuple(text for text in delivered if text in replies) == replies)
+                    for recipient in (peer, second):
+                        expect(recipient.locator("#message-timeline")).not_to_contain_text("Before offline edit")
+                    phone.restart()
+                    original, owner = reopen_original()
+                    # Verify the owner's saved copies after the offline
+                    # exchange, including the edited text and its recipient.
+                    first_chat = ("Started on the phone", "First with desktop off", *replies)
+                    if switch_saved_routers:
+                        first_chat += ("Back on desktop",)
+                    second_chat = ("While away", "Direct from linked phone", "Second with desktop off")
+                    until = time.monotonic() + 25
+                    while True:
+                        complete = True
+                        for contact, expected, excluded in ((peer_id, first_chat, second_chat),
+                                                            (other_id, second_chat, first_chat)):
+                            rows = api(owner, f"dms/{contact}/messages")["messages"]
+                            texts = [row["body"] for row in rows]
+                            self.assertFalse(any(text in texts for text in (*excluded, "Before offline edit")))
+                            self.assertTrue(all(texts.count(text) <= 1 for text in expected))
+                            if contact == peer_id and all(text in texts for text in replies):
+                                self.assertLess(texts.index(replies[0]), texts.index(replies[1]))
+                            complete &= all(text in texts for text in expected)
+                        if complete:
+                            break
+                        if time.monotonic() >= until:
+                            self.fail("The original desktop did not recover both chats")
+                        time.sleep(0.25)
+                    print("Checking owner_caught_up", flush=True)
+                    open_links(owner)
+                    owner.locator("#device-text-title").click()
+                    phone.step("history_renew", duration="one_day", **pair)
+                else:
+                    phone.step("renew_group", cold=True, duration="one_day", **pair)
+            else:
+                print("Both retried requests arrived. Waiting for the original approval deadline.", flush=True)
+                time.sleep(max(0, deadline + 2 - time.time()))
+                phone.resume_after_stop(previous)
+                phone.step("recover_pair", **pair)
+            renewals = review_pair()
+            self.assertEqual(len(renewals), 2)
+            self.assertTrue({item["contact"] for item in renewals} == {peer_id, other_id})
+            self.assertTrue(all(item["own_device"] and item["device"] == key and item["renewal"]
+                                and item["duration"] == "one_day" and item["setup_until"] > deadline
+                                for item in renewals))
+            if history_inboxes:
+                self.assertLess(time.time(), deadline)
+                return
+            if renew_across_expiry:
+                self.assertLess(time.time(), deadline)
+                previous = phone.stop_for_restart()
+                print("Checking pending_across_expiry", flush=True)
+                time.sleep(max(0, deadline + 4 - time.time()))
+                self.assertTrue(all(deadline < time.time() < offer["setup_until"] for offer in renewals))
+                phone.resume_after_stop(previous)
+            else:
+                phone.restart()
+            phone.step("retry_renewals", across=renew_across_expiry, **pair)
+            retried = review_pair()
+            self.assertEqual(len(retried), 2)
+            self.assertTrue({item["contact"]: item for item in retried} ==
+                            {item["contact"]: item for item in renewals})
+            previous = phone.stop_for_restart()
+            for contact in (other_id, peer_id):
+                review_received(owner, owner_pass, contact, "forward_renewal_inbox", "one_day")
+                expect(owner.locator("#device-text-status")).to_contain_text("Delivery unconfirmed")
+            owner.close()
+            original.stop()
+            for recipient, message in ((peer, "First after recovery"), (second, "Second after recovery")):
+                open_links(recipient)
+                if not recipient.locator("#device-text[open]").count():
+                    recipient.locator("#device-text-title").click()
+                review_received(recipient, peer_pass, owner_id, "accept_received_inbox", "one_day", missed=True)
+                expect(recipient.locator("#device-text-status")).to_contain_text("Renewal accepted")
+                recipient.locator("#modal-vault [data-close-modal]").click()
+                send(recipient, message)
+            phone.resume_after_stop(previous)
+            if renew_across_expiry:
+                phone.step("confirm_only", **pair)
+                phone.restart()
+                phone.step("receive_renewed", **pair)
+            else:
+                phone.step("fetch_pair", **pair)
+
+        def exercise_expiry():
+            # One real approval window covers two expired replies and a
+            # separate day-long request which neither desktop receives.
+            phone.step("miss_day", peer=offline_id, duration="one_day")
+            owner.locator("#device-text-title").click()
+            for contact, page, process in ((peer_id, peer, contact_process), (other_id, second, second_process)):
+                request = phone.step("second", peer=contact)["code"]
+                submit(owner, "approve_inbox", owner_pass, contact, request)
+                accept_inbox(page, handoff(owner))
+                phone.step("ready_for_expiry", peer=contact)
+                page.close()
+                process.stop()
+                phone.step("queue_expiry", peer=contact)
+            previous = phone.stop_for_restart()
+            owner.close()
+            original.stop()
+            print("Waiting for both replies and the approval window to expire", flush=True)
+            time.sleep(902)
+            source_process, source = reopen_original()
+            _, recipient = launch("offline-peer")
+            recipient.locator("#gate-unlock-passphrase").fill(peer_pass)
+            recipient.locator("#gate-unlock-button").click()
+            recipient.locator("#contacts-list").get_by_text("pilot", exact=True).click()
+            identity = dict(key=key, account=owner_id, peer=offline_id, other=peer_id)
+            phone.resume_after_stop(previous)
+            phone.step("review_expired", **identity, second=other_id)
+            phone.step("recover_setup", peer=offline_id, duration="one_day")
+            previous = phone.stop_for_restart()
+            open_links(source)
+            source.locator("#device-text-title").click()
+            review_received(source, owner_pass, offline_id, "forward_renewal_inbox", "one_day")
+            expect(source.locator("#device-text-status")).to_contain_text("Delivery unconfirmed")
+            source.close()
+            source_process.stop()
+            open_links(recipient)
+            recipient.locator("#device-text-title").click()
+            submit(recipient, "accept_received_inbox", peer_pass, owner_id, duration="one_day")
+            expect(recipient.locator("#device-text-status")).to_contain_text("No matching renewal ready")
+            review_received(recipient, peer_pass, owner_id, "accept_received_inbox", "one_day", missed=True)
+            expect(recipient.locator("#device-text-status")).to_contain_text("Renewal accepted")
+            recipient.locator("#modal-vault [data-close-modal]").click()
+            send(recipient, "After renewal")
+            phone.resume_after_stop(previous)
+            phone.step("fetch_renewal", **identity)
+            phone.step("expiry_done", peer=offline_id)
+            expect(recipient.locator("#message-timeline").get_by_text("Renewed reply", exact=True)).to_have_count(1)
+            _, source = reopen_original()
+            source.locator("#contacts-list").get_by_text("shore", exact=True).click()
+            for text in ("After renewal", "Renewed reply"):
+                expect(source.locator("#message-timeline").get_by_text(text, exact=True)).to_have_count(1, timeout=20000)
+
+        def retry_signal(page, confirmation):
+            # The phone and original are both stopped. Wait out the original
+            # one-minute window, then review the missed delivery without a code.
+            print("Checking missed_" + ("confirmation" if confirmation else "setup"), flush=True)
+            time.sleep(61)
+            open_links(page)
+            if not page.locator("#device-text[open]").count():
+                page.locator("#device-text-title").click()
+            page.locator("#device-text-action").select_option("review_inbox")
+            page.locator("#device-text-select").select_option(owner_id)
+            page.locator("#device-text-router").fill(spec)
+            page.locator("#device-text-pass").fill(peer_pass)
+            page.locator("#device-text-consent").check()
+            with page.expect_response(lambda r: r.url.endswith("/api/v1/desktop/device-inbox")) as captured:
+                page.locator("#device-text-submit").click()
+            result = captured.value.json()
+            self.assertEqual(set(result), {"offers", "retries"})
+            self.assertFalse(result["offers"])
+            retry, = result["retries"]
+            self.assertEqual(set(retry), {"contact", "device", "expires_at", "review"})
+            self.assertTrue(retry["contact"] == owner_id and retry["device"] == key)
+            self.assertEqual(set(retry["review"]), {"issued", "attempt_until", "confirmation"})
+            self.assertIs(retry["review"]["confirmation"], confirmation)
+            row = page.locator("#device-text-messages article")
+            expect(row).to_have_count(1)
+            self.assertTrue(row.locator("code").all_text_contents() == [owner_id, key])
+            row.get_by_role("button", name="Review retry").click()
+            action = "retry_confirmation_inbox" if confirmation else "retry_setup_inbox"
+            expect(page.locator("#device-text-action")).to_have_value(action)
+            self.assertTrue(page.locator("#device-text-key").input_value() == key)
+            self.assertTrue(page.locator("#device-text-select").input_value() == owner_id)
+            self.assertTrue(page.locator("#device-text-router").input_value() == spec)
+            expect(page.locator("#device-text-pass")).to_have_value("")
+            expect(page.locator("#device-text-consent")).not_to_be_checked()
+            for field in ("duration", "input", "output"):
+                expect(page.locator("#device-text-" + field)).to_be_hidden()
+            page.locator("#device-text-pass").fill(peer_pass)
+            page.locator("#device-text-consent").check()
+            page.locator("#device-text-submit").click()
+            expect(page.locator("#device-text-status")).to_contain_text("retry queued until")
+            page.locator("#modal-vault [data-close-modal]").click()
+
+        def accept_inbox(page, approval):
+            open_links(page)
+            page.locator("#device-text-title").click()
+            if approval is None:
+                submit(page, "accept_request_inbox", peer_pass, owner_id, duration="one_day")
+                expect(page.locator("#device-text-status")).to_contain_text("No matching new inbox approval")
+                expect(page.locator("#device-text-input")).to_be_hidden()
+                review_received(page, peer_pass, owner_id, "accept_request_inbox")
+            else:
+                submit(page, "accept_inbox", peer_pass, owner_id, approval)
+            expect(page.locator("#device-text-status")).to_contain_text("Inbox accepted")
+            page.locator("#modal-vault [data-close-modal]").click()
+
+        def offline_exchange():
+            # Keep codes out of arguments, output and logs. These are stopped
+            # disposable profiles, separate from both live inbox contacts.
+            import pexpect
+
+            cli = str(locate_wbg_binary("wbg"))
+            root = self.temp_dir
+            request, approval, first, reply = (
+                root / name for name in ("request", "approval", "first", "reply")
+            )
+
+            def convert(action, folder, code=""):
+                result = subprocess.run(
+                    [cli, "device", action, folder, "--consent"], input=code, text=True,
+                    capture_output=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, action)
+                return result.stdout.strip()
+
+            def terminal(action, *folders):
+                approving = action == "approve"
+                args = ["device", "chat" if approving else "peer", action,
+                        str(root / ("original" if approving else "offline-peer")), *map(str, folders)]
+                answers = [offline_id if approving else owner_id, key]
+                if action in ("approve", "accept"):
+                    answers.append("ALLOW")
+                answers.append(owner_pass if approving else peer_pass)
+                if action == "send":
+                    answers.append("Offline from shore")
+                with pexpect.spawn(cli, args, timeout=12, encoding="utf-8", echo=False) as child:
+                    try:
+                        for answer in answers:
+                            child.expect_exact("(hidden) ")
+                            child.sendline(answer)
+                        child.expect(pexpect.EOF)
+                        text = child.before
+                    except (pexpect.TIMEOUT, pexpect.EOF):
+                        # The terminal buffer can contain identifiers or text.
+                        raise AssertionError(f"Offline {action} stopped before completion") from None
+                    child.close()
+                    self.assertEqual(child.exitstatus, 0, action)
+                    if action == "read":
+                        self.assertEqual(text.count("Offline from phone"), 1)
+
+            code = phone.step("codes", key=key, account=owner_id, peer=offline_id)["code"]
+            convert("from-code", request, code)
+            terminal("approve", request, approval)
+            terminal("accept", approval)
+            terminal("send", first)
+            response = phone.step("exchange", peer=offline_id, copy=convert("to-code", first))
+            convert("from-code", reply, response["code"])
+            terminal("read", reply)
+
+        def recover_with_contact():
+            # The original process is stopped. Keep its pre-revocation vault
+            # and use the same local router and verified contact after restore.
+            profile = self.temp_dir / "original"
+            backup = self.temp_dir / "before-revocation"
+            backup.mkdir(mode=0o700)
+            for name in ("vault.db", "vault.salt"):
+                shutil.copy2(profile / name, backup / name)
+            process, current = reopen_original()
+            open_links(current)
+            current.locator("#device-text-title").click()
+            submit(current, "recover_inbox", owner_pass, peer_id)
+            expect(current.locator("#device-text-status")).to_contain_text(
+                "No signed revocation received", timeout=16000,
+            )
+            expect(current.locator("#link-roster code")).to_have_text(key)
+            expect(current.locator("#link-roster")).not_to_contain_text("Paused")
+            current.locator("#link-roster button").click()
+            current.locator("#link-revoke-password").fill(owner_pass)
+            current.locator("#link-revoke-submit").click()
+            expect(current.locator("#link-owner-status")).to_contain_text("Revoked on this account")
+            notice = current.locator("#link-approval-code").input_value()
+            current.locator("#modal-vault [data-close-modal]").click()
+            send(current, "After withdrawal")
+            expect(peer.locator("#message-timeline")).to_contain_text("After withdrawal", timeout=15000)
+            current.close()
+            process.stop()
+            for name in ("vault.db", "vault.salt"):
+                (backup / name).replace(profile / name)
+
+            process, restored = reopen_original()
+            open_links(restored)
+            expect(restored.locator("#link-roster code")).to_have_text(key)
+            expect(restored.locator("#link-roster")).to_contain_text("Paused")
+            expect(restored.locator("#link-roster-label")).to_contain_text("Existing inboxes may still work")
+            restored.locator("#device-text-title").click()
+            submit(restored, "recover_inbox", owner_pass, peer_id)
+            expect(restored.locator("#device-text-status")).to_contain_text(
+                "Revoked on this account", timeout=16000,
+            )
+            expect(restored.locator("#link-roster code")).to_have_count(0)
+            expect(restored.locator("#link-revoked code")).to_have_text(key)
+            restored.close()
+            process.stop()
+            _, reopened = reopen_original()
+            open_links(reopened)
+            reopened.locator("#link-revoked button").click()
+            reopened.locator("#link-revoke-password").fill(owner_pass)
+            reopened.locator("#link-revoke-submit").click()
+            expect(reopened.locator("#link-owner-result")).to_be_visible()
+            self.assertTrue(reopened.locator("#link-approval-code").input_value() == notice)
+            linked.locator("#link-notice").fill(notice)
+            linked.locator("#link-apply-password").fill(linked_pass)
+            linked.locator("#link-apply button").click()
+            expect(linked.locator("#link-new-status")).to_contain_text("revoked")
+            expect(linked.locator("#device-text")).to_be_hidden()
+
+        def grant_initial_sync(request, additional=None):
+            owner.locator("#link-first-copy").get_by_role("button", name="Review sync for this device").click()
+            expect(owner.locator("#link-owner-result")).to_be_hidden()
+            expect(owner.locator("#device-text-action")).to_have_value("review_device_history")
+            self.assertTrue(owner.locator("#device-text-key").input_value() == key)
+            password = owner.locator("#device-text-pass")
+            consent = owner.locator("#device-text-consent")
+            expect(password).to_have_value("")
+            expect(consent).not_to_be_checked()
+            password.fill(owner_pass)
+            consent.check()
+            owner.locator("#device-text-submit").click()
+            new_chat = owner.locator("#device-text-messages select")
+            expect(new_chat).to_have_value("")
+            new_chat.select_option(peer_id)
+            expect(owner.locator("#device-text-messages code")).to_have_text(peer_id)
+            owner.locator("#device-text-messages").get_by_role("button", name="Set up sharing").click()
+            expect(owner.locator("#device-text-action")).to_have_value("share_history")
+            self.assertTrue(owner.locator("#device-text-key").input_value() == key)
+            self.assertTrue(owner.locator("#device-text-select").input_value() == peer_id)
+            expect(password).to_have_value("")
+            expect(consent).not_to_be_checked()
+            owner.locator("#device-text-router").fill(spec)
+            owner.locator("#device-text-input").fill(request)
+            if additional:
+                extra = owner.locator("#device-text-choices input").all()
+                self.assertFalse(any(box.is_checked() for box in extra))
+                choice, = [box for box in extra if box.input_value() == additional]
+                choice.check()
+            password.fill(owner_pass)
+            consent.check()
+            owner.locator("#device-text-submit").click()
+            expect(owner.locator("#device-text-output")).to_be_visible()
+
+        def review_after_copy():
+            owner.get_by_role("button", name="Review inbox requests for this device").click()
+            expect(owner.locator("#device-text-action")).to_have_value("review_device_inbox")
+            self.assertTrue(owner.locator("#device-text-key").input_value() == key)
+            self.assertTrue(owner.locator("#device-text-router").input_value() == spec)
+            expect(owner.locator("#device-text-select")).to_be_hidden()
+            expect(owner.locator("#device-text-output")).to_be_hidden()
+            self.assertFalse(owner.locator("#device-text-code").input_value())
+            expect(owner.locator("#device-text-qrs")).to_be_empty()
+            expect(owner.locator("#device-text-pass")).to_have_value("")
+            expect(owner.locator("#device-text-consent")).not_to_be_checked()
+            owner.locator("#device-text-pass").fill(owner_pass)
+            owner.locator("#device-text-consent").check()
+            owner.locator("#device-text-submit").click()
+            row = owner.locator("#device-text-messages article")
+            expect(row).to_have_count(1)
+            self.assertTrue(row.locator("code").all_text_contents() == [peer_id, key])
+            row.get_by_role("button", name="Review this device").click()
+            expect(owner.locator("#device-text-action")).to_have_value("forward_request_inbox")
+            self.assertTrue(owner.locator("#device-text-select").input_value() == peer_id)
+            expect(owner.locator("#device-text-pass")).to_have_value("")
+            expect(owner.locator("#device-text-consent")).not_to_be_checked()
+
+        def share_both():
+            def review_shared_chats(expected):
+                owner.locator("#link-roster").get_by_role("button", name="Manage device…").click()
+                self.assertTrue(owner.locator("#link-revoke-id").inner_text() == key)
+                owner.locator("#link-shared-chats").click()
+                expect(owner.locator("#device-text-action")).to_have_value("review_device_history")
+                expect(owner.locator("#device-text-select")).to_be_hidden()
+                expect(owner.locator("#device-text-router")).to_be_hidden()
+                self.assertTrue(owner.locator("#device-text-key").input_value() == key)
+                expect(password).to_have_value("")
+                expect(consent).not_to_be_checked()
+                password.fill(owner_pass)
+                consent.check()
+                owner.locator("#device-text-submit").click()
+                rows = owner.locator("#device-text-messages article")
+                expect(rows).to_have_count(len(expected))
+                self.assertTrue(set(rows.locator("code").all_text_contents()) == expected)
+                return rows
+
+            def review_device(contact, button, action):
+                owner.locator("#device-text-action").select_option("review_history")
+                owner.locator("#device-text-select").select_option(contact)
+                expect(owner.locator("#device-text-key")).to_be_hidden()
+                expect(owner.locator("#device-text-router")).to_be_hidden()
+                password.fill(owner_pass)
+                consent.check()
+                owner.locator("#device-text-submit").click()
+                row = owner.locator("#device-text-messages article")
+                expect(row).to_have_count(1)
+                self.assertTrue(row.locator("code").inner_text() == key)
+                row.get_by_role("button", name=button, exact=True).click()
+                expect(owner.locator("#device-text-action")).to_have_value(action)
+                self.assertTrue(owner.locator("#device-text-key").input_value() == key)
+                self.assertTrue(owner.locator("#device-text-select").input_value() == contact)
+                expect(password).to_have_value("")
+                expect(consent).not_to_be_checked()
+                expect(owner.locator("#device-text-input")).to_have_value("")
+                expect(owner.locator("#device-text-router")).to_have_value("")
+
+            linked.set_viewport_size({"width": 375, "height": 760})
+            linked.get_by_role("button", name="Set up shared history", exact=True).click()
+            expect(linked.locator("#history-target-pass")).to_be_focused()
+            expect(linked.locator("#history-target-pass")).to_have_value("")
+            expect(linked.locator('button[value="history_shared_request"]')).to_be_visible()
+            expect(linked.locator("#history-request-result")).to_be_hidden()
+            linked.locator("#history-start-sharing > summary").click()
+            # Populate the directory first. Neither conversation may contain
+            # the real pre-link text until a separate sharing grant is accepted.
+            linked.locator("#history-target-pass").fill(linked_pass)
+            linked.locator('button[value="history_request"]').click()
+            expect(linked.locator("#history-request-result")).to_be_visible()
+            owner.locator("#history-owner > summary").click()
+            owner.locator("#history-contact").select_option("contacts-only")
+            owner.locator("#history-device").fill(key)
+            owner.locator("#history-request").fill(linked.locator("#history-request-code").input_value())
+            export = owner.locator('button[value="history_export"]')
+            password = owner.locator("#history-owner-pass")
+            password.fill(owner_pass)
+            export.click()
+            expect(owner.locator("#history-owner-status")).to_contain_text("Select at least one")
+            expect(owner.locator("#history-output")).to_be_hidden()
+            choices = owner.locator("#history-choices input")
+            expect(choices).to_have_count(2)
+            for choice in choices.all():
+                expect(choice).not_to_be_checked()
+                password.fill(owner_pass)
+                choice.check()
+                expect(password).to_have_value("")
+            password.fill(owner_pass)
+            export.click()
+            expect(owner.locator("#history-owner-status")).to_contain_text("without texts")
+            linked.locator("#history-sealed").fill(owner.locator("#history-copy").input_value())
+            owner.locator("#history-owner > summary").click()
+            linked.locator("#history-target-pass").fill(linked_pass)
+            linked.locator('button[value="history_import"]').click()
+            expect(linked.locator("#history-target-status")).to_contain_text("Contacts updated without texts (2)")
+            expect(linked.locator("#link-first-share")).to_be_hidden()
+            expect(linked.locator("#history-view")).to_be_empty()
+            expect(linked.locator("#history-saved option")).to_have_count(2)
+            for contact in (peer_id, other_id):
+                linked.locator("#history-saved").select_option(contact)
+                linked.locator("#history-target-pass").fill(linked_pass)
+                linked.locator('button[value="history_show"]').click()
+                expect(linked.locator("#history-view code")).to_have_text(contact)
+                expect(linked.locator("#history-view article")).to_have_count(0)
+                expect(linked.locator("#history-sync")).to_be_hidden()
+                expect(linked.locator("#history-inbox")).to_contain_text("Set up this inbox")
+            linked.locator('#history-receive details:has(button[value="history_shared_request"]) > summary').click()
+            linked.locator("#history-target-pass").fill(linked_pass)
+            linked.locator('button[value="history_shared_request"]').click()
+            expect(linked.locator("#history-request-result")).to_be_visible()
+            request = linked.locator("#history-request-code").input_value()
+            owner.locator("#device-text-title").click()
+            password = owner.locator("#device-text-pass")
+            consent = owner.locator("#device-text-consent")
+            review_device(peer_id, "Set up sharing", "share_history")
+            # Prepare the actual grant starting from the device instead.
+            # No approval or previous form consent can carry over.
+            review_shared_chats(set())
+            new_chat = owner.locator("#device-text-messages select")
+            expect(new_chat.locator("option")).to_have_count(3)
+            new_chat.select_option(peer_id)
+            expect(owner.locator("#device-text-messages code")).to_have_text(peer_id)
+            owner.locator("#device-text-messages").get_by_role("button", name="Set up sharing").click()
+            expect(owner.locator("#device-text-action")).to_have_value("share_history")
+            self.assertEqual(owner.locator("#device-text-key").input_value(), key)
+            self.assertEqual(owner.locator("#device-text-select").input_value(), peer_id)
+            expect(password).to_have_value("")
+            expect(consent).not_to_be_checked()
+            owner.locator("#device-text-router").fill(spec)
+            owner.locator("#device-text-input").fill(request)
+            other = owner.locator("#device-text-choices input")
+            expect(other).to_have_count(1)
+            self.assertTrue(other.input_value() == other_id)
+            expect(other).not_to_be_checked()
+            password.fill(owner_pass)
+            consent.check()
+            other.check()
+            expect(password).to_have_value("")
+            expect(consent).not_to_be_checked()
+            password.fill(owner_pass)
+            consent.check()
+            owner.locator("#device-text-submit").click()
+            expect(owner.locator("#device-text-status")).to_contain_text("Sharing enabled for 2 conversations")
+            linked.locator("#history-sealed").fill(handoff(owner))
+            linked.locator("#history-target-pass").fill(linked_pass)
+            linked.locator('button[value="history_import"]').click()
+            expect(linked.locator("#history-target-status")).to_contain_text("Shared history configured for 2")
+            self.assertTrue(linked.locator("#link-new").evaluate("e => e.scrollWidth <= e.clientWidth"))
+            for contact in (other_id, peer_id):
+                linked.locator("#history-saved").select_option(contact)
+                linked.locator("#history-target-pass").fill(linked_pass)
+                linked.locator('button[value="history_show"]').click()
+                expect(linked.locator("#history-view")).to_contain_text("Before linking")
+                expect(linked.locator("#history-sync")).to_be_visible()
+                expect(linked.locator("#history-inbox")).to_contain_text("Set up this inbox")
+            linked.locator("#history-sync").click()
+            submit(linked, "send_request_inbox", linked_pass, peer_id)
+            expect(linked.locator("#device-text-status")).to_contain_text("Delivery unconfirmed")
+            owner.locator("#device-text-action").select_option("review_inbox")
+            for selected in (peer_id, other_id):
+                owner.locator("#device-text-select").select_option(selected)
+                expect(owner.locator("#device-text-messages")).to_be_empty()
+                expect(consent).not_to_be_checked()
+                owner.locator("#device-text-router").fill(spec)
+                password.fill(owner_pass)
+                consent.check()
+                owner.locator("#device-text-submit").click()
+                if selected == peer_id:
+                    expect(owner.locator("#device-text-messages article")).to_have_count(1)
+                else:
+                    expect(owner.locator("#device-text-status")).to_contain_text("No current requests")
+                    expect(owner.locator("#device-text-messages")).to_be_empty()
+            review_device(peer_id, "Review withdrawal", "stop_history")
+
+            # Switching from a prepared withdrawal to device review must
+            # clear the previous contact, passphrase and consent.
+            password.fill(owner_pass)
+            consent.check()
+            rows = review_shared_chats({peer_id, other_id})
+            row = rows.filter(has=owner.locator("code", has_text=peer_id))
+            row.get_by_role("button", name="Review withdrawal").click()
+            expect(owner.locator("#device-text-action")).to_have_value("stop_history")
+            self.assertTrue(owner.locator("#device-text-select").input_value() == peer_id)
+            self.assertTrue(owner.locator("#device-text-key").input_value() == key)
+            expect(password).to_have_value("")
+            expect(consent).not_to_be_checked()
+            password.fill(owner_pass)
+            consent.check()
+            owner.locator("#device-text-submit").click()
+            expect(owner.locator("#device-text-others")).to_be_hidden()
+            expect(owner.locator("#device-text-status")).to_contain_text("Stopped sharing history")
+            review_shared_chats({other_id})
+            available = owner.locator("#device-text-messages select option")
+            expect(available).to_have_count(2)
+            self.assertEqual(available.nth(1).get_attribute("value"), peer_id)
+            owner.locator("#modal-vault [data-close-modal]").click()
+            owner.locator("#contacts-list").get_by_text("sailor", exact=True).click()
+            send(owner, "Still sharing the second chat")
+            owner.locator("#contacts-list").get_by_text("diver", exact=True).click()
+            send(owner, "After withdrawal")
+            status = linked.locator("#device-text-status")
+            view = linked.locator("#device-text-messages")
+            submit(linked, "sync_history", linked_pass, peer_id, additional=other_id)
+            expect(status).to_contain_text("1 of 2 chats up to date", timeout=16000)
+            results = view.locator("article")
+            expect(results).to_have_count(2)
+            expect(results.nth(0)).to_contain_text("No history update")
+            expect(results.nth(1)).to_contain_text("History is up to date")
+            expect(view).not_to_contain_text("After withdrawal")
+            expect(view).not_to_contain_text("Still sharing the second chat")
+            results.nth(1).get_by_role("button", name="Read saved copy").click()
+            expect(linked.locator("#history-saved")).to_have_value(other_id)
+            for selected in (other_id, peer_id):
+                linked.locator("#history-saved").select_option(selected)
+                linked.locator("#history-target-pass").fill(linked_pass)
+                linked.locator('button[value="history_show"]').click()
+                saved = linked.locator("#history-view")
+                expect(saved.locator("code")).to_have_text(selected)
+                expect(saved.get_by_text("Still sharing the second chat", exact=True)).to_have_count(int(selected == other_id))
+                expect(saved).not_to_contain_text("After withdrawal")
+
+            # The second chat is still shared. A full device withdrawal on
+            # that route locks the whole profile, even in a mixed batch.
+            open_links(owner)
+            owner.locator("#link-roster button").click()
+            owner.locator("#link-revoke-password").fill(owner_pass)
+            owner.locator("#link-revoke-submit").click()
+            expect(owner.locator("#link-owner-status")).to_contain_text("Revoked on this account")
+            linked.locator("#device-text-title").click()
+            submit(linked, "sync_history", linked_pass, other_id, additional=peer_id)
+            notice = linked.locator("#link-new-status")
+            expect(notice).to_contain_text("Account link revoked by the original device", timeout=16000)
+            expect(linked.locator("#history-view")).to_be_empty()
+            expect(linked.locator("#history-saved option")).to_have_count(0)
+            expect(linked.locator("#device-text")).to_be_hidden()
+            expect(linked.locator("#device-text-router")).to_have_value("")
+            expect(view).to_be_empty()
+            linked.locator("#link-password").fill(linked_pass)
+            linked.locator("#link-resume").click()
+            expect(notice).to_contain_text("cannot be approved again")
+            expect(linked.locator("#history-target")).to_be_hidden()
+            expect(linked.locator("#device-text")).to_be_hidden()
+            # Local cleanup remains optional after the automatic lock.
+            linked.locator("#link-notice").fill(owner.locator("#link-approval-code").input_value())
+            linked.locator("#link-apply-password").fill(linked_pass)
+            linked.locator("#link-apply button").click()
+            expect(linked.locator("#link-apply")).to_be_hidden()
+            expect(notice).to_contain_text("Account link revoked")
+
+        def review_destinations(page):
+            open_links(page)
+            if not page.locator("#device-text[open]").count():
+                page.locator("#device-text-title").click()
+            page.locator("#device-text-action").select_option("review_destinations_inbox")
+            page.locator("#device-text-select").select_option(owner_id)
+            for field in ("key", "router", "duration", "input"):
+                expect(page.locator("#device-text-" + field)).to_be_hidden()
+            page.locator("#device-text-pass").fill(peer_pass)
+            page.locator("#device-text-consent").check()
+            page.locator("#device-text-submit").click()
+            expect(page.locator("#device-text-pass")).to_have_value("")
+            expect(page.locator("#device-text-consent")).not_to_be_checked()
+            return page.locator("#device-text-messages article")
+
+        def stop_destination(sender):
+            destination = review_destinations(sender)
+            expect(destination).to_contain_text("No pending texts")
+            destination.get_by_role("button", name="Review stop").click()
+            self.assertTrue(destination.locator("code").inner_text() == key)
+            expect(sender.locator("#device-text-pass")).to_have_value("")
+            expect(sender.locator("#device-text-consent")).not_to_be_checked()
+            expect(sender.locator("#device-text-submit")).to_have_text("Stop delivery to this device")
+            sender.locator("#device-text-pass").fill(peer_pass)
+            sender.locator("#device-text-consent").check()
+            sender.locator("#device-text-submit").click()
+            expect(sender.locator("#device-text-status")).to_contain_text("Delivery stopped")
+            return handoff(sender)
+
+        def check_both(contacts):
+            linked.set_viewport_size({"width": 375, "height": 760})
+            linked.locator("#device-text-title").click()
+            owner.locator("#device-text-title").click()
+            for page, contact, _ in contacts:
+                submit(linked, "request_inbox", linked_pass, contact)
+                submit(owner, "approve_inbox", owner_pass, contact, handoff(linked))
+                accept_inbox(page, handoff(owner))
+            owner.close()
+            original.stop()
+            for page, _, message in contacts:
+                send(page, message)
+
+            # Reviewing a pending destination must not consume the copy or
+            # reveal its contents. The normal check below still receives it.
+            sender = contacts[0][0]
+            destination = review_destinations(sender)
+            expect(destination).to_have_count(1)
+            self.assertTrue(destination.locator("code").inner_text() == key)
+            # Preparation can race the review. The pending copy must appear
+            # in exactly one category without implying network delivery.
+            expect(destination).to_contain_text(re.compile(r"1 text pending · (?:1 prepared · 0 waiting|0 prepared · 1 waiting)"))
+            expect(destination).not_to_contain_text(contacts[0][2])
+            sender.locator("#modal-vault [data-close-modal]").click()
+
+            # Before the first delivery, neither local conversation exists.
+            # The saved requests must still be selectable after locking.
+            linked.locator("#link-new > summary").click()
+            expect(linked.locator("#device-text-saved option")).to_have_count(0)
+            linked.locator("#link-new > summary").click()
+            linked.locator("#link-password").fill(linked_pass)
+            linked.locator("#link-resume").click()
+            expect(linked.locator("#link-new-status")).to_contain_text("Account link confirmed")
+            linked.locator("#device-text-title").click()
+            linked.locator("#device-text-action").select_option("check_inbox")
+            linked.locator("#device-text-saved").select_option(contacts[0][1])
+            self.assertTrue(linked.locator("#device-text-contact").input_value() == contacts[0][1])
+            linked.locator("#device-text-router").fill(spec)
+            other = linked.locator("#device-text-choices input")
+            self.assertTrue(other.input_value() == contacts[1][1])
+            self.assertTrue(linked.locator("#link-new").evaluate("e => e.scrollWidth <= e.clientWidth"))
+            password = linked.locator("#device-text-pass")
+            consent = linked.locator("#device-text-consent")
+            password.fill(linked_pass)
+            consent.check()
+            other.check()
+            expect(password).to_have_value("")
+            expect(consent).not_to_be_checked()
+            linked.locator("#device-text-sync").check()
+            remember = linked.locator("#device-text-remember")
+            expect(remember).not_to_be_checked()
+            remember.check()
+            password.fill(linked_pass)
+            consent.check()
+            linked.locator("#device-text-submit").click()
+            expect(linked.locator("#device-text-status")).to_contain_text("Checked 2 of 2", timeout=16000)
+            rows = linked.locator("#device-text-messages article")
+            expect(rows).to_have_count(2)
+            self.assertTrue(linked.locator("#link-new").evaluate("e => e.scrollWidth <= e.clientWidth"))
+            for index, (_, contact, message) in enumerate(contacts):
+                row = rows.nth(index)
+                self.assertTrue(row.locator("code").inner_text() == contact)
+                expect(row).to_contain_text("New texts received")
+                expect(row).to_contain_text("No history shared")
+                expect(row).to_contain_text("Router saved on this device")
+                expect(row).not_to_contain_text(message)
+            rows.nth(1).get_by_text("Read saved copy").click()
+            expect(linked.locator("#history-target-pass")).to_have_value("")
+            for index in (1, 0):
+                if not index:
+                    linked.locator("#history-saved").select_option(contacts[index][1])
+                self.assertTrue(linked.locator("#history-saved").input_value() == contacts[index][1])
+                expect(linked.locator("#history-view")).to_be_empty()
+                linked.locator("#history-target-pass").fill(linked_pass)
+                linked.locator('button[value="history_show"]').click()
+                view = linked.locator("#history-view")
+                expect(view.get_by_text(contacts[index][2], exact=True)).to_have_count(1)
+                expect(view).not_to_contain_text(contacts[1 - index][2])
+                expect(linked.locator("#history-inbox")).to_contain_text("Reply from this device")
+            # A stale draft for a different contact must never cross into this reply.
+            linked.locator("#device-text-title").click()
+            linked.locator("#device-text-action").select_option("reply_inbox")
+            linked.locator("#device-text-saved").select_option(contacts[1][1])
+            linked.locator("#device-text-router").fill(spec)
+            linked.locator("#device-text-input").fill("Unsent draft")
+            linked.locator("#device-text-pass").fill(linked_pass)
+            linked.locator("#device-text-consent").check()
+            choose_from_chat("Reply from this device", "reply_inbox", contacts[0][1])
+            linked.locator("#device-text-router").fill(spec)
+            linked.locator("#device-text-input").fill("Reply to the first contact")
+            thread = linked.locator("#device-text-thread")
+            expect(thread).to_be_visible()
+            expect(thread).to_contain_text("Saved page 1")
+            expect(thread.get_by_text(contacts[0][2], exact=True)).to_have_count(1)
+            expect(thread).not_to_contain_text(contacts[1][2])
+            linked.locator("#device-text-pass").fill(linked_pass)
+            linked.locator("#device-text-consent").check()
+            linked.locator("#device-text-submit").click()
+            expect(linked.locator("#device-text-status")).to_contain_text("Reply delivered", timeout=16000)
+            expect(thread).to_be_hidden()
+            expect(contacts[0][0].locator("#message-timeline").get_by_text("Reply to the first contact", exact=True)).to_have_count(1)
+            expect(contacts[1][0].locator("#message-timeline")).not_to_contain_text("Reply to the first contact")
+
+            linked.locator("#link-new > summary").click()
+            expect(linked.locator("#history-saved option")).to_have_count(0)
+            linked.locator("#link-new > summary").click()
+            linked.locator("#link-password").fill(linked_pass)
+            linked.locator("#link-resume").click()
+            linked.locator("#history-target > summary").click()
+            expect(linked.locator("#history-saved option")).to_have_count(2)
+            expect(linked.locator("#history-view")).to_be_empty()
+            linked.locator("#device-text-title").click()
+            linked.locator("#device-text-action").select_option("check_inbox")
+            linked.locator("#device-text-saved").select_option(contacts[1][1])
+            other.check()
+            password.fill(linked_pass)
+            consent.check()
+            linked.locator("#device-text-use-router").click()
+            self.assertTrue(linked.locator("#device-text-router").input_value() == spec)
+            expect(password).to_have_value("")
+            expect(consent).not_to_be_checked()
+            expect(remember).not_to_be_checked()
+            expect(linked.locator("#device-text-messages")).to_be_empty()
+            other.uncheck()
+            expect(linked.locator("#device-text-router")).to_have_value("")
+
+            # Reopen directly into a review of both saved inboxes. No network
+            # check, history sync or pending retry is authorized by selection.
+            linked.locator("#link-new > summary").click()
+            expect(linked.locator("#link-inbox-groups")).to_be_empty()
+            linked.locator("#link-new > summary").click()
+            linked.locator("#link-password").fill(linked_pass)
+            linked.locator("#link-resume").click()
+            saved_group = linked.locator("#link-saved-inboxes")
+            expect(saved_group).to_be_visible()
+            self.assertTrue(spec not in saved_group.inner_text())
+            saved_group.get_by_role("button", name="Review 2 inboxes").click()
+            expect(linked.locator("#device-text-action")).to_have_value("check_inbox")
+            expect(other).to_be_checked()
+            self.assertTrue({linked.locator("#device-text-contact").input_value(), other.input_value()}
+                            == {item[1] for item in contacts})
+            self.assertTrue(linked.locator("#device-text-router").input_value() == spec)
+            expect(password).to_have_value("")
+            expect(consent).not_to_be_checked()
+            expect(remember).not_to_be_checked()
+            expect(linked.locator("#device-text-sync")).not_to_be_checked()
+            expect(linked.locator("#device-text-messages")).to_be_empty()
+            self.assertTrue(linked.locator("#link-new").evaluate("e => e.scrollWidth <= e.clientWidth"))
+
+            stop_destination(sender)
+            sender.close()
+            contact_process.stop()
+            sender = reopen_contact()
+            review_destinations(sender)
+            expect(sender.locator("#device-text-status")).to_contain_text("No active linked devices")
+            sender.locator("#modal-vault [data-close-modal]").click()
+            send(sender, "Regular conversation only")
+            send(contacts[1][0], "Still linked")
+            password.fill(linked_pass)
+            consent.check()
+            linked.locator("#device-text-submit").click()
+            expect(linked.locator("#device-text-status")).to_contain_text("Checked 2 of 2", timeout=16000)
+            expect(rows).to_have_count(2)
+            for page, contact, _ in contacts:
+                row = rows.filter(has=linked.locator("code", has_text=contact))
+                expect(row).to_contain_text("No new texts" if page is contacts[0][0] else "New texts received")
+            _, restored = reopen_original()
+            expect(restored.locator("#message-timeline").get_by_text(
+                "Regular conversation only", exact=True)).to_have_count(1, timeout=20000)
+
+        owner_pass = "original account fixture"
+        peer_pass = "verified contact fixture"
+        linked_pass = "linked desktop fixture"
+        opts = {"executable_path": path} if (path := locate_chromium_executable()) else {}
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(**opts)
+            original, owner = launch("original")
+            owner_id = create(owner, "pilot", owner_pass)
+            if mixed_activity:
+                second_process, second, other_id = verified_peer("second", "sailor")
+            contact_process, peer, peer_id = verified_peer("contact", "diver")
+            if multiple or (phone and not linked_replies) or share_multiple:
+                second_process, second, other_id = verified_peer("second", "sailor")
+            if phone and not linked_replies:
+                third_process, third, offline_id = verified_peer("offline-peer", "shore")
+                third.close()
+                third_process.stop()
+            if recover_history:
+                # Only one of these texts fits in a 12 KiB history page.
+                # After the first export, 13 pages cannot fit in a single
+                # seven-second check with 600 ms between page requests.
+                for contact, label in [(peer_id, "diver"), (other_id, "sailor")]:
+                    for index in range(14):
+                        api(owner, f"dms/{contact}/send", {"body": f"Recovery {label} {index} " + "x" * 6500})
+
+            linked = None
+            if linked_replies:
+                linked_process, linked = launch("linked")
+                linux_key, linux_code = request_linux_link(linked)
+                open_links(owner)
+                owner.locator("#link-owner-request").fill(linux_code)
+                owner.locator("#link-owner-device").fill(linux_key)
+                owner.locator("#link-owner-password").fill(owner_pass)
+                owner.locator("#link-approve button").click()
+                expect(owner.locator("#link-owner-status")).to_contain_text("Approved.")
+                linked.locator("#link-proof").fill(owner.locator("#link-approval-code").input_value())
+                linked.locator("#link-original-id").fill(owner_id)
+                linked.locator("#link-finish-password").fill(linked_pass)
+                linked.locator("#link-finish-copy").click()
+                expect(linked.locator("#history-request-result")).to_be_visible()
+                owner.locator("#modal-vault [data-close-modal]").click()
+            if phone:
+                phone.start(spec)
+                request = phone.step("request")
+                key, code = request["key"], request["code"]
+            else:
+                linked_process, linked = launch("linked")
+                key, code = request_linux_link(linked)
+            open_links(owner)
+            owner.locator("#link-owner-request").fill(code)
+            owner.locator("#link-owner-device").fill(request["device_code"] if phone else key)
+            if phone:
+                expect(owner.locator("#link-owner-groups")).to_have_text(
+                    " ".join(key[i:i + 8] for i in range(0, 64, 8)))
+                owner.locator("#link-device-checked").check()
+            owner.locator("#link-owner-password").fill(owner_pass)
+            owner.locator("#link-approve button").click()
+            expect(owner.locator("#link-owner-status")).to_contain_text("Approved.")
+            proof = owner.locator("#link-approval-code").input_value()
+            if phone:
+                def desktop_qr(page):
+                    return page.locator("#link-owner-qr").evaluate("e => e.toDataURL().split(',')[1]")
+
+                def copy_fields(code, selector):
+                    fields = {"copy": code}
+                    if not phone.camera:
+                        return fields
+                    panel = owner.locator(selector)
+                    count = {1366: 1, 5462: 4, 21846: 16}.get(len(code.removeprefix("WBG-HISTORY-COPY-2:")))
+                    if not count:
+                        expect(panel.locator("details")).to_have_count(0)
+                        return fields
+                    panel.locator("summary").click()
+                    canvas = panel.locator("canvas")
+                    frames = []
+                    for index in range(count):
+                        if index:
+                            panel.get_by_role("button", name="Next part").click()
+                        expect(panel.locator("p")).to_contain_text(
+                            f"Part {index + 1} of {count}" if count > 1 else "Scan encrypted copy")
+                        frames.append(canvas.evaluate("e => e.toDataURL().split(',')[1]"))
+                    self.assertEqual(len(set(frames)), count)
+                    print(f"Checking encrypted copy with {count} QR image(s)", flush=True)
+                    fields["qr"] = frames
+                    return fields
+
+                account_image = None
+                if phone.camera:
+                    phone.step("approval", approval=proof, qr=desktop_qr(owner))
+                    account_toggle = owner.locator("#link-account-source > summary")
+                    account_toggle.click()
+                    expect(owner.locator("#link-owner-qr")).to_be_hidden()
+                    expect(owner.locator("#link-account-source-id")).to_have_text(owner_id)
+                    account_image = owner.locator("#link-account-source-qr").evaluate("e => e.toDataURL().split(',')[1]")
+                update = phone.step("confirm", approval=proof, account=owner_id, qr=account_image,
+                                    first_share=group_renewal, direct_sync=recover_history)
+                if phone.camera:
+                    account_toggle.click()
+                if recover_history:
+                    phone.restart()
+                    request = phone.step("resume_sync_request", key=key, account=owner_id)
+                    self.assertTrue(request["code"] == update["code"])
+                    grant_initial_sync(request["code"], other_id)
+                else:
+                    expect(owner.locator("#link-first-copy code")).to_have_text(key)
+                    owner.locator("#link-first-copy").get_by_role("button", name="Choose what to copy to this device").click()
+                    expect(owner.locator("#link-owner-result")).to_be_hidden()
+                    expect(owner.locator("#history-device")).to_have_value(key)
+                    expect(owner.locator("#history-contact")).to_have_value("")
+                    expect(owner.locator("#history-request")).to_have_value("")
+                    owner.locator("#history-contact").select_option(
+                        "contacts-only" if share_multiple and not miss_signals else peer_id
+                    )
+                    if miss_signals:
+                        # Only the first contact's texts may accompany the second
+                        # name. Leave the third verified contact out entirely.
+                        scopes = owner.locator("#history-choices select")
+                        expect(scopes).to_have_count(2)
+                        for scope in scopes.all():
+                            expect(scope).to_have_value("")
+                            if scope.get_attribute("data-contact") == other_id:
+                                owner.locator("#history-owner-pass").fill(owner_pass)
+                                scope.select_option("name")
+                                expect(owner.locator("#history-owner-pass")).to_have_value("")
+                    elif share_multiple:
+                        # Leave the third verified contact off the phone.
+                        choices = owner.locator("#history-choices input")
+                        expect(choices).to_have_count(3)
+                        for choice in choices.all():
+                            if choice.input_value() in (peer_id, other_id):
+                                choice.check()
+                    owner.locator("#history-request").fill(update["code"])
+                    owner.locator("#history-owner-pass").fill(owner_pass)
+                    owner.locator('button[value="history_export"]').click()
+                    expect(owner.locator("#history-output")).to_be_visible()
+                    request = phone.step("history", key=key,
+                                         multiple=share_multiple, peer=peer_id, other=other_id if share_multiple else None,
+                                         mixed=miss_signals, **copy_fields(owner.locator("#history-copy").input_value(),
+                                                                         "#history-copy-qrs"))
+                    if recover_manual:
+                        # Push the saved recent text beyond the first full export.
+                        for index in range(10):
+                            api(owner, f"dms/{peer_id}/send", {"body": f"Recovery diver {index} " + "x" * 6500})
+                        for phase in ("manual_page", "manual_done"):
+                            owner.locator("#history-contact").select_option(peer_id)
+                            owner.locator("#history-request").fill(request["code"])
+                            owner.locator("#history-full").check()
+                            owner.locator("#history-owner-pass").fill(owner_pass)
+                            owner.locator('button[value="history_export"]').click()
+                            expect(owner.locator("#history-output")).to_be_visible()
+                            phone.step(phase, peer=peer_id, copy=owner.locator("#history-copy").input_value())
+                            if phase == "manual_page":
+                                phone.restart()
+                                resume = phone.step if phone.lab_router else phone.step_without_router
+                                request = resume("resume_manual", key=key, account=owner_id, peer=peer_id)
+                        browser.close()
+                        return
+                    owner.locator("#history-owner > summary").click()
+                    if linked_replies:
+                        exchange_linked_replies()
+                        browser.close()
+                        return
+                    owner.locator("#device-text-title").click()
+                additional = other_id if share_multiple else None
+                # Exercise a larger sealed copy without changing the one-part
+                # directory transfer or the four-part renewal scenario.
+                large_copy = phone.camera and share_multiple and not (
+                    group_renewal or recover_history or recover_expired or recover_setup_pair or miss_signals)
+                if large_copy:
+                    api(owner, f"dms/{peer_id}/send", {"body": "Larger QR transfer " + "z" * 4300})
+                if not recover_history:
+                    submit(owner, "share_history", owner_pass, peer_id, request["code"],
+                           additional=(other_id, offline_id) if recover_expired else additional)
+                shared = copy_fields(handoff(owner), "#device-text-qrs")
+                if large_copy:
+                    self.assertEqual(len(shared["qr"]), 16)
+                phone.step("share", peer=peer_id, other=additional, partial=recover_history,
+                           save_setup=group_renewal or recover_expired or recover_setup_pair, triple=recover_expired,
+                           large_copy=large_copy, **shared)
+                router_image = None
+                if phone.camera and (recover_history or (phone.background_inbox and not share_multiple)):
+                    invitation = owner.locator("#device-text-router-qr")
+                    invitation.locator("summary").click()
+                    self.assertTrue(invitation.locator("code").inner_text() == spec)
+                    expect(invitation.locator("canvas")).to_be_visible()
+                    expect(owner.locator("#device-text-qrs canvas")).to_be_hidden()
+                    router_image = invitation.locator("canvas").evaluate("e => e.toDataURL().split(',')[1]")
+                    owner.locator("#device-text-qrs summary").click()
+                    expect(owner.locator("#device-text-qrs canvas")).to_be_visible()
+                    expect(invitation.locator("canvas")).to_be_hidden()
+                owner.locator("#device-text-title").click()
+                if restore_profile:
+                    exercise_restored_profile()
+                    browser.close()
+                    return
+                if restore_link:
+                    exercise_restored_link()
+                    browser.close()
+                    return
+                if recover_setup_pair:
+                    exercise_setup_pair()
+                    browser.close()
+                    return
+                if recover_expired:
+                    exercise_expiry()
+                    browser.close()
+                    return
+                if recover_history:
+                    chats = {"peer": peer_id, "other": other_id}
+                    phone.step("partial_history", qr=router_image, **chats)
+                    phone.restart()
+                    progress = phone.step("resume_history", key=key, account=owner_id, **chats)
+                    for _ in range(4):
+                        if progress["complete"]:
+                            break
+                        progress = phone.step("continue_history", **chats)
+                    self.assertTrue(progress["complete"], "Shared history did not catch up")
+                    # Keep a signed contact copy pending while a foreground
+                    # check overtakes it. The phone holds no inbox grant.
+                    delayed = phone.step("late_request")
+                    old_name = api(owner, "account/device-link", {
+                        "action": "history_export", "passphrase": owner_pass, "account": owner_id,
+                        "device": key, "request": delayed["code"], "contact": peer_id,
+                        "contacts_only": True, "consent": True,
+                    })["sealed"]
+                    phone.step("wait_changes", **chats)
+                    owner.wait_for_timeout(2000)
+                    api(owner, "contacts/display-name", {
+                        "account_id": owner_id, "contact_id": peer_id, "expected": "diver",
+                        "name": "Dive partner", "reset": False,
+                    })
+                    api(owner, f"dms/{peer_id}/send", {"body": "After catch-up"})
+                    phone.step("late_synced", **chats)
+                    phone.restart()
+                    phone.step("recovery_review", key=key, account=owner_id, copy=old_name, **chats)
+                    # Enter must continue on the middle page, not skip to
+                    # the newest one. The phone has no live inbox grant.
+                    texts = [f"Page boundary {i:02d}" for i in range(101)]
+                    for text in texts:
+                        api(second, f"dms/{owner_id}/send", {"body": text})
+                    deadline = time.monotonic() + 20
+                    while True:
+                        messages = api(owner, f"dms/{other_id}/messages")["messages"]
+                        if set(texts).issubset(m["body"] for m in messages):
+                            break
+                        if time.monotonic() >= deadline:
+                            self.fail("Original desktop did not receive all page boundary texts")
+                        time.sleep(0.25)
+                    phone.step("recovery_group", **chats)
+                    browse = phone.step if phone.lab_router else phone.step_without_router
+                    browse("recovery_done", **chats)
+                    browser.close()
+                    return
+                if not share_multiple:
+                    # Only the second chat has no full-history checkpoint.
+                    # Hold its export until the phone has newer inbox texts.
+                    delayed = phone.step("late_request")
+                    owner.locator("#history-owner > summary").click()
+                    owner.locator("#history-contact").select_option(other_id)
+                    owner.locator("#history-device").fill(key)
+                    owner.locator("#history-request").fill(delayed["code"])
+                    owner.locator("#history-owner-pass").fill(owner_pass)
+                    owner.locator('button[value="history_export"]').click()
+                    expect(owner.locator("#history-output")).to_be_visible()
+                    delayed_copy = owner.locator("#history-copy").input_value()
+                    owner.locator("#history-owner > summary").click()
+                retry_initial = routed_approval and not share_multiple and not phone.lab_router
+                if retry_initial:
+                    # Miss the first request entirely. Keep the same vault and
+                    # pinned router across the restart on each end.
+                    owner.close()
+                    original.stop()
+                phone.background()
+                start_inbox = phone.step_without_router if retry_initial else phone.step
+                first_inbox = start_inbox("resume", key=key, account=owner_id, peer=peer_id, routed=routed_approval,
+                                          other=other_id if group_setup else None, saved_setup=group_renewal)
+                if retry_initial:
+                    phone.restart()
+                    original, owner = reopen_original()
+                    open_links(owner)
+                    owner.locator("#device-text-title").click()
+                    owner.locator("#device-text-action").select_option("review_inbox")
+                    owner.locator("#device-text-select").select_option(peer_id)
+                    owner.locator("#device-text-router").fill(spec)
+                    owner.locator("#device-text-pass").fill(owner_pass)
+                    owner.locator("#device-text-consent").check()
+                    owner.locator("#device-text-submit").click()
+                    expect(owner.locator("#device-text-status")).to_contain_text("No current requests here")
+                    owner.locator("#device-text-title").click()
+                    phone.step("retry_initial", key=key, account=owner_id, peer=peer_id)
+                if group_setup:
+                    second_deadline = time.monotonic() + 15 * 60 + 2
+                if routed_approval:
+                    self.assertEqual(set(first_inbox), {"ok"})
+                else:
+                    inbox_code = first_inbox["code"]
+            else:
+                linked.locator("#link-proof").fill(proof)
+                linked.locator("#link-original-id").fill(owner_id)
+                linked.locator("#link-finish-password").fill(linked_pass)
+                if restart_contact:
+                    linked.locator("#link-sync-options > summary").click()
+                    linked.locator("#link-finish-single").click()
+                else:
+                    linked.locator("#link-finish-only").click()
+                expect(linked.locator("#link-new-status")).to_contain_text("Account link confirmed")
+                if share_multiple:
+                    share_both()
+                    browser.close()
+                    return
+                if multiple:
+                    check_both([(peer, peer_id, "First contact only"), (second, other_id, "Second contact only")])
+                    browser.close()
+                    return
+                if restart_contact or routed_request:
+                    if not restart_contact:
+                        linked.locator("#history-target > summary").click()
+                        linked.locator('#history-receive details:has(button[value="history_catchup"]) > summary').click()
+                        linked.locator("#history-target-pass").fill(linked_pass)
+                        linked.locator('button[value="history_catchup"]').click()
+                    expect(linked.locator("#history-request-result")).to_be_visible()
+                    request = linked.locator("#history-request-code").input_value()
+                    if restart_contact:
+                        self.assertTrue(request.startswith("WBG-CATCHUP-1:"))
+                        expect(linked.locator("#history-target-pass")).to_have_value("")
+                        grant_initial_sync(request)
+                    else:
+                        owner.locator("#device-text-title").click()
+                        submit(owner, "share_history", owner_pass, peer_id, request)
+                    expect(owner.locator("#device-text-output")).to_be_visible()
+                    linked.locator("#history-sealed").fill(owner.locator("#device-text-code").input_value())
+                    linked.locator("#history-target-pass").fill(linked_pass)
+                    linked.locator('button[value="history_import"]').click()
+                    expect(linked.locator("#history-target-status")).to_contain_text("Shared history configured")
+                    expect(linked.locator("#history-view")).to_contain_text("Before linking")
+                    if routed_approval:
+                        choose_from_chat("Set up this inbox", "send_request_inbox", peer_id)
+                    else:
+                        linked.locator("#history-sync").click()
+                        expect(linked.locator("#device-text-action")).to_have_value("sync_history")
+                    expect(linked.locator("#device-text-contact")).to_have_value(peer_id)
+                    expect(linked.locator("#device-text-pass")).to_have_value("")
+                    expect(linked.locator("#device-text-consent")).not_to_be_checked()
+                    if not routed_approval:
+                        owner.locator("#device-text-title").click()
+                else:
+                    linked.locator("#device-text-title").click()
+                submit(linked, "send_request_inbox" if routed_approval else "request_inbox", linked_pass, peer_id)
+                expect(linked.locator("#device-text-output")).to_be_visible()
+                if routed_approval:
+                    expect(linked.locator("#device-text-status")).to_contain_text("Delivery unconfirmed")
+                else:
+                    inbox_code = linked.locator("#device-text-code").input_value()
+            if routed_approval and not phone:
+                review_after_copy()
+            else:
+                owner.locator("#device-text-title").click()
+            if routed_approval:
+                # Never read or enter either fallback code during routed setup.
+                submit(owner, "forward_request_inbox", owner_pass, peer_id, duration="one_day")
+                expect(owner.locator("#device-text-status")).to_contain_text("No matching new inbox request")
+                review_received(owner, owner_pass, peer_id, "forward_request_inbox",
+                                other=other_id if group_setup else None)
+                expect(owner.locator("#device-text-status")).to_contain_text("Delivery unconfirmed")
+                expect(owner.locator("#device-text-input")).to_be_hidden()
+                approval = None
+            else:
+                submit(owner, "approve_inbox", owner_pass, peer_id, inbox_code)
+                approval = handoff(owner)
+            if group_setup:
+                other_approval = None
+            elif phone:
+                other_request = phone.step("second", peer=other_id)["code"]
+                # The signed preview starts at request creation, before approval.
+                second_deadline = time.monotonic() + 15 * 60 + 2
+                submit(owner, "approve_inbox", owner_pass, other_id, other_request)
+                other_approval = handoff(owner)
+            if restart_contact:
+                # The contact has not accepted yet. Review only the original's
+                # local approval without a router, message, or grant code.
+                owner.locator("#link-roster").get_by_role("button", name="Manage device…").click()
+                owner.locator("#link-inbox-approvals").click()
+                expect(owner.locator("#device-text-action")).to_have_value("review_approvals_inbox")
+                self.assertTrue(owner.locator("#device-text-key").input_value() == key)
+                expect(owner.locator("#device-text-router")).to_be_hidden()
+                expect(owner.locator("#device-text-select")).to_be_hidden()
+                expect(owner.locator("#device-text-output")).to_be_hidden()
+                expect(owner.locator("#device-text-pass")).to_have_value("")
+                expect(owner.locator("#device-text-consent")).not_to_be_checked()
+                owner.locator("#device-text-pass").fill(owner_pass)
+                owner.locator("#device-text-consent").check()
+                with owner.expect_response(lambda r: r.url.endswith("/api/v1/desktop/device-inbox")) as captured:
+                    owner.locator("#device-text-submit").click()
+                review = captured.value.json()
+                self.assertEqual(set(review), {"device", "paused", "approvals"})
+                self.assertTrue(review["device"] == key and review["paused"] is False)
+                entry, = review["approvals"]
+                self.assertEqual(set(entry), {"contact", "expires_at"})
+                self.assertTrue(entry["contact"] == peer_id and time.time() + 23 * 3600 < entry["expires_at"])
+                rows = owner.locator("#device-text-messages article")
+                expect(rows).to_have_count(1)
+                self.assertTrue(rows.locator("code").inner_text() == peer_id)
+                expect(rows).to_contain_text("Approved until")
+                expect(rows.locator("button")).to_have_count(0)
+            owner.close()
+            original.stop()
+            accept_inbox(peer, approval)
+            if recover:
+                recover_with_contact()
+                browser.close()
+                return
+            if restore_contact:
+                peer.close()
+                contact_process.stop()
+                database = self.temp_dir / "contact" / "vault.db"
+                backup = self.temp_dir / "contact-copy"
+                shutil.copy2(database, backup)
+                backup.replace(database)
+                peer = reopen_contact()
+                send(peer, "After restoring")
+                submit(linked, "check_inbox", linked_pass, peer_id)
+                expect(linked.locator("#device-text-status")).to_contain_text("No new texts", timeout=16000)
+                expect(linked.locator("#device-text-messages")).not_to_contain_text("After restoring")
+                _, reopened = reopen_original()
+                expect(reopened.locator("#message-timeline").get_by_text("After restoring", exact=True)).to_have_count(
+                    1, timeout=20000,
+                )
+                browser.close()
+                return
+            if not phone and not restart_contact:
+                # No new text from the contact and no original client.
+                submit(linked, "check_inbox", linked_pass, peer_id)
+                expect(linked.locator("#device-text-status")).to_contain_text("You can reply", timeout=16000)
+                if routed_request:
+                    expect(linked.locator("#device-text-messages")).to_contain_text("Before linking")
+                else:
+                    expect(linked.locator("#device-text-messages")).to_be_empty()
+                submit(linked, "reply_inbox", linked_pass, peer_id, "Started on the linked device")
+                expect(linked.locator("#device-text-status")).to_contain_text("Reply delivered", timeout=16000)
+                for page, selector in ((peer, "#message-timeline"), (linked, "#device-text-messages")):
+                    expect(page.locator(selector).get_by_text("Started on the linked device", exact=True)).to_have_count(1)
+            send(peer, "While away")
+            if phone:
+                # For the saved-route run, close the phone before the
+                # second contact accepts. Keep the original desktop off.
+                restart_setup = miss_signals or group_renewal
+                if restart_setup:
+                    setup_pid = phone.stop_for_restart()
+                accept_inbox(second, other_approval)
+                if miss_signals:
+                    retry_signal(second, False)
+                if restart_setup:
+                    phone.resume_after_stop(setup_pid)
+                # The second inbox can start with no new text, even if it already has saved history.
+                phone.step("start", peer=other_id, multiple=share_multiple, restarted=restart_setup,
+                           saved_setup=group_renewal, key=key, account=owner_id, other=peer_id if restart_setup else None)
+                expect(second.locator("#message-timeline").get_by_text(
+                    "Started on the phone", exact=True,
+                )).to_have_count(1)
+                expect(peer.locator("#message-timeline")).not_to_contain_text("Started on the phone")
+                send(second, "Second contact only")
+                phone.background()
+                # A grouped setup check may already have collected the first
+                # text. Reopening must not report that delivery a second time.
+                phone.step("offline", key=key, account=owner_id)
+                phone.background()
+                offline_exchange()
+                phone.step("phone")
+                phone.background()
+                staged_reply = routed_approval and not share_multiple
+                phone.step("batch", key=key, account=owner_id, peer=peer_id, other=other_id,
+                           multiple=share_multiple, arrivals=staged_reply, recovered=restart_setup)
+                phone.step("selected", peer=other_id)
+                expect(second.locator("#message-timeline").get_by_text("For the second contact", exact=True)).to_have_count(1)
+                expect(peer.locator("#message-timeline")).not_to_contain_text("For the second contact")
+                if staged_reply or group_renewal:
+                    phone.restart()
+                    if staged_reply:
+                        phone.step("last_chat", key=key, account=owner_id, peer=other_id, other=peer_id)
+                    phone.step("new_texts", key=key, account=owner_id, peer=peer_id, quick=group_renewal)
+                phone.step("check", peer=peer_id, remember=share_multiple)
+                if not share_multiple:
+                    phone.step("late_import", peer=other_id, copy=delayed_copy)
+            else:
+                submit(linked, "check_inbox", linked_pass, peer_id, sync=restart_contact)
+                expect(linked.locator("#device-text-messages")).to_contain_text("While away", timeout=16000)
+                if restart_contact:
+                    expect(linked.locator("#device-text-status")).to_contain_text("No history update")
+            if phone or restart_contact:
+                peer.close()
+                contact_process.stop()
+            if phone:
+                # A managed mailbox can deliver an earlier submission as soon
+                # as the contact returns. Keep both drafts local until retry.
+                local_draft = staged_reply or phone.background_inbox
+                if share_multiple and not phone.lab_router:
+                    phone.step_without_router("reply", peer=peer_id)
+                else:
+                    phone.step("reply", peer=peer_id, staged=local_draft)
+                phone.restart()
+                phone.step("pending", key=key, account=owner_id, peer=peer_id, other=other_id,
+                           remember=share_multiple, staged=local_draft)
+            else:
+                linked.set_viewport_size({"width": 375, "height": 812})
+                linked.locator("#device-text-reply-here").get_by_role("button", name="Reply in this chat").click()
+                expect(linked.locator("#device-text-contact")).to_have_value(peer_id)
+                expect(linked.locator("#device-text-router")).to_have_value(spec)
+                expect(linked.locator("#device-text-pass")).to_have_value("")
+                expect(linked.locator("#device-text-consent")).not_to_be_checked()
+                linked.locator("#device-text-input").fill("From the second device")
+                thread = linked.locator("#device-text-thread")
+                expect(thread).to_be_visible()
+                expect(thread.get_by_text("While away", exact=True)).to_have_count(1)
+                self.assertTrue(thread.evaluate("el => el.scrollWidth <= el.clientWidth"))
+                linked.locator("#device-text-pass").fill(linked_pass)
+                linked.locator("#device-text-consent").check()
+                linked.locator("#device-text-submit").click()
+                expect(thread).to_be_hidden()
+                expect(linked.locator("#device-text-thread-messages")).to_be_empty()
+                status = "Reply pending" if restart_contact else "Reply delivered"
+                expect(linked.locator("#device-text-status")).to_contain_text(status, timeout=16000)
+            if phone or restart_contact:
+                peer = reopen_contact()
+                if phone:
+                    send(peer, "While replies are queued")
+                    phone.step("receive_only", peer=peer_id, remember=share_multiple, other=other_id)
+                    for held in ("From the second device", "After offline restart"):
+                        expect(peer.locator("#message-timeline")).not_to_contain_text(held)
+                    phone.step("retry", peer=peer_id, remember=share_multiple, other=other_id)
+                    phone.restart()
+                    phone.step("confirmed", key=key, account=owner_id, peer=peer_id, remember=share_multiple)
+                else:
+                    # Restart with an unconfirmed reply. The directory can
+                    # select the original retry, never replay it on unlock.
+                    linked.close()
+                    linked_process.stop()
+                    linked_process, linked = launch("linked")
+                    linked.set_viewport_size({"width": 375, "height": 812})
+                    inbox_requests = []
+
+                    def count_inbox_request(request):
+                        if request.method == "POST" and request.url.endswith("/api/v1/desktop/device-inbox"):
+                            inbox_requests.append(True)
+
+                    linked.on("request", count_inbox_request)
+                    expect(linked.locator("#gate-vault-discovery")).to_contain_text("Saved device link found")
+                    expect(linked.locator("#link-password")).to_be_focused()
+                    expect(linked.locator("#link-password")).to_have_value("")
+                    linked.locator("#link-password").fill(linked_pass)
+                    linked.locator("#link-resume").click()
+                    title = linked.locator("#device-text-title")
+                    expect(title).to_contain_text("Reply pending")
+                    title.click()
+                    replies = linked.locator("#device-text-unconfirmed")
+                    expect(replies.locator("code")).to_have_text(peer_id)
+                    expect(replies).not_to_contain_text("From the second device")
+                    self.assertTrue(replies.evaluate("el => el.scrollWidth <= el.clientWidth"))
+                    replies.get_by_role("button", name="Select for retry").click()
+                    pending = read_saved(peer_id)
+                    expect(pending).not_to_contain_text("Reply from this device")
+                    choose_from_chat("Review pending reply", "check_inbox", peer_id)
+                    expect(linked.locator("#device-text-action")).to_have_value("check_inbox")
+                    expect(linked.locator("#device-text-contact")).to_have_value(peer_id)
+                    for field in ("router", "pass", "input"):
+                        expect(linked.locator("#device-text-" + field)).to_have_value("")
+                    expect(linked.locator("#device-text-consent")).not_to_be_checked()
+                    # The router may already have delivered the old packet.
+                    # Only an explicit submission may start a new check here.
+                    self.assertEqual(len(inbox_requests), 0)
+                    linked.locator("#device-text-router").fill(spec)
+                    linked.locator("#device-text-pass").fill(linked_pass)
+                    linked.locator("#device-text-consent").check()
+                    linked.locator("#device-text-submit").click()
+                    expect(linked.locator("#device-text-status")).to_contain_text("Reply delivered", timeout=16000)
+                    self.assertEqual(len(inbox_requests), 1)
+                    linked.remove_listener("request", count_inbox_request)
+                    expect(title).not_to_contain_text("Reply pending")
+                    expect(replies.locator("article")).to_have_count(0)
+            expect(peer.locator("#message-timeline").get_by_text("From the second device", exact=True)).to_have_count(1)
+            if phone:
+                expect(peer.locator("#message-timeline").get_by_text("After offline restart", exact=True)).to_have_count(1)
+                expect(peer.locator("#message-timeline")).not_to_contain_text("Remove before retry")
+                expect(peer.locator("#message-timeline")).not_to_contain_text("Original follow-up draft")
+                expect(peer.locator("#message-timeline")).not_to_contain_text("Original first draft")
+                expect(second.locator("#message-timeline")).not_to_contain_text("After offline restart")
+
+            reopened_process, reopened = reopen_original()
+            if not phone and not restart_contact:
+                expect(reopened.locator("#message-timeline").get_by_text(
+                    "Started on the linked device", exact=True,
+                )).to_have_count(1, timeout=20000)
+            if phone:
+                expect(second.locator("#message-timeline")).not_to_contain_text("From the second device")
+                reopened.locator("#contacts-list").get_by_text("sailor", exact=True).click()
+                for message in ("Started on the phone", "Second contact only", "For the second contact"):
+                    expect(reopened.locator("#message-timeline").get_by_text(message, exact=True)).to_have_count(
+                        1, timeout=20000,
+                    )
+                expect(reopened.locator("#message-timeline")).not_to_contain_text("From the second device")
+                if share_multiple:
+                    send(reopened, "Second chat from desktop")
+                reopened.locator("#contacts-list").get_by_text("diver", exact=True).click()
+                expect(reopened.locator("#message-timeline")).not_to_contain_text("Started on the phone")
+                expect(reopened.locator("#message-timeline")).not_to_contain_text("For the second contact")
+            expected = ["While away", "From the second device"]
+            if phone:
+                expected.extend(["While replies are queued", "After offline restart"])
+            for message in expected:
+                expect(reopened.locator("#message-timeline").get_by_text(message, exact=True)).to_have_count(
+                    1, timeout=20000,
+                )
+                expect(peer.locator("#message-timeline").get_by_text(message, exact=True)).to_have_count(1)
+            # Only the original account can identify a verified outgoing
+            # copy. Both ends hold the same message ID after catch-up.
+            origin = "Sent from a linked device"
+            for message in expected:
+                card = reopened.locator("#message-timeline .msg-card").filter(has_text=message)
+                linked_reply = message in ("From the second device", "After offline restart")
+                expect(card.get_by_text(origin, exact=True)).to_have_count(int(linked_reply))
+            expect(peer.locator("#message-timeline").get_by_text(origin, exact=True)).to_have_count(0)
+            if phone:
+                expect(reopened.locator("#message-timeline")).not_to_contain_text("Remove before retry")
+                expect(reopened.locator("#message-timeline")).not_to_contain_text("Original follow-up draft")
+                expect(reopened.locator("#message-timeline")).not_to_contain_text("Original first draft")
+            # A text sent on the original desktop can reach the linked
+            # profile only through the separate history grant.
+            if phone or restart_contact:
+                send(reopened, "From the original desktop")
+            if phone:
+                if share_multiple:
+                    phone.step("sync_both", peer=peer_id, other=other_id, saved_setup=group_renewal)
+                    phone.restart()
+                    phone.step("review_history", key=key, account=owner_id, peer=peer_id, other=other_id)
+                else:
+                    phone.step("sync", peer=peer_id)
+                    # Exercise a name-only update through the original desktop.
+                    # No new DM, new grant or activation of the other chat.
+                    if not reopened.locator("#tab-btn-security").is_visible():
+                        reopened.locator("#btn-toggle-inspector").click()
+                    reopened.locator("#tab-btn-security").click()
+                    reopened.locator("#contact-name-panel > summary").click()
+                    expect(reopened.locator("#contact-name-id")).to_have_text(peer_id)
+                    expect(reopened.locator("#contact-name-original")).to_have_text("diver")
+                    reopened.locator("#contact-name-input").fill("Dive partner")
+                    reopened.locator("#contact-name-save").click()
+                    expect(reopened.locator("#conv-title")).to_have_text("Dive partner")
+                    expect(reopened.locator("#sec-conv-trust")).to_contain_text("Verified Shield")
+                    phone.step("renamed", peer=peer_id, other=other_id)
+                    phone.restart()
+                    phone.step("reopen_name", key=key, account=owner_id, peer=peer_id, other=other_id)
+                    reopened.locator("#contact-name-reset").click()
+                    expect(reopened.locator("#conv-title")).to_have_text("diver")
+                if share_multiple:
+                    phone.step("combined_wait", peer=peer_id)
+                    # The ordinary inbox check must already have finished.
+                    time.sleep(9)
+                send(reopened, "Catch up during check")
+                phone.step("combined", peer=peer_id, reset_name=not share_multiple, waiting=share_multiple)
+            elif restart_contact:
+                view = linked.locator("#device-text-messages")
+                status = linked.locator("#device-text-status")
+                submit(linked, "sync_history", linked_pass, peer_id)
+                expect(status).to_contain_text("History is up to date", timeout=16000)
+                expect(view).to_contain_text("From the original desktop")
+                send(reopened, "Catch up during check")
+                submit(linked, "check_inbox", linked_pass, peer_id, sync=True)
+                expect(status).to_contain_text("History is up to date", timeout=16000)
+                for message in ("While away", "From the second device", "From the original desktop", "Catch up during check"):
+                    expect(view.get_by_text(message, exact=True)).to_have_count(1)
+                open_links(reopened)
+                reopened.locator("#device-text-title").click()
+                submit(reopened, "stop_history", owner_pass, peer_id)
+                expect(reopened.locator("#device-text-status")).to_contain_text("Stopped sharing history")
+                reopened.locator("#modal-vault [data-close-modal]").click()
+                send(reopened, "After withdrawal")
+                submit(linked, "sync_history", linked_pass, peer_id)
+                expect(status).to_contain_text("No history update", timeout=16000)
+                expect(view).not_to_contain_text("After withdrawal")
+                submit(linked, "disconnect_history", linked_pass, peer_id)
+                expect(status).to_contain_text("History disconnected")
+                submit(linked, "sync_history", linked_pass, peer_id)
+                expect(status).to_contain_text("No history shared")
+                expect(view).to_contain_text("From the original desktop")
+            if phone or not restart_contact:
+                # Replace the active short inbox with a day grant while the
+                # old chat still exists. Exercise both ways to confirm.
+                if phone:
+                    if group_renewal:
+                        phone.step("renew_group", key=key, account=owner_id, peer=peer_id, other=other_id,
+                                   duration=renewal_duration)
+                    elif routed_request:
+                        # No owner is listening on the first attempt. Neither
+                        # request may reach this fixture as a private code.
+                        reopened.close()
+                        reopened_process.stop()
+                        first = phone.step("send_renewal", peer=peer_id, duration=renewal_duration, keep=keep_reply)
+                        self.assertEqual(set(first), {"ok", "deadline"})
+                        phone.restart()
+                        reopened_process, reopened = reopen_original()
+                        retry = phone.step("resend_renewal", key=key, account=owner_id,
+                                           peer=peer_id, deadline=first["deadline"],
+                                           duration=renewal_duration, keep=keep_reply)
+                        self.assertEqual(retry, first)
+                    else:
+                        request = phone.step("renew", peer=peer_id, duration=renewal_duration)["code"]
+                    if routed_renewal:
+                        # No one has approved this request. A check must
+                        # time out without deleting or accepting the draft.
+                        if not group_renewal:
+                            phone.step("await_approval", peer=peer_id)
+                        previous_pid = phone.stop_for_restart()
+                    else:
+                        phone.background()
+                else:
+                    if routed_request:
+                        read_saved(peer_id)
+                        choose_from_chat("Renew this inbox", "send_renewal_inbox", peer_id)
+                        submit(linked, "send_renewal_inbox", linked_pass, peer_id, duration=renewal_duration)
+                        expect(linked.locator("#device-text-status")).to_contain_text("Delivery unconfirmed")
+                        expect(linked.locator("#device-text-output")).to_be_visible()
+                    else:
+                        submit(linked, "renew_inbox", linked_pass, peer_id, duration=renewal_duration)
+                        expect(linked.locator("#device-text-output")).to_be_visible()
+                        # A missing shared route must preserve code approval.
+                        submit(linked, "send_renewal_inbox", linked_pass, peer_id, duration=renewal_duration)
+                        expect(linked.locator("#device-text-status")).to_contain_text("Could not send")
+                        request = handoff(linked)
+                    expect(linked.locator("#device-text-pending article")).to_have_count(1)
+                    if routed_request:
+                        renewing = read_saved(peer_id)
+                        expect(renewing).not_to_contain_text("Reply from this device")
+                        choose_from_chat("Check for confirmation", "fetch_inbox", peer_id)
+                    linked.close()
+                    linked_process.stop()
+                open_links(reopened)
+                reopened.locator("#device-text-title").click()
+                if routed_request:
+                    submit(reopened, "approve_renewal_inbox", owner_pass, peer_id, duration=mismatch)
+                    expect(reopened.locator("#device-text-status")).to_contain_text("No matching renewal")
+                    expect(reopened.locator("#device-text-input")).to_be_hidden()
+                    # Keep the staged request across an original desktop
+                    # restart, with no private request code available.
+                    reopened.close()
+                    reopened_process.stop()
+                    reopened_process, reopened = reopen_original()
+                    open_links(reopened)
+                    reopened.locator("#device-text-title").click()
+                    approval_action = "forward_renewal_inbox" if routed_approval else "approve_renewal_inbox"
+                    if routed_approval:
+                        if group_renewal:
+                            review_received(reopened, owner_pass, other_id, approval_action, renewal_duration)
+                            expect(reopened.locator("#device-text-status")).to_contain_text("Delivery unconfirmed")
+                        review_received(reopened, owner_pass, peer_id, approval_action, renewal_duration)
+                    else:
+                        submit(reopened, approval_action, owner_pass, peer_id, duration=renewal_duration)
+                else:
+                    submit(reopened, "approve_inbox", owner_pass, peer_id, request, duration=renewal_duration)
+                if routed_approval:
+                    expect(reopened.locator("#device-text-status")).to_contain_text("Delivery unconfirmed")
+                    expect(reopened.locator("#device-text-output")).to_be_visible()
+                    expect(reopened.locator("#device-text-input")).to_be_hidden()
+                else:
+                    replacement = handoff(reopened)
+                reopened.close()
+                reopened_process.stop()
+                open_links(peer)
+                if not peer.locator("#device-text[open]").count():
+                    peer.locator("#device-text-title").click()
+                if routed_renewal:
+                    if routed_approval:
+                        # Never read the fallback code. Refuse the wrong
+                        # duration and keep the approval across a restart.
+                        submit(peer, "accept_received_inbox", peer_pass, owner_id, duration=mismatch)
+                        expect(peer.locator("#device-text-status")).to_contain_text("No matching renewal ready")
+                        expect(peer.locator("#device-text-input")).to_be_hidden()
+                        expect(peer.locator("#device-text-output")).to_be_hidden()
+                        peer.close()
+                        contact_process.stop()
+                        peer = reopen_contact()
+                        open_links(peer)
+                        peer.locator("#device-text-title").click()
+                        review_received(peer, peer_pass, owner_id, "accept_received_inbox", renewal_duration)
+                    else:
+                        submit(peer, "deliver_inbox", peer_pass, owner_id, replacement, duration=renewal_duration)
+                    expect(peer.locator("#device-text-status")).to_contain_text("Renewal accepted")
+                    expect(peer.locator("#device-text-output")).to_be_visible()
+                else:
+                    submit(peer, "replace_inbox", peer_pass, owner_id, replacement, duration=renewal_duration)
+                    handoff(peer)  # Lose the first confirmation and recover it.
+                    submit(peer, "replace_inbox", peer_pass, owner_id, replacement, duration=renewal_duration)
+                    confirmation = handoff(peer)
+                peer.locator("#modal-vault [data-close-modal]").click()
+                if group_renewal:
+                    open_links(second)
+                    if not second.locator("#device-text[open]").count():
+                        second.locator("#device-text-title").click()
+                    review_received(second, peer_pass, owner_id, "accept_received_inbox", renewal_duration)
+                    expect(second.locator("#device-text-status")).to_contain_text("Renewal accepted")
+                    second.locator("#modal-vault [data-close-modal]").click()
+                    send(second, "Second inbox renewed")
+                if routed_renewal:
+                    # A real text supersedes the setup signal. It must not
+                    # displace the confirmation or be lost while listening.
+                    send(peer, "After renewal")
+                    if miss_signals:
+                        peer.close()
+                        contact_process.stop()
+                        peer = reopen_contact()
+                        retry_signal(peer, True)
+                if phone:
+                    identity = dict(key=key, account=owner_id, peer=peer_id, other=other_id)
+                    if routed_renewal:
+                        # The phone was stopped for approval, acceptance and
+                        # enqueue. Never give the driver a confirmation code.
+                        phone.resume_after_stop(previous_pid)
+                        if group_renewal:
+                            phone.step("fetch_group", **identity)
+                        else:
+                            phone.step("fetch_renewal", keep=keep_reply, **identity)
+                            if miss_signals:
+                                phone.step("hold_renewed", peer=peer_id)
+                                expect(peer.locator("#message-timeline")).not_to_contain_text("Kept across renewal")
+                    else:
+                        phone.step("finish", copy=confirmation, **identity)
+                else:
+                    # Resume after both the original and the linked app have
+                    # stopped. The reminder never supplies authority itself.
+                    _, linked = launch("linked")
+                    linked.set_viewport_size({"width": 375, "height": 812})
+                    expect(linked.locator("#gate-vault-discovery")).to_contain_text("Saved device link found")
+                    expect(linked.locator("#link-password")).to_be_visible()
+                    linked.locator("#link-password").fill(linked_pass)
+                    linked.locator("#link-resume").click()
+                    expect(linked.locator("#link-new-status")).to_contain_text("pending renewal")
+                    linked.locator("#device-text-title").click()
+                    pending = linked.locator("#device-text-pending")
+                    expect(pending.locator("code")).to_have_text(peer_id)
+                    self.assertTrue(pending.evaluate("el => el.scrollWidth <= el.clientWidth"))
+                    label = "Check for confirmation" if routed_renewal else "Finish renewal"
+                    pending.get_by_role("button", name=label).click()
+                    expect(linked.locator("#device-text-action")).to_have_value(
+                        "fetch_inbox" if routed_renewal else "finish_inbox",
+                    )
+                    expect(linked.locator("#device-text-contact")).to_have_value(peer_id)
+                    for field in ("router", "pass", "input"):
+                        expect(linked.locator("#device-text-" + field)).to_have_value("")
+                    expect(linked.locator("#device-text-consent")).not_to_be_checked()
+                    linked.locator("#device-text-router").fill(spec)
+                    if routed_renewal:
+                        expect(linked.locator("#device-text-input")).to_be_hidden()
+                    else:
+                        linked.locator("#device-text-input").fill(confirmation)
+                    linked.locator("#device-text-pass").fill(linked_pass)
+                    linked.locator("#device-text-consent").check()
+                    linked.locator("#device-text-submit").click()
+                    expect(linked.locator("#device-text-status")).to_contain_text("Renewal confirmed", timeout=16000)
+                    expect(pending.locator("article")).to_have_count(0)
+                if not routed_renewal:
+                    send(peer, "After renewal")
+                if phone:
+                    if group_renewal:
+                        phone.step("renewed_group", peer=peer_id, other=other_id, key=key, account=owner_id)
+                    else:
+                        phone.step("renewed", peer=peer_id, keep=keep_reply)
+                    if keep_reply:
+                        expect(peer.locator("#message-timeline").get_by_text(
+                            "Kept across renewal", exact=True)).to_have_count(1)
+                        expect(second.locator("#message-timeline")).not_to_contain_text("Kept across renewal")
+                    if phone.background_inbox and not share_multiple:
+                        # The confirmed reply requests the single-chat schedule.
+                        if phone.camera:
+                            phone.step("prepare_reply_scan", peer=peer_id)
+                        phone.step("schedule", peer=peer_id, afterReply=True, qr=router_image)
+                    else:
+                        phone.step("respond", peer=peer_id)
+                else:
+                    submit(linked, "check_inbox", linked_pass, peer_id)
+                    for message in ("While away", "From the second device", "After renewal"):
+                        expect(linked.locator("#device-text-messages").get_by_text(message, exact=True)).to_have_count(
+                            1, timeout=16000,
+                        )
+                    submit(linked, "reply_inbox", linked_pass, peer_id, "Renewed reply")
+                    expect(linked.locator("#device-text-status")).to_contain_text("Reply delivered", timeout=16000)
+                expect(peer.locator("#message-timeline").get_by_text("Renewed reply", exact=True)).to_have_count(1)
+            if phone:
+                if phone.background_inbox:
+                    another = other_id if share_multiple else None
+                    if another:
+                        phone.step("schedule", peer=peer_id, other=another)
+                    send(peer, "While the phone was closed")
+                    if another:
+                        send(second, "Second sealed copy")
+                    phone.reopen_sealed_copy(key, owner_id, peer_id, another,
+                                             after_alert=lambda: send(peer, "After the first alert"))
+                    if another:
+                        expect(peer.locator("#message-timeline")).not_to_contain_text("Held during background checks")
+                reopened_process, reopened = reopen_original()
+                exchanges = ["While away", "From the second device", "After renewal", "Renewed reply"]
+                if keep_reply:
+                    exchanges.append("Kept across renewal")
+                if group_renewal:
+                    expect(reopened.locator("#message-timeline")).not_to_contain_text("Second inbox renewed")
+                    reopened.locator("#contacts-list").get_by_text("sailor", exact=True).click()
+                    expect(reopened.locator("#message-timeline").get_by_text(
+                        "Second inbox renewed", exact=True)).to_have_count(1, timeout=20000)
+                    expect(reopened.locator("#message-timeline")).not_to_contain_text("Renewed reply")
+                    reopened.locator("#contacts-list").get_by_text("diver", exact=True).click()
+                    notice = stop_destination(second)
+                    second.locator("#modal-vault [data-close-modal]").click()
+                    phone.step("stop_inbox", peer=peer_id, other=other_id, notice=notice)
+                    phone.restart()
+                    phone.step("stopped_inbox", key=key, account=owner_id, peer=peer_id, other=other_id)
+                if phone.background_inbox:
+                    exchanges.append("While the phone was closed")
+                    if phone.repeat_check:
+                        exchanges.append("After the first alert")
+                for message in exchanges:
+                    expect(reopened.locator("#message-timeline").get_by_text(message, exact=True)).to_have_count(
+                        1, timeout=20000,
+                    )
+                if phone.background_inbox and share_multiple:
+                    expect(reopened.locator("#message-timeline")).not_to_contain_text("Held during background checks")
+                    if phone.background_second_only:
+                        expect(reopened.locator("#message-timeline")).not_to_contain_text("Second sealed copy")
+                        reopened.locator("#contacts-list").get_by_text("sailor", exact=True).click()
+                        expect(reopened.locator("#message-timeline").get_by_text(
+                            "Second sealed copy", exact=True)).to_have_count(1, timeout=20000)
+                        expect(reopened.locator("#message-timeline")).not_to_contain_text("While the phone was closed")
+                        reopened.locator("#contacts-list").get_by_text("diver", exact=True).click()
+                        print("Checking both owner chats passed", flush=True)
+                if not share_multiple and not phone.background_inbox:
+                    # Fill exactly one local page after the small conversation.
+                    # The phone can then prove the boundary without rechecking the inbox.
+                    for index in range(50):
+                        api(reopened, f"dms/{peer_id}/send", {"body": f"Saved text {index:02d}"})
+                    phone.step("saved_pages", peer=peer_id)
+                if expire_reply:
+                    second.close()
+                    second_process.stop()
+                    reopened.close()
+                    reopened_process.stop()
+                    phone.step("queue_expiry", peer=other_id, review=review_expiry)
+                    print("Waiting for the second inbox to expire with a pending reply", flush=True)
+                    if review_expiry:
+                        # The driver socket times out after 90 seconds. Check
+                        # the visible draft without renewing the inbox.
+                        while second_deadline - time.monotonic() > 60:
+                            time.sleep(45)
+                            phone.step("review_open")
+                        time.sleep(max(0, second_deadline - time.monotonic()))
+                        phone.step("review_cleared")
+                        previous = phone.stop_for_restart()
+                    else:
+                        previous = phone.stop_for_restart()
+                        time.sleep(max(0, second_deadline - time.monotonic()))
+                    _, reopened = reopen_original()
+                    phone.resume_after_stop(previous)
+                    phone.step("expired_reply", key=key, account=owner_id, peer=other_id, other=peer_id)
+                open_links(reopened)
+                reopened.locator("#link-roster button").click()
+                self.assertTrue(reopened.locator("#link-revoke-id").inner_text() == key)
+                reopened.locator("#link-revoke-password").fill(owner_pass)
+                reopened.locator("#link-revoke-submit").click()
+                expect(reopened.locator("#link-owner-status")).to_contain_text("Revoked on this account")
+                if share_multiple:
+                    # No notice or QR goes to the phone until the sync locks it.
+                    phone.step("sync_lock", peer=peer_id, key=key)
+                phone.step("revoke", notice=reopened.locator("#link-approval-code").input_value(),
+                           qr=desktop_qr(reopened))
+                phone.background()
+                phone.step("revoked", key=key)
+            browser.close()
+
     def test_reconnect_to_original_vault_from_a_fresh_browser(self) -> None:
         """Only the trusted host retains the vault. No account state is copied."""
         try:

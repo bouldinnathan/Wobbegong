@@ -3,6 +3,10 @@
 //! `DoubleRatchetSession`), honest 4-stage DM receipts, `outbox_journal` worker, and
 //! 64 KiB encrypt-before-transfer media replication.
 
+mod device_link;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod device_text;
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs::File;
@@ -112,13 +116,19 @@ mod media_fetch;
 mod membership;
 #[cfg(feature = "android-app")]
 #[path = "mobile_mail.rs"]
-mod mobile_mail;
+pub(crate) mod mobile_mail;
 #[path = "mobile_media.rs"]
 pub(crate) mod mobile_media;
+#[cfg(feature = "android-inbox-lab")]
+pub use mobile_mail::copy_linked_mailbox;
 #[cfg(feature = "android-app")]
 pub use mobile_mail::{MobileMailboxResult, copy_mobile_mailbox};
+#[cfg(target_os = "linux")]
+pub(crate) mod device_sync;
 #[path = "network.rs"]
 mod network;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) use network::device_relay;
 #[cfg(feature = "android-app")]
 pub use network::{check_mobile_mailbox, mobile_mailbox_target};
 #[path = "node_links.rs"]
@@ -177,6 +187,7 @@ pub(crate) struct UnlockedRuntime {
     pub(crate) discord_archives_changed: watch::Sender<()>,
     pub(crate) account_id: AccountId,
     pub(crate) account_id_str: String,
+    local_device_id: [u8; 32],
     media_preference_scope: Option<[u8; 16]>,
     pub(crate) alias: String,
     pub(crate) identity: IdentityKeyPair,
@@ -313,6 +324,7 @@ impl UnlockedRuntime {
     ) -> Result<AccountSummary> {
         Ok(AccountSummary {
             account_id: self.account_id_str.clone(),
+            local_device_id: Some(hex::encode(self.local_device_id)),
             alias: self.alias.clone(),
             identity_pk: self.descriptor.to_wbg0_string()?,
             media_preference_scope: self.media_preference_scope.map(hex::encode),
@@ -412,6 +424,9 @@ pub(crate) struct DaemonCore {
     replica_staging: StdMutex<ReplicaStaging>,
     media_limit_reload: StdMutex<()>,
     mobile_media: Option<mobile_media::MobileMedia>,
+    #[cfg(feature = "android-inbox-lab")]
+    pub(crate) linked_mail:
+        std::sync::OnceLock<tokio::sync::mpsc::Sender<Vec<zeroize::Zeroizing<[u8; 48]>>>>,
     pub(crate) attachment_transfer_slot: Semaphore,
     pub(crate) relay_repair_notify: Notify,
     offline_saves: offline_saves::SaveWorker,
@@ -558,6 +573,8 @@ impl DaemonCore {
             mobile_media: config
                 .mobile_media_controls
                 .then(|| mobile_media::MobileMedia::new(config.media_relay_limit.unwrap_or(1))),
+            #[cfg(feature = "android-inbox-lab")]
+            linked_mail: std::sync::OnceLock::new(),
             config,
             overlay,
             dht,
@@ -1883,21 +1900,24 @@ impl DaemonCore {
                 local_seq_floor: 1,
                 created_at_ms: unix_ms(),
             };
-            let vault = VaultDb::create_initialized(
+            let vault = VaultDb::create_initialized_with_device(
                 &self.config.data_dir,
                 req.passphrase.as_bytes(),
                 &account,
                 &initial_prekeys,
+                Some(&identity),
             )?;
             Arc::new(vault)
         };
         self.existing_vault_seen.store(true, Ordering::Relaxed);
+        let local_device_id = vault.local_device_id(&identity)?;
 
         // A missing local preference disables automatic saving. It must
         // never prevent the user from opening the vault.
         let media_preference_scope = vault.media_preference_scope().ok();
         let runtime = UnlockedRuntime {
             members: Arc::clone(&self.members),
+            local_device_id,
             media_preference_scope,
             vault,
             session_lifetime: watch::channel(()).0,
@@ -1961,6 +1981,7 @@ impl DaemonCore {
         Ok(AccountActivationResponse {
             account: AccountSummary {
                 account_id: account_id_str,
+                local_device_id: Some(hex::encode(local_device_id)),
                 alias,
                 identity_pk,
                 media_preference_scope: media_preference_scope.map(hex::encode),
@@ -2108,6 +2129,10 @@ impl DaemonCore {
 
         let (parsed_bundle, identity) =
             checked_identity(&local.account_id, &local.identity_seed_or_keys_blob)?;
+        let local_device_id = vault.local_device_id(&identity).map_err(|err| match err {
+            VaultError::CorruptVault(_) => DaemonError::InvalidVault,
+            other => other.into(),
+        })?;
         let descriptor = identity.descriptor();
         let account_id = descriptor.account_id();
         let account_id_str = account_id.to_wbg0_string();
@@ -2183,6 +2208,7 @@ impl DaemonCore {
         let media_preference_scope = vault.media_preference_scope().ok();
         let runtime = UnlockedRuntime {
             members: Arc::clone(&self.members),
+            local_device_id,
             media_preference_scope,
             // An unreadable preference must not block recovery. Settings
             // and automatic uploads still check the saved table directly.
@@ -2231,6 +2257,7 @@ impl DaemonCore {
 
         Ok(AccountSummary {
             account_id: account_id_str,
+            local_device_id: Some(hex::encode(local_device_id)),
             alias: local.alias.clone(),
             identity_pk,
             media_preference_scope: media_preference_scope.map(hex::encode),
@@ -4091,6 +4118,7 @@ impl DaemonCore {
         let view = ContactView {
             contact_id: inviter_id_str,
             alias: chosen_alias,
+            display_name: None,
             safety_code: pair_safety,
             verified: false,
             identity_pk: prekey_bundle.identity.to_wbg0_string()?,
@@ -4261,7 +4289,9 @@ impl DaemonCore {
                     },
                 );
                 let _ = Self::save_runtime_bundle(rt);
-                (contact_record_to_view(&existing)?, None)
+                let mut view = contact_record_to_view(&existing)?;
+                view.display_name = rt.vault.contact_display_name(&existing.contact_id)?;
+                (view, None)
             } else {
                 rt.private_route = my_fresh_route;
                 let (shared_root, x3dh_header) = x3dh_initiate(&rt.identity, &prekey_bundle)?;
@@ -4499,6 +4529,7 @@ impl DaemonCore {
         let view = ContactView {
             contact_id: responder_id_str,
             alias,
+            display_name: None,
             safety_code: pair_safety,
             verified: false,
             identity_pk: responder_desc.to_wbg0_string()?,
@@ -4543,10 +4574,13 @@ impl DaemonCore {
         let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
         let rows = rt.vault.list_contacts()?;
         let removed_contacts = rt.vault.removed_dm_contacts()?;
+        let mut names = rt.vault.contact_display_names()?;
         let mut contacts = Vec::with_capacity(rows.len());
         for row in rows {
             if !removed_contacts.contains_key(&row.contact_id) {
-                contacts.push(contact_record_to_view(&row)?);
+                let mut view = contact_record_to_view(&row)?;
+                view.display_name = names.remove(&row.contact_id);
+                contacts.push(view);
             }
         }
         Ok(ContactsListResponse {
@@ -4572,6 +4606,37 @@ impl DaemonCore {
                 separate_contacts: rt.vault.relay_separate_contacts()?,
             },
         })
+    }
+
+    pub(crate) async fn set_contact_display_name(
+        &self,
+        req: crate::types::ContactNameRequest,
+    ) -> Result<ContactView> {
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        let changed = || {
+            DaemonError::Conflict("The account or contact changed. Reopen the conversation.".into())
+        };
+        if req.account_id != rt.account_id_str {
+            return Err(changed());
+        }
+        if req.reset != req.name.is_empty() {
+            return Err(DaemonError::InvalidInput(
+                "Choose a display name or reset it.".into(),
+            ));
+        }
+        let name = (!req.reset).then_some(req.name.as_str());
+        if !rt
+            .vault
+            .set_contact_display_name(&req.contact_id, &req.expected, name)?
+        {
+            return Err(changed());
+        }
+        let record = rt.vault.get_contact(&req.contact_id)?.ok_or_else(changed)?;
+        let mut view = contact_record_to_view(&record)?;
+        view.display_name = rt.vault.contact_display_name(&req.contact_id)?;
+        self.emit_event("contact_updated", json!({"contact": &view}));
+        Ok(view)
     }
 
     pub(crate) async fn set_dm_retention(
@@ -4711,7 +4776,9 @@ impl DaemonCore {
                 .vault
                 .get_contact(req.contact_id.trim())?
                 .ok_or_else(|| DaemonError::NotFound(req.contact_id.clone()))?;
-            contact_record_to_view(&updated)?
+            let mut view = contact_record_to_view(&updated)?;
+            view.display_name = rt.vault.contact_display_name(&updated.contact_id)?;
+            view
         };
 
         self.emit_event("contact_updated", json!({ "contact": view }));
@@ -6468,13 +6535,22 @@ impl DaemonCore {
             let Some(rt) = guard.as_ref() else {
                 return Ok(());
             };
+            #[cfg(target_os = "linux")]
+            if !self.managed_mesh() && !self.network.offline() && !self.network.strict() {
+                // Retry failed preparation independently of ordinary chats.
+                let _ = rt.vault.prepare_device_notices(
+                    &rt.identity,
+                    now_ms,
+                    &crate::device_chat::Envelopes,
+                );
+            }
             (
                 rt.vault.due_outbox_entries(horizon_ms)?,
                 Arc::clone(&rt.vault),
             )
         };
 
-        // Preserve insertion order for each target even after a long outage.
+        // Preserve DM order for each target even after a long outage.
         let mut by_target = HashMap::new();
         let mut batches: Vec<Vec<OutboxEntry>> = Vec::new();
         for entry in due_entries {
@@ -6484,6 +6560,8 @@ impl DaemonCore {
                 && !entry.entry_id.starts_with("ack-2:")
                 && !entry.entry_id.starts_with("ack-3:")
                 && !entry.entry_id.starts_with("del:")
+                && !entry.entry_id.starts_with("device-sync:")
+                && !entry.entry_id.starts_with("device-notice:")
             {
                 continue;
             }
@@ -6495,16 +6573,32 @@ impl DaemonCore {
             batches[index].push(entry);
         }
 
+        for entries in &mut batches {
+            // A stale device should not keep access behind a long DM backlog.
+            if entries
+                .iter()
+                .any(|e| e.entry_id.starts_with("device-notice:"))
+            {
+                entries.sort_by_key(|e| !e.entry_id.starts_with("device-notice:"));
+            }
+        }
         let mut retries = stream::iter(batches)
             .map(|entries| self.flush_outbox_target(&vault_arc, entries, now_ms, pass))
             .buffer_unordered(MAX_ACTIVE_OUTBOX_TARGETS);
-        let mut first_error = None;
-        while let Some(result) = retries.next().await {
-            if let Err(error) = result {
-                first_error.get_or_insert(error);
+        let primary = async {
+            let mut first_error = None;
+            while let Some(result) = retries.next().await {
+                if let Err(error) = result {
+                    first_error.get_or_insert(error);
+                }
             }
-        }
-        first_error.map_or(Ok(()), Err)
+            first_error.map_or(Ok(()), Err)
+        };
+        #[cfg(target_os = "linux")]
+        let (result, _) = tokio::join!(primary, self.flush_device_inboxes(&vault_arc));
+        #[cfg(not(target_os = "linux"))]
+        let result = primary.await;
+        result
     }
 
     async fn outbox_attempt_is_current(
@@ -6611,6 +6705,15 @@ impl DaemonCore {
                     message,
                     ..
                 } => {
+                    // Sync packets never use the general push fallback or a
+                    // carrier success as confirmation of account storage.
+                    if let AppMessage::DeviceSync { payload } = message {
+                        #[cfg(target_os = "linux")]
+                        self.flush_device_copy(vault_arc, &entry, payload).await?;
+                        #[cfg(not(target_os = "linux"))]
+                        drop(payload);
+                        continue;
+                    }
                     // Retry only a deletion issued by this DM's author for
                     // this recipient. Space deletions keep their own rules.
                     let dm_retraction = if let AppMessage::DeleteTombstoneFrame {
@@ -6827,6 +6930,24 @@ impl DaemonCore {
             return Ok(());
         }
         match message {
+            AppMessage::DeviceText { payload } => {
+                #[cfg(target_os = "linux")]
+                self.accept_inbox_text(&payload).await?;
+                #[cfg(not(target_os = "linux"))]
+                drop(payload);
+            }
+            AppMessage::DeviceHistory { payload } => {
+                #[cfg(target_os = "linux")]
+                self.answer_device_history(&payload).await?;
+                #[cfg(not(target_os = "linux"))]
+                drop(payload);
+            }
+            AppMessage::DeviceSync { payload } => {
+                #[cfg(target_os = "linux")]
+                self.accept_device_copy(&payload).await?;
+                #[cfg(not(target_os = "linux"))]
+                drop(payload);
+            }
             AppMessage::DmRouteUpdate {
                 sender_id,
                 signed_record,
@@ -8017,6 +8138,12 @@ impl DaemonCore {
                 .to_string(),
             retry_pending,
             retry_held: false,
+            sent_from_linked_device: vault.sent_from_linked_device(rec)?,
+            // Match linked history for both ordinary and linked texts. The desktop
+            // already has the ID. It only needs a short prefix for display ties.
+            dm_tie_order: (rec.scope_kind == MessageScopeKind::Dm
+                && rec.message_id.starts_with("dm-"))
+            .then(|| hex::encode(&blake3::hash(rec.message_id.as_bytes()).as_bytes()[..8])),
             reactions,
             deleted: rec.deleted,
             created_at_ms: rec.created_at_ms,
@@ -9053,6 +9180,7 @@ fn contact_record_to_view(rec: &ContactRecord) -> Result<ContactView> {
     Ok(ContactView {
         contact_id: rec.contact_id.clone(),
         alias: rec.alias.clone(),
+        display_name: None,
         safety_code: rec.safety_code.clone(),
         verified: rec.verified,
         identity_pk: desc.to_wbg0_string()?,

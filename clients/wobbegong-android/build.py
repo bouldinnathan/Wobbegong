@@ -2,7 +2,9 @@
 """Build a debug APK or a versioned, publisher-signed Android trial APK."""
 
 import argparse
+import base64
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -11,6 +13,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -35,6 +38,54 @@ TRIAL_PACKAGE = "org.wobbegong.android.trial"
 BUILD_INVENTORY = "assets/wobbegong-build.json"
 STORE_PASSWORD = "WBG_ANDROID_STORE_PASSWORD"
 KEY_PASSWORD = "WBG_ANDROID_KEY_PASSWORD"
+LAB_ROUTER_ENV = "WBG_ANDROID_INBOX_LAB_ROUTER"
+QR_VERSION = "3.5.4"
+QR_SHA256 = "71de5d89341b5fcf5dd89da7f44e84d825d0e084cdf3ec77c9abe26b0f0ceb13"
+QR_SIZE = 610364
+
+
+def qr_core(staging):
+    """Stage only the pinned ZXing Core bytes. Never execute a mutable cache entry."""
+    name = f"core-{QR_VERSION}.jar"
+    cached = ROOT / "target/android-deps" / name
+    if cached.is_file():
+        with cached.open("rb") as stream:
+            data = stream.read(QR_SIZE + 1)
+    else:
+        url = f"https://repo.maven.apache.org/maven2/com/google/zxing/core/{QR_VERSION}/{name}"
+        with urllib.request.urlopen(url, timeout=30) as response:
+            data = response.read(QR_SIZE + 1)
+    if len(data) != QR_SIZE or hashlib.sha256(data).hexdigest() != QR_SHA256:
+        raise ValueError("ZXing Core failed the pinned size or SHA-256 check")
+    jar = staging / name
+    with jar.open("xb") as dest:
+        dest.write(data)
+    return jar
+
+
+def lab_router(path, abis, trial):
+    if path is None:
+        return None
+    if trial or abis != ["x86_64"]:
+        raise ValueError("--lab-router requires a debug build with only --abi x86_64")
+    try:
+        with path.open("rb") as source:
+            pin = source.read(129).removesuffix(b"\n").decode("ascii")
+        match = re.fullmatch(r"([0-9.]+):([1-9][0-9]{0,4})#([A-Za-z0-9_-]{43})", pin)
+        if match and int(match[2]) <= 65535:
+            address = ipaddress.IPv4Address(match[1])
+            key = base64.urlsafe_b64decode(match[3] + "=")
+            if (any(address in ipaddress.IPv4Network(net) for net in
+                    ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+                    and any(key) and base64.urlsafe_b64encode(key).decode().rstrip("=") == match[3]):
+                return pin
+    except (ValueError, OSError):
+        pass
+    raise ValueError("Expected one private IPv4:port#key router pin in the lab file")
+
+
+def lab_router_digest(pin):
+    return hashlib.sha256(pin.encode("ascii")).hexdigest() if pin else None
 
 
 def validate_trial(args):
@@ -169,11 +220,14 @@ def need(path):
     return path
 
 
-def build_engine(abi, toolchain, target_dir, jobs, ui_sha256, source_commit):
+def build_engine(abi, toolchain, target_dir, jobs, ui_sha256, source_commit, lab_pin=None):
     target = ABIS[abi]
     linker = need(toolchain / f"{target}{MIN_API}-clang")
     variable = target.replace("-", "_")
     env = dict(os.environ)
+    env.pop(LAB_ROUTER_ENV, None)
+    if lab_pin:
+        env[LAB_ROUTER_ENV] = lab_pin
     env[f"CARGO_TARGET_{variable.upper()}_LINKER"] = str(linker)
     env[f"CARGO_TARGET_{variable.upper()}_RUSTFLAGS"] = "-C link-arg=-Wl,-z,max-page-size=16384"
     env[f"CC_{variable}"] = str(linker)
@@ -187,7 +241,8 @@ def build_engine(abi, toolchain, target_dir, jobs, ui_sha256, source_commit):
         env[SOURCE_COMMIT_ENV] = source_commit
     packages = cargo_build_packages([
         "cargo", "build", "--locked", "--release", "--no-default-features",
-        "--features", "android-app", "-p", "wbg-daemon", "--bin", "wobbegong-android",
+        "--features", "android-inbox-lab" if lab_pin else "android-app",
+        "-p", "wbg-daemon", "--bin", "wobbegong-android",
         "--target", target, "--target-dir", target_dir, "--jobs", str(jobs),
     ], root=ROOT, env=env)
     return target_dir / target / "release/wobbegong-android", packages
@@ -220,6 +275,7 @@ def main():
     parser.add_argument("--abi", choices=ABIS, action="append", help="repeat to combine ABIs; default: both")
     default_jobs = max(1, min(8, int((os.cpu_count() or 1) * 0.8)))
     parser.add_argument("--jobs", type=int, default=default_jobs)
+    parser.add_argument("--lab-router", type=Path, help="private router pin file for the disposable x86-64 emulator")
     parser.add_argument("--trial-version", help="build a signed trial release, for example 0.1.3")
     parser.add_argument("--version-code", type=int, help="unique, increasing Android update number")
     parser.add_argument("--previous-trial-apk", type=Path, help="also check against the last published trial APK")
@@ -231,6 +287,7 @@ def main():
     passwords = {name: os.environ.pop(name, "") for name in (STORE_PASSWORD, KEY_PASSWORD)}
     try:
         trial = validate_trial(args)
+        lab_pin = lab_router(args.lab_router, args.abi, trial)
     except ValueError as problem:
         parser.error(str(problem))
     if trial:
@@ -278,13 +335,17 @@ def main():
         "compile_sdk": SDK_API,
         "build_tools": BUILD_TOOLS,
         "ndk": NDK,
+        "zxing_core": {"version": QR_VERSION, "sha256": QR_SHA256},
     }
     if trial:
         build_info.update(package_name=TRIAL_PACKAGE, version_name=args.trial_version, version_code=args.version_code,
                           signer_sha256=args.cert_sha256.lower())
+    if lab_pin:
+        build_info["lab_router_sha256"] = lab_router_digest(lab_pin)
     source_commit = source_revision if tracked_changes is None else None
     engines = {
-        abi: build_engine(abi, toolchain, target_dir, args.jobs, ui_sha256, source_commit) for abi in abis
+        abi: build_engine(abi, toolchain, target_dir, args.jobs, ui_sha256, source_commit, lab_pin)
+        for abi in abis
     }
     builds = {ABIS[abi]: packages for abi, (_, packages) in engines.items()}
     with tempfile.TemporaryDirectory(dir=output) as scratch:
@@ -305,12 +366,14 @@ def main():
                                       args.trial_version, args.version_code)
         run(aapt, "link", "-I", android_jar, "--manifest", manifest,
             "-o", base_apk, resources)
-        run("javac", "--release", "8", "-classpath", android_jar, "-d", classes,
+        core = qr_core(staging)
+        run("javac", "--release", "8", "-classpath", os.pathsep.join(map(str, [android_jar, core])), "-d", classes,
             *sorted((APP / "src").rglob("*.java")))
-        run(d8, "--lib", android_jar, "--min-api", str(MIN_API), "--output", dex,
+        run(d8, "--lib", android_jar, "--min-api", str(MIN_API), "--output", dex, core,
             *sorted(classes.rglob("*.class")))
         with zipfile.ZipFile(base_apk, "a", compression=zipfile.ZIP_DEFLATED) as apk:
             apk.write(dex / "classes.dex", "classes.dex")
+            apk.write(ROOT / "licensing/rc-zip/LICENSE-APACHE", "assets/licenses/ZXing-Apache-2.0.txt")
             apk.writestr(BUILD_INVENTORY, json.dumps(build_info, sort_keys=True) + "\n")
             for abi, (engine, _) in engines.items():
                 engine_data = engine.read_bytes()
@@ -332,7 +395,8 @@ def main():
                 "--ks-key-alias", "androiddebugkey", "--out", signed_apk, aligned_apk)
             run(apksigner, "verify", "--verbose", signed_apk)
         suffix = "universal" if len(abis) == len(ABIS) else abis[0]
-        destination = output / (TRIAL_NAME if trial else f"wobbegong-android-test-{revision}-{suffix}.apk")
+        channel = "lab" if lab_pin else "test"
+        destination = output / (TRIAL_NAME if trial else f"wobbegong-android-{channel}-{revision}-{suffix}.apk")
         with zipfile.ZipFile(signed_apk) as apk:
             entries = [entry for entry in apk.infolist() if not entry.is_dir()]
             payload = {entry.filename: apk.read(entry) for entry in entries}
@@ -342,7 +406,13 @@ def main():
         for abi in abis:
             name = f"lib/{abi}/libwobbegong.so"
             native_imports[name] = (ABIS[abi], read_native_imports(payload[name], reader))
+        qr_ref = f"pkg:maven/com.google.zxing/core@{QR_VERSION}"
+        qr = {"type": "library", "group": "com.google.zxing", "name": "core",
+              "version": QR_VERSION, "bom-ref": qr_ref, "purl": qr_ref,
+              "hashes": [{"alg": "SHA-256", "content": QR_SHA256}],
+              "licenses": [{"license": {"id": "Apache-2.0"}}]}
         sbom = write_sbom(signed_apk, destination.name, source_revision, builds, root=ROOT,
+                          dex_libraries=[qr],
                           ui_assets=assets, payload=payload, native_imports=native_imports,
                           modified=tracked_changes is not None)
         if source_state() != original_source or read_ui_assets() != assets:

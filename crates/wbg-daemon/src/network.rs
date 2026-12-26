@@ -82,6 +82,123 @@ fn read_preferences(dir: &Path) -> Result<Preferences> {
     Ok(serde_json::from_slice(&data)?)
 }
 
+// The emulator fixture has no need for general experimental remote transport.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn emulator_router(spec: &str) -> bool {
+    cfg!(all(
+        target_os = "android",
+        target_arch = "x86_64",
+        feature = "android-inbox-lab"
+    )) && option_env!("WBG_ANDROID_INBOX_LAB_ROUTER") == Some(spec)
+}
+
+#[cfg(feature = "android-inbox-lab")]
+pub(super) fn linked_mail_router(dir: &Path) -> Result<RouteHop> {
+    let spec = option_env!("WBG_ANDROID_INBOX_LAB_ROUTER")
+        .filter(|spec| emulator_router(spec))
+        .ok_or(DaemonError::RemoteTransportDisabled)?;
+    phone_inbox_router(dir, spec)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn require_unmanaged_client(dir: &Path) -> Result<()> {
+    use crate::{config, mesh_access};
+    let forbidden = || DaemonError::RemoteTransportDisabled;
+    match open_local_setting_for_read(&dir.join(config::PROFILE_ROLE_FILENAME), 16) {
+        Ok(file) => {
+            let mut role = String::new();
+            file.take(17).read_to_string(&mut role)?;
+            if role != "client\n" {
+                return Err(forbidden());
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    for name in [mesh_access::FILE, mesh_access::REQUIRED] {
+        if !matches!(std::fs::symlink_metadata(dir.join(name)), Err(e) if e.kind()==io::ErrorKind::NotFound)
+        {
+            return Err(forbidden());
+        }
+    }
+    Ok(())
+}
+
+/// A live device grant only authorizes one manually pinned, numeric router.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn device_relay(dir: &Path, spec: &str) -> Result<RouteHop> {
+    use crate::config;
+    use std::net::{Ipv4Addr, SocketAddrV4};
+    require_unmanaged_client(dir)?;
+    let forbidden = || DaemonError::RemoteTransportDisabled;
+    let prefs = read_preferences(dir)?;
+    let relay = RouteHop::from_peer_spec(spec)?;
+    let addr = relay
+        .addr
+        .parse::<SocketAddrV4>()
+        .map_err(|_| forbidden())?;
+    let saved = read_saved_relays(dir)?;
+    if prefs.strict
+        || prefs.mode == Mode::Offline
+        || relay.hop_pk == [0; 32]
+        || addr.port() == 0
+        || spec != relay.to_peer_spec()
+        || !(*addr.ip() == Ipv4Addr::LOCALHOST
+            || (addr.ip().is_private()
+                && (cfg!(all(target_os = "linux", feature = "experimental-remote"))
+                    || emulator_router(spec))))
+        || (prefs.mode != Mode::Automatic && !saved.iter().any(|s| s == spec))
+        || config::saved_relay_at(&saved, &relay.addr).is_some_and(|s| s != spec)
+        || super::router_controls::RouterControls::load(dir)?
+            .blocked
+            .contains_key(&relay.hop_pk)
+    {
+        return Err(forbidden());
+    }
+    Ok(relay)
+}
+
+// A linked phone has no unlocked account or configured remote router.
+// Only a dedicated emulator build can add one exact private router.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(super) fn phone_inbox_router(dir: &Path, spec: &str) -> Result<RouteHop> {
+    if read_preferences(dir)? != Preferences::default()
+        || !(spec.starts_with("127.0.0.1:") || emulator_router(spec))
+    {
+        return Err(DaemonError::RemoteTransportDisabled);
+    }
+    device_relay(dir, spec)
+}
+
+// Only a confirmed link in the private Android UI can change these settings.
+// Returning to the default must never reconnect a saved router, lift a
+// strict policy or overwrite a pending change from another profile.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(super) fn save_link_mode(dir: &Path, to_offline: bool) -> Result<()> {
+    require_unmanaged_client(dir)?;
+    let phone = Preferences::default();
+    let offline = Preferences {
+        mode: Mode::Offline,
+        strict: false,
+    };
+    let (expected, next) = if to_offline {
+        (phone, offline)
+    } else {
+        if !read_saved_relays(dir)?.is_empty() {
+            return Err(DaemonError::Forbidden("saved routers".into()));
+        }
+        (offline, phone)
+    };
+    let saved = read_preferences(dir)?;
+    if saved == next {
+        return Ok(());
+    }
+    if saved != expected {
+        return Err(DaemonError::Forbidden("existing network settings".into()));
+    }
+    write_atomic_0600(&dir.join(SETTINGS), &serde_json::to_vec(&next)?)
+}
+
 #[cfg(feature = "android-app")]
 pub(super) fn mobile_mailbox_inputs(
     dir: &Path,
@@ -207,6 +324,11 @@ impl NetworkState {
 
     pub(super) fn offline(&self) -> bool {
         self.active.mode == Mode::Offline
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(super) fn default_phone_mode(&self) -> bool {
+        self.active == Preferences::default()
     }
 
     pub(super) fn saved_only(&self) -> bool {

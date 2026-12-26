@@ -763,6 +763,206 @@ code,
   gap: 10px;
 }
 
+.device-link {
+  margin-block: 12px;
+  padding: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.device-link summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.device-link canvas {
+  display: block;
+  width: min(100%, 260px);
+  margin: 12px auto;
+  image-rendering: pixelated;
+}
+.device-link canvas.encrypted-copy {
+  width: min(100%, 580px, 65vh);
+}
+#link-account-source[open] ~ #link-owner-result,
+#link-device-source[open] ~ #link-new-qr {
+  display: none;
+}
+#link-device-groups, #link-owner-groups {
+  display: block;
+  overflow-wrap: normal;
+  white-space: normal;
+  word-spacing: .45em;
+  line-height: 1.8;
+}
+#link-owner-groups:empty {
+  display: none;
+}
+#link-id-review code {
+  display: block;
+  margin-bottom: 8px;
+}
+.device-link .field-input {
+  width: 100%;
+  min-width: 0;
+}
+.device-link textarea {
+  font-family: monospace;
+  resize: vertical;
+}
+.device-link .btn {
+  white-space: normal;
+}
+.device-link li {
+  margin-block: 10px;
+}
+#device-text-messages article > bdi {
+  display: block;
+}
+.device-link li .btn {
+  display: block;
+  margin-block-start: 4px;
+}
+.device-link details {
+  margin-block: 14px;
+  padding-block: 10px;
+  border-block: 1px solid var(--border-subtle);
+}
+#device-text-thread {
+  overflow-wrap: anywhere;
+  margin-block-end: 10px;
+}
+#device-text-thread-messages {
+  max-height: min(16rem, 32vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-block: 6px;
+}
+#link-matches,
+#link-waiting-inboxes,
+#link-unfinished-chats,
+#link-expired-replies,
+#link-history-groups,
+#link-inbox-groups,
+#device-text-approved-list,
+#history-approved-list,
+#device-text-unconfirmed,
+#device-text-pending {
+  max-height: 14rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#device-text-reply-here,
+#device-text-messages .opened-chat-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#device-text-router {
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+#device-text-router-qr code,
+#device-text-router-saved {
+  display: block;
+  overflow-wrap: anywhere;
+  margin-block: 6px;
+}
+#link-matches code,
+#device-text-unconfirmed code,
+#device-text-approved-list code,
+#history-approved-list code,
+#device-text-messages article code,
+#device-text-pending code {
+  display: block;
+  white-space: normal;
+}
+#link-matches article,
+#link-waiting-inboxes article,
+#link-unfinished-chats article,
+#link-expired-replies article,
+#link-history-groups article,
+#link-inbox-groups article,
+#device-text-approved-list article,
+#history-approved-list article,
+#device-text-unconfirmed article,
+#device-text-pending article,
+#device-text-thread-messages article,
+#device-text-messages article,
+#history-view article {
+  margin-block: 8px;
+  border-inline-start: 3px solid var(--border-strong);
+  padding-inline-start: 10px;
+  text-align: start;
+}
+#device-text-thread-messages article.outgoing,
+#device-text-messages article.outgoing,
+#history-view article.outgoing {
+  border-color: var(--text-info);
+}
+#device-text-messages article.new-text,
+#history-view article.new-text {
+  border-color: var(--accent-emerald);
+  scroll-margin-block: 24px;
+}
+#device-text-messages article.new-text small,
+#history-view article.new-text small {
+  font-weight: 700;
+}
+#device-text-thread-messages article p,
+#device-text-messages article p,
+#history-view article p {
+  white-space: pre-wrap;
+  margin: 2px 0;
+}
+#device-text select,
+#history-saved,
+#history-contact {
+  max-width: 100%;
+}
+#device-text-others,
+#device-text-read-single-row,
+#history-more {
+  min-width: 0;
+  border: 1px solid var(--border-subtle);
+}
+#device-text-read-single-row label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding-block: 4px;
+  cursor: pointer;
+}
+#device-text-read-single-row input {
+  flex-shrink: 0;
+  min-height: 0;
+}
+#device-text-choices,
+#device-text-background-choices,
+#history-choices {
+  max-height: 14rem;
+  overflow: auto;
+}
+#device-text-choices label,
+#device-text-background-choices label,
+#history-choices label {
+  display: block;
+  padding-block: 6px;
+  overflow-wrap: anywhere;
+}
+#device-text-choices code,
+#device-text-background-choices code,
+#history-choices code {
+  display: block;
+  padding-inline-start: 1.5rem;
+}
+.device-link [role="status"]:empty {
+  display: none;
+}
 .gate-vault-discovery {
   margin: 0 0 12px;
   padding: 8px 10px;

@@ -476,8 +476,7 @@ impl DaemonCore {
         rt.check_mesh_route(&peer_id, &route).ok()?;
         rt.vault
             .remember_verified_dm_route(&peer_id, entry.seq, bytes)
-            .ok()?;
-        rt.vault.wake_dm_outbox(&peer_id).ok()
+            .ok()
     }
 
     async fn reachable_dm_entry(&self, relays: &[RouteHop], route: &PrivateRoute) -> bool {
@@ -639,10 +638,13 @@ impl DaemonCore {
                 })
                 .filter(|(_, route, _)| rt.check_mesh_route(peer_id, route).is_ok())
                 .max_by_key(|(seq, _, _)| *seq)?;
-            if seq > cache_seq {
-                rt.vault
+            if seq > cache_seq
+                && rt
+                    .vault
                     .remember_verified_dm_route(peer_id, seq, cbor)
-                    .ok()?;
+                    .ok()?
+            {
+                self.outbox_notify.notify_one();
             }
             route
         };
