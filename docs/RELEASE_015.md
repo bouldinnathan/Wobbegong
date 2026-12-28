@@ -17,7 +17,7 @@ physical-device checks. Publishing Linux does not complete those checks.
 - [x] SHIP-02 [released] Build the Linux desktop, router and headless tools. Verify two separately approved inboxes on the release binaries with the original device offline.
 - [x] SHIP-03 [released] Sign the release record, APT and pacman packages and stable update notices. Preserve previous withdrawal history.
 - [x] SHIP-04 [released] Publish the tagged release and check that the live APT, pacman and portable channels offer the same revision.
-- [ ] SHIP-05 Publish the checked one-paste commands, upgrade instructions and known limits on main and dev.
+- [x] SHIP-05 [released] Publish the checked one-paste commands, upgrade instructions and known limits on main and dev.
 
 | View | Dashboard label | Steps in order |
 | --- | --- | --- |
