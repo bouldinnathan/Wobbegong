@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-28T20:37:25Z",
+  "updated_at": "2026-12-28T20:51:39Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "MOB-07 · Lab 131484b2687d passed on stock Android 15 as owner, contact and linked phone. After 15-minute expiry and restarts, two private inboxes recovered with the original closed for messaging. Each contact saw only its own reply once. Finish inbox setup shortcut passed UI checks, awaits APK. Lab 3aa0ef60b34f passed Android and GrapheneOS on separate emulator hosts. Shared-host second approval failure unexplained. Physical ARM64 and independent 24-hour delivery remain open."
+      "note": "Linux 0.1.5-1 supports an experimental linked profile. Two approved contacts delivered with the original closed on local loopback. Android Lab 131484b2687d recovered two private inboxes after expiry and restarts on stock Android 15. Separate emulator hosts passed. Shared-host approval, physical ARM64, independent 24-hour delivery, Android signing and recovery remain open."
     },
     {
       "id": "B-02",
@@ -85,7 +85,7 @@
       "milestone": "PRODUCTION",
       "title": "Complete independent security review and production hardening",
       "status": "in_progress",
-      "note": "The public 0.1.4-3 Linux release includes signed system and stable portable notices and a signed release record. Renew or replace both notices before 2027-01-20 at 18:06 UTC. Preview remains private. Independent review and production hardening remain open."
+      "note": "Linux 0.1.5-1 has a signed release record, package feeds and stable notices. Renew or replace both notices before 2027-01-27 20:49 UTC. Android distribution, independent review and production hardening remain open."
     },
     {
       "id": "P-02",

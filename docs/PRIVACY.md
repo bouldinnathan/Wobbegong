@@ -7,18 +7,19 @@ anonymity: IP addresses, account identifiers, timing, traffic volume, packet
 size, service relationships, and endpoint behavior can still be identifying.
 
 <a id="what-linux-v013-ships"></a>
+<a id="what-linux-v014-ships"></a>
 
-## What Linux v0.1.4 ships
+## What Linux v0.1.5 ships
 
-The [experimental Linux release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.4)
-uses revision `0.1.4-3` from `100fcc32a20d` for signed native packages
-and the portable desktop. Use a trusted LAN or VPN and non-sensitive
-conversations. Independent review is still open. Earlier candidates with
-the same version name lack some of these protections.
+The [experimental Linux release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.5)
+uses revision `0.1.5-1` from [`e52bd96a292b`](https://github.com/bouldinnathan/Wobbegong/commit/e52bd96a292b6d36709d26dd60c83dcd2a951f6d)
+for signed native packages and the portable desktop. Use a trusted LAN or
+VPN and non-sensitive conversations. Independent review is still open.
 
 | Area | Behavior and limits |
 | --- | --- |
 | Browser access | Pairing uses a one-use ticket or code, an HTTP-only cookie and a second credential scoped to the tab's origin. Session storage must be available. A fresh tab may require pairing again. Keep the UI on loopback. |
+| [Linked devices](#linked-device-preview) | An optional link gives a fresh profile its own device key. Contacts, text history and inbox access require separate choices. Keep the original vault for recovery. |
 | Routing | Desktop and headless clients reconnect to approved routers after unlock. Automatic mode can look for nearby routers on UDP 19410. A host without a port uses TCP 19410. Check the first fingerprint independently. Routers see peer addresses, timing and traffic sizes. Keep listeners on trusted networks. |
 | Contact verification | Compare safety codes separately. The default lets you send to unverified contacts with a warning. Requiring verified contacts blocks new outgoing DMs and attachments to unverified contacts. Changing this setting does not recall a message already submitted. Direct calls are disabled in the packages. |
 | Delivery | **Stored remotely** means a router reported saving encrypted mail. Only a recipient receipt confirms delivery. The router can evict old frames at 512 per destination, 1,024 destinations or 64 MiB overall. After 30 days without an enqueue to a destination, the entire idle queue expires. A busy queue has no individual 30-day deadline. |
@@ -31,8 +32,39 @@ the same version name lack some of these protections.
 | Updates | Online update checks reveal the requesting IP and timing to the distribution service. Signed update restrictions can persist in the Linux user's installer state outside the chat vault. A portable installation can also leave browser data on the host. |
 
 See the [media guide](MEDIA.md) and [Linux instructions](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md).
-The Android trial and the longer-term [privacy principles](#privacy-principles)
-have separate scopes.
+The Android trial is internal. There is no public APK. The longer-term
+[privacy principles](#privacy-principles) describe the project’s goals.
+
+## Linked-device preview
+
+Use disposable accounts. A paired browser uses the host's vault and
+device ID. To [link a separate profile](../clients/wobbegong-secure/README.md#link-a-second-device-in-the-app-preview),
+give it its own passphrase. Compare the full device ID on both screens
+before approving it and confirm the original account ID on the new device.
+Keep setup codes private. A copied vault reuses a device identity and
+prevents separate revocation.
+
+Linking alone copies no chats. You can share names and account IDs,
+[copy selected recent texts](../clients/wobbegong-secure/README.md#copy-selected-text-history)
+or authorize ongoing history updates for an eligible verified conversation.
+Recent copies include timestamps and direction. They exclude attachments,
+embeds and expiring messages. Saved texts remain readable offline and can
+miss later edits or deletions. History alone grants no permission to send.
+
+To [receive and reply while the original is off](../clients/wobbegong-secure/README.md#receive-ordinary-texts-while-the-desktop-is-off),
+use the Linux desktop launcher and a pinned router at `127.0.0.1`.
+This limit applies to live linked traffic in the public build. The
+original device and the verified contact must approve each inbox within
+15 minutes. Access lasts 15 minutes by default, or up to 24 hours and
+15 minutes from the request. It never renews automatically. Sending a
+copy of linked replies to another approved device requires separate
+consent. The router sees connection addresses and timing.
+
+If you lose a device, [revoke its link](../clients/wobbegong-secure/README.md#revoke-a-device-link)
+on the original and check which contacts still need the signed notice.
+A contact that misses the notice can keep sending to that inbox until
+expiry. An offline device can still show saved messages. Revocation
+cannot remotely erase copies, exports or older backups.
 
 ## Discovery and router links
 

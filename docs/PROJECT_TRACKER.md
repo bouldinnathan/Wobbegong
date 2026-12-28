@@ -51,8 +51,8 @@ keeps the original 22 checks for Linux v0.1.2 as new daily tasks are added.
 
 These examples show alternative actions. Enter the one that matches the
 actual result in a second terminal. Give multiple IDs to update a batch.
-Commit the change to the plan with the work. The watcher reads task states
-from that file. It never infers them from code, tests or release tags.
+Commit the checklist change with the work. The watcher reads task states
+from the two Markdown checklists. It never infers them from code, tests or release tags.
 
 Each task has one current state. An unchecked box means open, optionally
 tagged `[implemented]` or `[blocked]` after its ID. A checked box means

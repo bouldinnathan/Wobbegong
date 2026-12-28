@@ -203,7 +203,9 @@ Do not run duplicate vaults or roll back a stale copy. That can reuse message
 keys or undo deletions. A router cannot reset a passphrase or supply the vault.
 The separate native recovery tools use a different account format.
 
-### Local device ID in development builds
+<a id="local-device-id-in-development-builds"></a>
+
+### Local device ID in Linux v0.1.5
 
 Open **Inspector → Security → Account identity and public key** to see
 the local device ID. Select it to copy the full ID. The client creates a
@@ -218,7 +220,8 @@ Use a separate device request to try the link preview.
 
 ### Link a second device in the app preview
 
-Use development builds and a disposable account. An approval records a
+Use Linux v0.1.5 or the private Android build with a disposable account.
+An approval records a
 device key. The linked app still needs the original device for account
 recovery and regular chat. The [Linux inbox preview](#receive-ordinary-texts-while-the-desktop-is-off)
 can receive new texts and reply from the desktop app or a terminal after
@@ -226,8 +229,9 @@ separate approval.
 A second browser paired to the same running host shares that host's vault
 and device ID.
 
-1. On a **fresh installation** with no vault, open **Use an existing
-   account on this device** above the account forms. Set a separate
+1. On a **fresh installation** with no vault, open **Link device**.
+   Earlier builds call this **Use an existing account on this device**.
+   Set a separate
    device passphrase, repeat it in the first-time setup field and
    select **Create device request**. In newer private Linux and Android
    builds, Enter moves from the first field to confirmation. Press Enter
@@ -2682,8 +2686,10 @@ or [shared history router](#remember-a-shared-history-router) for the selected c
 #### Set up the linked inbox in the Linux app
 
 Launch each profile through the regular Linux desktop launcher. A manually
-paired browser cannot use the inbox. On one test machine, use a different
-profile directory for each launch and the same pinned router for all three.
+paired browser cannot use the inbox. Public v0.1.5 linked inboxes require
+a router pinned to `127.0.0.1`. Try this on one test machine with different
+profile directories and the same pinned router for all three profiles.
+Ordinary desktop DMs still support approved remote routers.
 
 ```sh
 wobbegong --data-dir /path/to/profile --no-relay-discovery --relay '127.0.0.1:port#key'

@@ -1,12 +1,18 @@
 # Platform support
 
-The [public Linux v0.1.4 installer](../README.md) supports x86-64 Ubuntu
+The [public Linux v0.1.5 installer](../README.md) supports x86-64 Ubuntu
 24.04 and 26.04, Debian 13, Arch Linux and Manjaro. Signed APT and pacman
 packages and the [portable desktop](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#portable-desktop)
-use revision `0.1.4-3` from `100fcc32a20d`. The portable desktop requires
+use revision `0.1.5-1` from [`e52bd96a292b`](https://github.com/bouldinnathan/Wobbegong/commit/e52bd96a292b6d36709d26dd60c83dcd2a951f6d).
+The portable desktop requires
 glibc 2.39 or newer and manual updates. All builds remain experimental.
 See the [current matrix](#current-matrix) for other platforms.
 Independent security review remains open.
+
+The [linked-device preview](PRIVACY.md#linked-device-preview) is optional.
+Use separate Linux profiles. A manually paired browser shares its host's
+vault and cannot run the linked inbox. The [Linux inbox setup](../clients/wobbegong-secure/README.md#set-up-the-linked-inbox-in-the-linux-app)
+uses a pinned IPv4 loopback router in the public build.
 
 Earlier Ubuntu 26.04 checks used a disposable guest that installed the
 signed v0.1.3 APT package and started both user services without prompts.
@@ -38,12 +44,14 @@ does not select a framework, reopen a later native platform or change its order.
 
 ## Delivery order
 
-The [Android app](../clients/wobbegong-android/README.md#try-an-existing-account-on-an-android-phone)
+**There is no public Android or GrapheneOS APK.** The [internal Android app](../clients/wobbegong-android/README.md#try-an-existing-account-on-an-android-phone)
 shares one APK across stock Android and GrapheneOS for each build type.
 Development focuses on linking a phone to an existing account and exchanging
 texts with the original app closed. A spare ARM64 Android phone can run the
 first device checks. The GrapheneOS emulator covers integration, and the
-signed GrapheneOS trial still needs a physical GrapheneOS phone.
+signed trial still needs an authorized publisher signer and physical
+GrapheneOS verification. The private lab build embeds a test router pin
+and must stay private.
 
 Platform delivery is gated in this order:
 

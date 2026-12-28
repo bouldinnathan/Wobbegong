@@ -5,12 +5,18 @@ Use `./watch-coverage --list V015` for the Linux release and
 December 28. The roadmap reuses the original task IDs, including the
 physical-device checks. Publishing Linux does not complete those checks.
 
+### Active blockers
+
+| Task or release | Who | Blocker | What would unblock it |
+| --- | --- | --- | --- |
+| MOB-07 | Engineering | Second Android approval on one emulator host | Use the two-stock-emulator run to distinguish router delivery, rejected approval and missing fallback code. The two-host trial passed. Keep this open until the single-host result is understood. |
+
 ## SHIP | Linux v0.1.5
 
-- [x] SHIP-01 Reconcile the linked-device changes with the public preview. Keep the 0.1.5 manifest and separate private Android configuration.
-- [ ] SHIP-02 Build the Linux desktop, router and headless tools. Verify two separately approved inboxes on the release binaries with the original device offline.
-- [ ] SHIP-03 Sign the release record, APT and pacman packages and stable update notices. Preserve previous withdrawal history.
-- [ ] SHIP-04 Publish the tagged release and check that the live APT, pacman and portable channels offer the same revision.
+- [x] SHIP-01 [released] Reconcile the linked-device changes with the public preview. Keep the 0.1.5 manifest and separate private Android configuration.
+- [x] SHIP-02 [released] Build the Linux desktop, router and headless tools. Verify two separately approved inboxes on the release binaries with the original device offline.
+- [x] SHIP-03 [released] Sign the release record, APT and pacman packages and stable update notices. Preserve previous withdrawal history.
+- [x] SHIP-04 [released] Publish the tagged release and check that the live APT, pacman and portable channels offer the same revision.
 - [ ] SHIP-05 Publish the checked one-paste commands, upgrade instructions and known limits on main and dev.
 
 | View | Dashboard label | Steps in order |

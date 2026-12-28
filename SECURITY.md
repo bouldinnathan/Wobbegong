@@ -11,10 +11,12 @@ There is no supported production release or security-maintenance branch.
 | Version | Security support |
 | --- | --- |
 | Current source snapshot | Development fixes only |
-| [Linux v0.1.4](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.4) | Current experimental release for trusted networks. Use signed revision `0.1.4-3` from `100fcc32a20d`. |
-| Linux v0.1.0 through v0.1.3 and earlier v0.1.4 candidates | Superseded. Update and restart before pairing another browser. |
+| [Linux v0.1.5](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.5) | Current experimental release for trusted networks. Use signed revision `0.1.5-1` from [`e52bd96a292b`](https://github.com/bouldinnathan/Wobbegong/commit/e52bd96a292b6d36709d26dd60c83dcd2a951f6d). |
+| Linux v0.1.0 through v0.1.4 | Superseded. Update and restart before pairing another browser or linking a device. |
 
-### Linux v0.1.4 boundaries
+<a id="linux-v014-boundaries"></a>
+
+### Linux v0.1.5 boundaries
 
 Use the [signed APT or pacman feed](README.md#updates) for installed packages.
 Update the [portable desktop](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#portable-desktop)
@@ -35,7 +37,16 @@ session handling awaits independent review. Keep the original vault files
 and passphrase safe. The release does not offer browser account recovery
 from another device.
 
-See [v0.1.4 privacy and storage limits](docs/PRIVACY.md#what-linux-v014-ships)
+The [linked-device preview](docs/PRIVACY.md#linked-device-preview) is
+optional and still awaits independent review. Use disposable accounts.
+Check the full device and account IDs on both screens. Never copy a live
+vault to enroll a second device. Keep requests, approvals and QR codes
+private. If a device is lost, [revoke the link](clients/wobbegong-secure/README.md#revoke-a-device-link)
+on the original device and notify the affected contacts through another
+trusted channel. Offline devices can retain data and miss the notice.
+This Linux release includes no public Android or GrapheneOS APK.
+
+See [v0.1.5 privacy and storage limits](docs/PRIVACY.md#what-linux-v015-ships)
 for discovery, receipt semantics, storage limits, media repair and streaming.
 
 The repository may change formats and APIs without migration compatibility

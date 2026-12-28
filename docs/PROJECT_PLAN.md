@@ -5,17 +5,19 @@ installed Linux client, invite one friend, talk in both directions, close
 the app and resume the same conversation. Send one message while the other
 person is offline. It should arrive once and stay visible after restart.
 
-[Linux v0.1.4](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.4)
-includes signed APT, pacman and portable updates, router invitations,
-DM delivery diagnostics and recovery tools. Start on a trusted LAN
+[Linux v0.1.5](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.5)
+adds an optional [linked-device preview](../README.md#one-account-on-several-devices)
+to the signed APT, pacman and portable packages. Start on a trusted LAN
 or VPN. Keep the browser interface on loopback. Use a known relay and
 non-sensitive messages during the experimental trial. No public port,
 paid service, shared storage or automatic discovery is needed for this path.
 
 From the repository root, run `./watch_coverage` (also `./watch-coverage`)
-for progress, `./watch_coverage --list ROUTING` for the three routing rounds,
+for progress, `./watch-coverage --list V015` for the [Linux release steps](RELEASE_015.md),
+`./watch-coverage --list ROADMAP` for the December backlog,
+`./watch_coverage --list ROUTING` for the three routing rounds,
 `./watch_coverage --list PATCH` for the Linux v0.1.3 checklist,
-`./watch_coverage --list LINUX` for the four supported Linux installations,
+`./watch_coverage --list LINUX` for Linux installation and updates,
 `./watch_coverage --list DAILY` for the first session
 and `./watch_coverage --plan` for this file. Mark a verified
 result with `./watch_coverage --check DAY-01`. See the
@@ -38,9 +40,27 @@ requests when resolved. Keep device addresses, codes and keys out of this table.
 | MOB-02 MOB-03 MOB-07 | Engineering | Live device link verification | Run the ARM64 lab app on a physical Android phone with one pinned test router. Verify two-way messaging, catch-up and revocation without ADB. Check automatic paging, foreground and scheduled delivery, offline reading and reconnection. For MOB-02, repeat on physical GrapheneOS and scan the approval, separate account ID, encrypted updates in 1, 4 and 16 parts, router invitation and revocation. Standard builds still require loopback. |
 | DAY-06 MOB-07 | Engineering | One account on multiple devices | Repeat the 24-hour delivery check on independent physical hosts. Confirm the linked reply before starting the original, then check both desktops for duplicates. Repeat the emulator’s app vault rollback with a full physical phone backup after the owner and contact restart. Verify a physical Linux TPM. The single-disk cold boot without a TPM passed in KVM. |
 
+### Linux v0.1.5 release
+
+The signed x86-64 package `0.1.5-1` uses
+[`e52bd96`](https://github.com/bouldinnathan/Wobbegong/commit/e52bd96a292b6d36709d26dd60c83dcd2a951f6d).
+The [five release steps](RELEASE_015.md) cover integration, offline
+messaging, signed packaging, distribution and the install commands.
+The December roadmap reuses the remaining 54 task IDs, including the
+physical GrapheneOS, independent host and recovery checks. Shipping
+Linux does not close those tasks.
+
+On December 28 a Chromium check against the three Linux release binaries
+delivered texts for two separately approved contacts with the original
+profile closed. This was a single-host test using a pinned loopback router.
+The live APT download matched the signed index. An isolated pacman database
+offered `0.1.4-3` → `0.1.5-1` and the public installer started a disposable
+portable profile. Renew or replace the two signed notices before
+**2027-01-27 20:49 UTC**. See the [publisher guide](../packaging/wobbegong-secure-linux/RELEASE.md).
+
 ### Linux v0.1.4 release
 
-The public Linux package is **0.1.4-3** from
+The previous Linux package was **0.1.4-3** from
 [`100fcc32`](https://github.com/bouldinnathan/Wobbegong/commit/100fcc32a20d156ca53b10bb11367a7585b7bb99).
 It supersedes both private candidates. The signed release record covers
 the installer and packages. The stable system and portable notices
@@ -51,7 +71,8 @@ The public installer installed the stable portable desktop in a fresh
 temporary profile on Manjaro. A separate pacman database offered the
 upgrade from `0.1.3-1` to `0.1.4-3`. The live APT package matched the signed
 index and its extracted executable reported the release commit. Both signed
-notices expire on 2027-01-20 at 18:06 UTC. The checks did not upgrade a
+notices for that revision were issued through 2027-01-20 at 18:06 UTC.
+The checks did not upgrade a
 running host or repeat the earlier guest trials.
 
 <a id="linux-v014-candidate"></a>

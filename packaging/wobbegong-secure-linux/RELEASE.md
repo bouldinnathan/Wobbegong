@@ -1,18 +1,20 @@
 # Linux release packages
 
-Linux v0.1.4 installs package `wobbegong` revision `0.1.4-3` on Ubuntu
+Linux v0.1.5 installs package `wobbegong` revision `0.1.5-1` on Ubuntu
 24.04 and 26.04, Debian 13, Arch Linux and Manjaro on x86-64. The package contains the desktop
 launcher and the two systemd user services. The `--headless` and `--router`
 bootstrap options select which service to start at boot. A fresh router can
 use the suggested private address or a fixed local IP. It accepts a verified
 upstream or starts independently.
 
-The [v0.1.4 release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.4)
-uses source commit `100fcc32a20d156ca53b10bb11367a7585b7bb99`. It includes
-signed APT and pacman feeds, signed stable system and portable notices,
-and a signed [release record](#verify-a-complete-linux-release). The
-private `0.1.4-1` and `0.1.4-2` candidates used different sources.
-Keep the version, revision and source commit together when checking a build.
+The [v0.1.5 release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.5)
+includes signed APT and pacman feeds, signed stable system and portable
+notices, and a signed [release record](#verify-a-complete-linux-release).
+Check the source commit, version and revision together in that record.
+
+The previous public package `0.1.4-3` used source commit
+`100fcc32a20d156ca53b10bb11367a7585b7bb99`. The private `0.1.4-1`
+and `0.1.4-2` candidates used different sources.
 
 ## Prepare a release
 
@@ -54,8 +56,8 @@ If that channel has never issued a notice, replace its entire
 `--previous-portable-index` line with `--initial-portable-notice \`.
 
 Set `wbg_version` to the source version and `wbg_package_release` to the
-numeric package revision. For example, v0.1.4 used `0.1.4` and `3`, giving
-`wbg_package_version=0.1.4-3`. Always pass the revision explicitly because
+numeric package revision. For v0.1.5 use `0.1.5` and `1`, giving
+`wbg_package_version=0.1.5-1`. Always pass the revision explicitly because
 omitting it defaults to `1`. A new publication needs a higher version or
 revision than the previous offer and any withdrawal.
 
@@ -145,7 +147,7 @@ Linux `0.1.4-3` is the first public release with this record. Linux v0.1.3
 and the two earlier private v0.1.4 candidates predate it.
 Run the following from a trusted source checkout using the previously
 approved publisher fingerprint, full source commit and package version.
-The package version includes the revision, for example `0.1.4-3`.
+The package version includes the revision, for example `0.1.5-1`.
 
 ```sh
 python3 -B packaging/wobbegong-secure-linux/release_record.py \
@@ -253,7 +255,7 @@ python3 -B packaging/wobbegong-secure-linux/stage-release.py \
 Verify the signed result. With approval, update only those two files in
 one commit. Renew the portable notice separately. A login that has checked
 the signed system notice retains its highest withdrawn revision. The
-v0.1.4 installer enforces that restriction for native setup, repair
+v0.1.5 installer enforces that restriction for native setup, repair
 and offline transfers by that login. Continue to withdraw affected packages
 from both native indexes. Automatic update jobs and direct package manager
 commands use the system feeds independently.

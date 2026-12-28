@@ -7,8 +7,8 @@ page. Each command downloads the installer and checks its digest before
 running it. Run only the command for your role. If it stops, see
 [Fix missing tools](#fix-missing-tools).
 
-This guide covers [Linux v0.1.4](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.4),
-package **`0.1.4-3`**, for x86-64 Ubuntu 24.04 and 26.04, Debian 13,
+This guide covers [Linux v0.1.5](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.5),
+package **`0.1.5-1`**, for x86-64 Ubuntu 24.04 and 26.04, Debian 13,
 Arch Linux and Manjaro. The earlier `0.1.4-1` and `0.1.4-2` packages were
 private candidates. The v0.1.3 installer does not recognize Ubuntu 26.04.
 
@@ -21,9 +21,9 @@ the script. It leaves an existing folder alone.
 
 ```sh
 (
-  mkdir -m 700 "$HOME/wbg-install-0.1.4" &&
-  cd "$HOME/wbg-install-0.1.4" &&
-  curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.4/install-linux.sh -o installer.tmp &&
+  mkdir -m 700 "$HOME/wbg-install-0.1.5" &&
+  cd "$HOME/wbg-install-0.1.5" &&
+  curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.5/install-linux.sh -o installer.tmp &&
   printf '%s  %s\n' 3dd29bad9efd7d4bace35bbbb8f790dab3601decd9daae0989a63dd072afac58 installer.tmp | sha256sum -c - &&
   mv installer.tmp install-linux.sh
 )
@@ -36,9 +36,9 @@ already installed your role, skip this table. Otherwise choose one role.
 
 | Role | Command |
 | --- | --- |
-| Desktop | `sh "$HOME/wbg-install-0.1.4/install-linux.sh" --desktop` |
-| Headless | `sh "$HOME/wbg-install-0.1.4/install-linux.sh" --headless` |
-| Router | `sh "$HOME/wbg-install-0.1.4/install-linux.sh" --router` |
+| Desktop | `sh "$HOME/wbg-install-0.1.5/install-linux.sh" --desktop` |
+| Headless | `sh "$HOME/wbg-install-0.1.5/install-linux.sh" --headless` |
+| Router | `sh "$HOME/wbg-install-0.1.5/install-linux.sh" --router` |
 
 These commands install the signed stable package. If Firefox Snap opens
 without connecting, keep Wobbegong running and use
@@ -67,7 +67,7 @@ headless services also need a running systemd user session. Never pipe
 answers or supply passwords, passphrases or pairing codes to the installer.
 
 ```sh
-sh "$HOME/wbg-install-0.1.4/install-linux.sh" --router --unattended
+sh "$HOME/wbg-install-0.1.5/install-linux.sh" --router --unattended
 ```
 
 Choose exactly one role. A new `--router` starts independently on the
@@ -105,7 +105,7 @@ The installer puts the files in `$HOME/Wobbegong-portable` by default.
 The command after `&&` opens the app.
 
 ```sh
-sh "$HOME/wbg-install-0.1.4/install-linux.sh" --portable 0.1.4-3 && "$HOME/Wobbegong-portable/current/start"
+sh "$HOME/wbg-install-0.1.5/install-linux.sh" --portable 0.1.5-1 && "$HOME/Wobbegong-portable/current/start"
 ```
 
 To reopen, run `"$HOME/Wobbegong-portable/current/start"`. To use a different
@@ -145,7 +145,7 @@ For the latest signed stable version, close the app and run the following
 to install or update the portable desktop.
 
 ```sh
-sh "$HOME/wbg-install-0.1.4/install-linux.sh" --portable stable
+sh "$HOME/wbg-install-0.1.5/install-linux.sh" --portable stable
 ```
 
 The command checks a time-limited index against the trusted release key,
@@ -163,7 +163,7 @@ programs that run with your user permissions. Use a separate login or a
 disposable machine to isolate untrusted software.
 
 ```sh
-printf 'Verified preview publisher fingerprint? ' && read -r signer && sh "$HOME/wbg-install-0.1.4/install-linux.sh" --portable-preview "$signer"
+printf 'Verified preview publisher fingerprint? ' && read -r signer && sh "$HOME/wbg-install-0.1.5/install-linux.sh" --portable-preview "$signer"
 ```
 
 Start preview with `"$HOME/Wobbegong-preview/current/start"` and create
@@ -177,13 +177,13 @@ enables a background update service.
 You can leave the portable desktop open during this check.
 
 ```sh
-sh "$HOME/wbg-install-0.1.4/install-linux.sh" --check-portable stable
+sh "$HOME/wbg-install-0.1.5/install-linux.sh" --check-portable stable
 ```
 
 For a preview installation, use its independently verified publisher.
 
 ```sh
-printf 'Verified preview publisher fingerprint? ' && read -r signer && sh "$HOME/wbg-install-0.1.4/install-linux.sh" --check-portable-preview "$signer"
+printf 'Verified preview publisher fingerprint? ' && read -r signer && sh "$HOME/wbg-install-0.1.5/install-linux.sh" --check-portable-preview "$signer"
 ```
 
 For a custom installation, append the absolute directory containing
@@ -235,13 +235,13 @@ on both computers. The destination needs an existing portable installation
 and the tools above except curl.
 Choose a **newer** package version from a trusted release announcement.
 Enter the full package version, including its final revision number. The
-current public version is `0.1.4-3`. If you already have that version,
+current public version is `0.1.5-1`. If you already have that version,
 wait for a newer approved release.
 
 On a connected Linux machine, use a new folder.
 
 ```sh
-printf 'Approved package version? ' && read -r version && sh "$HOME/wbg-install-0.1.4/install-linux.sh" --prepare-portable "$version" "$HOME/wbg-portable-transfer"
+printf 'Approved package version? ' && read -r version && sh "$HOME/wbg-install-0.1.5/install-linux.sh" --prepare-portable "$version" "$HOME/wbg-portable-transfer"
 ```
 
 Copy the folder to the other computer's home directory. It contains the
@@ -250,7 +250,7 @@ On the offline machine, run its own trusted installer with the same version.
 For a custom location append your installation's absolute path.
 
 ```sh
-printf 'Approved package version? ' && read -r version && sh "$HOME/wbg-install-0.1.4/install-linux.sh" --portable-offline "$version" "$HOME/wbg-portable-transfer"
+printf 'Approved package version? ' && read -r version && sh "$HOME/wbg-install-0.1.5/install-linux.sh" --portable-offline "$version" "$HOME/wbg-portable-transfer"
 ```
 
 The installer checks the signer against its built-in fingerprint, verifies
@@ -786,11 +786,11 @@ messages are pending. It cannot confirm inbound reachability or DM delivery.
 
 ## Repair an installed Linux package
 
-Use the [saved v0.1.4 installer](#save-the-installer-for-optional-commands)
+Use the [saved v0.1.5 installer](#save-the-installer-for-optional-commands)
 as your regular login user. The v0.1.3 installer lacks `--repair`.
 
 ```sh
-sh "$HOME/wbg-install-0.1.4/install-linux.sh" --repair
+sh "$HOME/wbg-install-0.1.5/install-linux.sh" --repair
 ```
 
 Use this when package files are missing or damaged. Repair requires an
@@ -997,7 +997,7 @@ To connect an independent router to another one later, run
 After checking its fingerprint, copy the full returned address and key into
 the `WBG_ROUTER_BOOTSTRAP` line in `~/.config/wobbegong/router.env`,
 replacing `none`. If you set `XDG_CONFIG_HOME`, use that directory in place
-of `~/.config`. For a running v0.1.4 router, use
+of `~/.config`. For a running router on v0.1.4 or v0.1.5, use
 `wbg updates restart router now`. Earlier packages use
 `systemctl --user restart wobbegong-router.service` without the withdrawal check.
 
@@ -1040,14 +1040,14 @@ archive installed by `install-router.sh` has its own update path.
 
 The menu shows only the applicable choices. Pause and drain both survive
 restart. Use `refresh` to check queued work before stopping. Draining keeps
-hosted copies. Read the [drain and withdrawal guide](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.4/docs/ROUTER_LINKS.md#drain-a-router-before-stopping-it)
+hosted copies. Read the [drain and withdrawal guide](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.5/docs/ROUTER_LINKS.md#drain-a-router-before-stopping-it)
 before removing any copies. Running the updated installer again preserves a previously
 disabled, configured router. A standalone first router waits for peers.
 An upstream connection is useful only after the other operator has
-[approved the return path](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.4/docs/ROUTER_LINKS.md).
+[approved the return path](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.5/docs/ROUTER_LINKS.md).
 The suggested router name comes from its saved public identity. It
 doesn't identify an owner or earn account credit. To manage your own
-router from an unlocked account, follow [Link your own router](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.4/docs/ROUTER_LINKS.md#link-your-own-router).
+router from an unlocked account, follow [Link your own router](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.5/docs/ROUTER_LINKS.md#link-your-own-router).
 The optional link requires approval on both computers.
 
 ### Automatic limits
@@ -1080,7 +1080,7 @@ wbg router limits --media-mib 128 && systemctl --user restart wobbegong-router.s
 Restarting briefly interrupts forwarding and starts a stopped service.
 If you want the router to stay off, save the limits without restarting.
 Existing data and expiry dates stay intact. See the
-[router limits guide](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.4/docs/ROUTER_LINKS.md#change-router-limits)
+[router limits guide](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.5/docs/ROUTER_LINKS.md#change-router-limits)
 for defaults, reserved space and bandwidth allowances.
 
 ## Share a router invitation
@@ -1193,7 +1193,7 @@ Arch and Manjaro use `sudo pacman -Syu`, which upgrades the entire system.
 Afterward, check the installed revision with `dpkg-query -W wobbegong`
 or `pacman -Q wobbegong` respectively. A successful system upgrade can
 leave Wobbegong unchanged. Confirm the intended revision before restarting.
-For v0.1.4 the package revision should read `0.1.4-3`. Reopen the desktop
+For v0.1.5 the package revision should read `0.1.5-1`. Reopen the desktop
 from its menu. For services, run `systemctl --user daemon-reload` and use
 the [checked restart commands](#schedule-one-restart). The headless vault
 starts locked. [Pair the browser again](#pair-a-headless-client) and
@@ -1205,7 +1205,7 @@ Run the [saved installer](#save-the-installer-for-optional-commands) as your
 login user. This check applies to APT and pacman installs, including routers.
 
 ```sh
-sh "$HOME/wbg-install-0.1.4/install-linux.sh" --check-system
+sh "$HOME/wbg-install-0.1.5/install-linux.sh" --check-system
 ```
 
 The check reads the installed package revision, then contacts GitHub for
@@ -1290,7 +1290,7 @@ Arch and Manjaro need a full system update with `sudo pacman -Syu`.
 
 Confirm the exact package version independently from the approved release.
 Use the same version in both commands. The public release example below
-uses `0.1.4-3`. Each computer needs its own [verified installer](#save-the-installer-for-optional-commands).
+uses `0.1.5-1`. Each computer needs its own [verified installer](#save-the-installer-for-optional-commands).
 Run these commands without any role flags.
 
 **On a connected Linux machine**, choose a new folder that does not exist
@@ -1298,7 +1298,7 @@ yet. This fetches only the current stable APT package and signed feed
 indexes. It needs no `sudo`.
 
 ```sh
-sh "$HOME/wbg-install-0.1.4/install-linux.sh" --prepare-offline 0.1.4-3 "$HOME/wbg-transfer"
+sh "$HOME/wbg-install-0.1.5/install-linux.sh" --prepare-offline 0.1.5-1 "$HOME/wbg-transfer"
 ```
 
 Copy only the `wbg-transfer` folder to the receiving user's home directory.
@@ -1309,7 +1309,7 @@ publisher key. The installer verifies the signed feed and package locally
 and requires a version newer than the installed one.
 
 ```sh
-sh "$HOME/wbg-install-0.1.4/install-linux.sh" --offline-update 0.1.4-3 "$HOME/wbg-transfer"
+sh "$HOME/wbg-install-0.1.5/install-linux.sh" --offline-update 0.1.5-1 "$HOME/wbg-transfer"
 ```
 
 The update uses temporary APT lists, keeps service settings and automatic

@@ -1,7 +1,7 @@
 # Public limitations
 
 **Use Wobbegong for non-sensitive trials with people you know.** The
-[public Linux v0.1.4 release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.4)
+[public Linux v0.1.5 release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.5)
 supports encrypted direct messages (DMs). Independent security review is
 still open. Keep another way to reach your contact and keep original files
 elsewhere.
@@ -24,11 +24,22 @@ elsewhere.
 
 | Build | Distribution and evidence |
 | --- | --- |
-| [Public Linux v0.1.4](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.4) · `0.1.4-3` · `100fcc32a20d` | Signed APT and pacman packages and a signed portable desktop. Includes restricted device profiles, router linking, local `wbg doctor` checks and contact blocking. Earlier guest results cover their respective builds only. |
+| [Public Linux v0.1.5](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.5) · `0.1.5-1` · [`e52bd96a292b`](https://github.com/bouldinnathan/Wobbegong/commit/e52bd96a292b6d36709d26dd60c83dcd2a951f6d) | Signed APT and pacman packages and a signed portable desktop. Includes an opt-in linked-device preview. Earlier guest results cover their respective builds only. |
+| [Previous Linux v0.1.4](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.4) · `0.1.4-3` · `100fcc32a20d` | Shipped restricted device profiles, router linking, local `wbg doctor` checks and contact blocking. See the [v0.1.4 package checks](PROJECT_PLAN.md#linux-v014-release). |
 | [Earlier Linux candidate 0.1.4-2](PROJECT_PLAN.md#linux-v014-candidate) · `ddaabf539f60` | A disposable Manjaro upgrade preserved router identities and client history. The latest edit arrived after an outage. A DM marked **Stored remotely** arrived once after the mailbox router restarted and the recipient returned. |
 | [Previous Linux v0.1.3](PROJECT_PLAN.md#linux-v013-release-check) · `0d8c678fa27c` | An isolated Manjaro trial delivered six DMs in order across an outage and a rejected key change. Delivery and read receipts worked both ways. |
 
 ## Product and platform limits
+
+- **[Linked devices](PRIVACY.md#linked-device-preview)** — Use disposable
+  accounts. Linking alone transfers no chats. Choose contacts or history
+  separately. Live linked inboxes need a verified contact, approval from
+  the original account and acceptance by that contact. In the public
+  build, use the Linux launcher and a pinned router at `127.0.0.1`
+  for a same-computer trial. Ordinary DM router settings do not extend
+  this preview to another host. Saved texts can be read offline. A
+  missed revocation can leave an inbox active until its grant expires.
+  There is no remote wipe or account recovery through the link.
 
 - **DM edits during an outage** — Linux v0.1.3 and the superseded
   private build `0.1.4-1` can still send a queued edit after its
@@ -56,10 +67,10 @@ elsewhere.
   An earlier Ubuntu 26.04 guest running headless Firefox Snap could not
   open a local test page or pair automatically. Graphical pairing still
   needs confirmation. Keep the launcher open for [manual pairing](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#manual-browser-pairing).
-- [GrapheneOS and Android](PLATFORM_SUPPORT.md#current-matrix) need
+- **No public Android APK is included.** [GrapheneOS and Android](PLATFORM_SUPPORT.md#current-matrix) need
   real-phone checks of enrollment, delivery, background notifications,
   battery use, updates, recovery and lost-device revocation. Emulator
-  results cover only a foreground trial. iOS and macOS are deferred.
+  results apply only to the internal builds tested. iOS and macOS are deferred.
   Windows lacks signed native qualification. Linux ARM64 has private
   archives only. The [Linux hosting trial](LINUX_HOSTING.md) preserved a
   router's identity, custom limits and a stored attachment through upgrade.
@@ -72,7 +83,7 @@ elsewhere.
 - Recipients and compromised devices can copy plaintext. Routers and
   providers may observe addresses, timing, sizes and relationships.
   Deletion cannot guarantee erasure from other devices, backups or
-  legally retained copies. See [release privacy limits](PRIVACY.md#what-linux-v014-ships).
+  legally retained copies. See [release privacy limits](PRIVACY.md#what-linux-v015-ships).
 - The plaintext local prototype and experimental native messaging
   components are separate from the encrypted Linux client. Their tests
   cannot establish the released client's confidentiality or authorize a
