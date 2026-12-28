@@ -1,0 +1,19 @@
+# Wobbegong v0.1.5 delivery checklist
+
+Use `./watch-coverage --list V015` for the Linux release and
+`./watch-coverage --list ROADMAP` for the remaining work identified on
+December 28. The roadmap reuses the original task IDs, including the
+physical-device checks. Publishing Linux does not complete those checks.
+
+## SHIP | Linux v0.1.5
+
+- [x] SHIP-01 Reconcile the linked-device changes with the public preview. Keep the 0.1.5 manifest and separate private Android configuration.
+- [ ] SHIP-02 Build the Linux desktop, router and headless tools. Verify two separately approved inboxes on the release binaries with the original device offline.
+- [ ] SHIP-03 Sign the release record, APT and pacman packages and stable update notices. Preserve previous withdrawal history.
+- [ ] SHIP-04 Publish the tagged release and check that the live APT, pacman and portable channels offer the same revision.
+- [ ] SHIP-05 Publish the checked one-paste commands, upgrade instructions and known limits on main and dev.
+
+| View | Dashboard label | Steps in order |
+| --- | --- | --- |
+| V015 | Linux v0.1.5 | SHIP |
+| ROADMAP | Dec 28 roadmap | SHIP MOB-07 MOB-02 MOB-01 MOB-03 MOB-04 MOB-05 MOB-06 MOB-08 DAY-01 DAY-06 DAY-10 NET-07 NODE-08 NODE-10 NODE-11 STORE-09 STORE-11 STORE-12 STORE-13 STORE-14 STORE-15 STORE-16 REL-04 MEDIA-03 MEDIA-05 MEDIA-06 MEDIA-08 MEDIA-13 MEDIA-14 COM-02 COM-03 COM-04 COM-05 COM-07 COM-08 COM-09 COM-10 EXT-03 EXT-06 EXT-07 EXT-08 EXT-09 EXT-10 EXT-11 BETA-02 BETA-03 BETA-04 PROD-01 PROD-02 PROD-03 PROD-04 PROD-05 PROD-08 PROD-09 |

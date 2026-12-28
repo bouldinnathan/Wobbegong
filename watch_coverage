@@ -17,9 +17,10 @@ import time
 
 ROOT = Path(__file__).resolve().parent
 PLAN = ROOT / "docs" / "PROJECT_PLAN.md"
+RELEASE_PLAN = ROOT / "docs" / "RELEASE_015.md"
 SECTION = re.compile(r"## ([A-Z]+) \| (.+)")
 STEP = re.compile(r"- \[([ xX])\] ([A-Z]+-\d{2,}) (?:\[([a-z]+)\] )?(.+)")
-VIEW = re.compile(r"\| ([A-Z]+) \| ([^|]+) \| ([A-Z0-9 -]+) \|")
+VIEW = re.compile(r"\| ([A-Z][A-Z0-9]*) \| ([^|]+) \| ([A-Z0-9 -]+) \|")
 STATES = ("todo", "implemented", "verified", "released", "blocked")
 
 
@@ -135,6 +136,10 @@ def parse(source: str) -> Plan:
     return plan
 
 
+def plan_text() -> str:
+    return PLAN.read_text(encoding="utf-8") + "\n" + RELEASE_PLAN.read_text(encoding="utf-8")
+
+
 def update(codes: list[str], state: str) -> None:
     # Lock the directory, since replacing the plan changes its inode.
     import fcntl
@@ -143,14 +148,21 @@ def update(codes: list[str], state: str) -> None:
     temporary = None
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if PLAN.is_symlink():
+        if PLAN.is_symlink() or RELEASE_PLAN.is_symlink():
             raise ValueError("refusing to edit a symlinked plan")
-        original = PLAN.read_bytes()
-        source = original.decode("utf-8")
+        main, release = PLAN.read_bytes(), RELEASE_PLAN.read_bytes()
+        prefix = main.decode("utf-8") + "\n"
+        source = prefix + release.decode("utf-8")
         steps = parse(source).steps
         unknown = set(codes) - steps.keys()
         if unknown:
             raise ValueError("unknown step(s): " + ", ".join(sorted(unknown)))
+        # A single rename must commit the entire requested batch.
+        boundary = len(prefix.splitlines())
+        targets = {PLAN if steps[code].line <= boundary else RELEASE_PLAN for code in codes}
+        if len(targets) != 1:
+            raise ValueError("update release steps and general roadmap steps in separate commands")
+        target = targets.pop()
         lines = source.splitlines(keepends=True)
         for code in codes:
             step = steps[code]
@@ -167,13 +179,14 @@ def update(codes: list[str], state: str) -> None:
         parse(revised)
         with tempfile.NamedTemporaryFile(dir=PLAN.parent, prefix=".plan-", delete=False) as out:
             temporary = Path(out.name)
-            out.write(revised.encode("utf-8"))
-            os.fchmod(out.fileno(), PLAN.stat().st_mode & 0o777)
+            content = "".join(lines[:boundary])[:-1] if target == PLAN else "".join(lines[boundary:])
+            out.write(content.encode("utf-8"))
+            os.fchmod(out.fileno(), target.stat().st_mode & 0o777)
             out.flush()
             os.fsync(out.fileno())
-        if PLAN.read_bytes() != original:
+        if PLAN.read_bytes() != main or RELEASE_PLAN.read_bytes() != release:
             raise ValueError("plan changed while editing, please retry")
-        os.replace(temporary, PLAN)
+        os.replace(temporary, target)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
@@ -276,7 +289,8 @@ def display(plan: Plan, listing: str | None, live: bool) -> str:
     lines = [f"{'Wobbegong':<{room}} Implemented {'Verified':>{score_width}}"]
     if not live:
         lines.append("")
-    for key, items in plan.views.items():
+    for key in sorted(plan.views, key=lambda name: name not in ("V015", "ROADMAP")):
+        items = plan.views[key]
         score = meter(items, bar)
         label = plan.labels[key] if len(plan.labels[key]) <= room else key
         progress = f"{implemented(items)}/{len(items)}"
@@ -348,7 +362,7 @@ def main() -> int:
     mode.add_argument("--watch", action="store_true", help="watch for changes even when piped")
     mode.add_argument("--plan", action="store_true", help="print the full plan, exit criteria and references")
     mode.add_argument("--list", nargs="?", const="", metavar="VIEW_OR_SECTION", type=str.upper,
-                      help="show all steps or a selection, e.g. --list DAILY or --list REL")
+                      help="show all steps or a selection, e.g. --list V015 or --list ROADMAP")
     mode.add_argument("--check", nargs="+", metavar="ID", type=str.upper, help="mark steps verified")
     mode.add_argument("--uncheck", nargs="+", metavar="ID", type=str.upper, help="reopen steps")
     mode.add_argument("--state", nargs="+", metavar="STATE_OR_ID",
@@ -363,10 +377,10 @@ def main() -> int:
         print(recent(args.recent))
         return 0
     if args.blockers:
-        print(blocker_details(parse(PLAN.read_text(encoding="utf-8"))))
+        print(blocker_details(parse(plan_text())))
         return 0
     if args.plan:
-        source = PLAN.read_text(encoding="utf-8")
+        source = plan_text()
         parse(source)
         print(source, end="")
         return 0
@@ -390,7 +404,7 @@ def main() -> int:
     last_change = ""
     while True:
         try:
-            plan = parse(PLAN.read_text(encoding="utf-8"))
+            plan = parse(plan_text())
             changed_requests = []
             if live and previous_blockers is not None:
                 changed_requests = prioritize_requests(plan, previous_blockers)

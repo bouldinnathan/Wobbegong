@@ -4,7 +4,8 @@
 
 Run `./watch_coverage` or `./watch-coverage` from the repository root.
 Both names start the same watcher. The dashboard refreshes
-when the [delivery plan](PROJECT_PLAN.md) changes. Press Ctrl+C to leave.
+when the [delivery plan](PROJECT_PLAN.md) or [Linux release checklist](RELEASE_015.md)
+changes. Press Ctrl+C to leave.
 Use `--once` for a snapshot or `--watch` to keep watching when piping output.
 
 Use `./watch-coverage --recent` to see the last five commits on local
@@ -15,7 +16,12 @@ filter. Keep sensitive information out of commit messages. The command
 doesn't contact a remote, change task counts or establish release readiness.
 In a source archive or without a local `dev` branch, use `--once` instead.
 
-Start with `./watch_coverage --list ROUTING` for the three routing rounds.
+Use `./watch-coverage --list V015` for Linux publication and
+`./watch-coverage --list ROADMAP` for that release and the 54 outstanding
+items identified on December 28. The five SHIP steps cover different
+release outcomes. Update them in a separate command from other tasks
+so each edit changes one file atomically. Use `./watch_coverage --list ROUTING`
+for the three routing rounds.
 NET-19 through NET-23 cover two-router delivery. NET-28 checks the installed
 services across separate networks and a forwarded port. NET-24 and NET-25
 cover storage confirmations and diagnostics. NET-13 and NET-14 cover
