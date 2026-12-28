@@ -8,15 +8,15 @@ Codename: stable
 Architectures: amd64
 Components: main
 Acquire-By-Hash: yes
-Date: Mon, 21 Dec 2026 18:06:42 GMT
+Date: Mon, 28 Dec 2026 20:49:21 GMT
 SHA256:
- e889ea7dd4484f8081590b2f3d3f8997ea1a0461fb88fcd66ef9035ad81d226b 496 main/binary-amd64/Packages
- 2ca901ce3737d1e8f2dc45c8b6a19a7a744f1ed8d6af2d0879ecea9ac283f99a 358 main/binary-amd64/Packages.gz
+ 589543b7f3ad908742c279bef050c118af8e4138e5b1461d723aa9624a34927e 496 main/binary-amd64/Packages
+ 81aaf8baf3c51bb532ec85e784eacf91b873a69a13586b7df5017a6e919e7d2e 356 main/binary-amd64/Packages.gz
 
 -----BEGIN PGP SIGNATURE-----
 
-iHUEARYIAB0WIQRvutLH1X77f0ftzAhmztmH60HSUgUCaylqsgAKCRBmztmH60HS
-UgbzAP97l3/y0iFm9ClkiQM5sgIrYNhLcRiEN4oF4+pWvmlAjQD/a9qZd/TCaE5P
-nQnx0C5wAghLIgaEh21eFo2eBi9YDAE=
-=0WWP
+iHUEARYIAB0WIQRvutLH1X77f0ftzAhmztmH60HSUgUCazLLUQAKCRBmztmH60HS
+Uq/1AQC/5K8vI7SMDJ0RBbLNVuolhw/4In/zZt4mlc6BPdMX5gD/a2ZEk4mZ+hsd
+HBSpDusFw6xnuWe1mfAchw2gF4ilOAQ=
+=WRjg
 -----END PGP SIGNATURE-----
