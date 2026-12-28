@@ -40,6 +40,13 @@ struct CopyText {
     receipt: [u8; 32],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Receiver {
+    Desktop,
+    PhoneOwner,
+    PhoneRouterOnly,
+}
+
 #[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 enum Packet {
     Copy(CopyText),
@@ -237,6 +244,37 @@ pub(in super::super) fn capture_notice_targets(conn: &Connection, device: &[u8; 
              SELECT contact,device,relay FROM device_sync_grants WHERE device=?1",
             [device],
         )?;
+    }
+    Ok(())
+}
+
+// The signed grant identifies the exact request, even for two requests issued
+// in the same second. A resend must never insert a new grant or notice target.
+pub(super) fn require_existing_approval(
+    conn: &Connection,
+    grant: &[u8],
+    offer: &Offer,
+) -> Result<()> {
+    let live = offer
+        .live
+        .as_ref()
+        .filter(|live| live.save && live.inbox)
+        .ok_or_else(invalid)?;
+    if !has_table(conn, "device_sync_grants")?
+        || !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM device_sync_grants
+             WHERE grant_id=?1 AND contact=?2 AND device=?3 AND relay=?4 AND issued=?5)",
+            params![
+                blake3::hash(grant).as_bytes(),
+                offer.peer.to_wbg0_string(),
+                offer.device,
+                live.relay,
+                i64::try_from(offer.issued).map_err(|_| invalid())?
+            ],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        return Err(invalid());
     }
     Ok(())
 }
@@ -448,6 +486,73 @@ impl VaultDb {
     ) -> Result<(Vec<u8>, Vec<u8>)> {
         let kind = route.2;
         let wire = self.approve_received_proposal(signer, device, peer, route, now, codec)?;
+        self.wrap_inbox_approval(signer, device, peer, wire, kind, codec)
+    }
+
+    /// Approve a privately transferred request and seal the approval for
+    /// its verified contact. Keep the same grant as a private fallback.
+    ///
+    /// # Errors
+    /// Rejects stale or mismatched requests and unapproved devices.
+    pub fn forward_inbox_code(
+        &self,
+        signer: &IdentityKeyPair,
+        device: &[u8; 32],
+        peer: AccountId,
+        request: (&[u8], [u8; 32], InboxDuration),
+        now: u64,
+        codec: &impl Handoff,
+    ) -> Result<(Vec<u8>, Vec<u8>)> {
+        self.forward_reviewed_inbox_code(
+            signer,
+            device,
+            peer,
+            (request.0, request.1, request.2, None),
+            now,
+            codec,
+        )
+    }
+
+    /// With a reviewed deadline, only resend an existing approval for that request.
+    ///
+    /// # Errors
+    /// Rejects stale, mismatched or unapproved requests on a resend.
+    pub fn forward_reviewed_inbox_code(
+        &self,
+        signer: &IdentityKeyPair,
+        device: &[u8; 32],
+        peer: AccountId,
+        request: (&[u8], [u8; 32], InboxDuration, Option<u64>),
+        now: u64,
+        codec: &impl Handoff,
+    ) -> Result<(Vec<u8>, Vec<u8>)> {
+        let source = match request.3 {
+            Some(reviewed_until) => super::RequestSource::RetryCode {
+                wire: request.0,
+                reviewed_until,
+            },
+            None => super::RequestSource::Code(request.0),
+        };
+        let (wire, kind) = self.authorize_chat(
+            signer,
+            device,
+            peer,
+            (source, Some(request.1), true, Some(request.2)),
+            now,
+            codec,
+        )?;
+        self.wrap_inbox_approval(signer, device, peer, wire, kind, codec)
+    }
+
+    fn wrap_inbox_approval(
+        &self,
+        signer: &IdentityKeyPair,
+        device: &[u8; 32],
+        peer: AccountId,
+        wire: Vec<u8>,
+        kind: super::InboxProposal,
+        codec: &impl Handoff,
+    ) -> Result<(Vec<u8>, Vec<u8>)> {
         let conn = self.lock_conn()?;
         let owner = check_owner(&conn, signer)?.to_wbg0_string();
         let (_, recipient) = verified_contact(&conn, &owner, &peer.to_wbg0_string())?;
@@ -549,8 +654,65 @@ impl VaultDb {
         now: u64,
         codec: &impl Handoff,
     ) -> Result<Option<ReturnCopy>> {
-        let mut conn = self.lock_conn()?;
+        self.receive_device_packet(identity, wire, pins, now, codec, Receiver::Desktop)
+    }
+
+    /// Receive a jointly signed text or a pending withdrawal receipt for
+    /// the original mobile account. Both require their approved live pin.
+    ///
+    /// # Errors
+    /// Rejects other packet types, invalid copies and grants without a live pin.
+    pub fn receive_owner_copy_on(
+        &self,
+        identity: &IdentityKeyPair,
+        wire: &[u8],
+        pins: &[[u8; 32]],
+        now: u64,
+        codec: &impl Handoff,
+    ) -> Result<Option<ReturnCopy>> {
+        self.receive_device_packet(identity, wire, pins, now, codec, Receiver::PhoneOwner)
+    }
+
+    /// On a Router only phone, also stage signed approvals for review,
+    /// process withdrawals and accept receipts for account copies.
+    ///
+    /// # Errors
+    /// Rejects approvals and notices without a live pin and unrelated receipts.
+    pub fn receive_phone_sync_on(
+        &self,
+        identity: &IdentityKeyPair,
+        wire: &[u8],
+        pins: &[[u8; 32]],
+        now: u64,
+        codec: &impl Handoff,
+    ) -> Result<Option<ReturnCopy>> {
+        self.receive_device_packet(identity, wire, pins, now, codec, Receiver::PhoneRouterOnly)
+    }
+
+    fn receive_device_packet(
+        &self,
+        identity: &IdentityKeyPair,
+        wire: &[u8],
+        pins: &[[u8; 32]],
+        now: u64,
+        codec: &impl Handoff,
+        receiver: Receiver,
+    ) -> Result<Option<ReturnCopy>> {
         let packet = open(codec, identity, wire)?;
+        let mobile = receiver != Receiver::Desktop;
+        if mobile {
+            match &packet {
+                Packet::Copy(_) | Packet::NoticeReceived(_) => {}
+                Packet::Received(_)
+                | Packet::InitialApproval { .. }
+                | Packet::RenewalApproval { .. }
+                    if receiver == Receiver::PhoneRouterOnly => {}
+                Packet::Revoked(notice)
+                    if receiver == Receiver::PhoneRouterOnly && pins.contains(&notice.relay) => {}
+                _ => return Err(invalid()),
+            }
+        }
+        let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let account = check_owner(&tx, identity)?;
         let response = match &packet {
@@ -588,13 +750,24 @@ impl VaultDb {
             Packet::CheckRevocation(check) => check.answer(&tx, account, now)?,
             Packet::Revoked(notice) => Some(notice.accept(self, &tx, account, codec, None)?),
             Packet::NoticeReceived(receipt) => {
-                notice::acknowledge(&tx, receipt)?;
+                notice::acknowledge(&tx, receipt, mobile.then_some(pins))?;
                 None
             }
             Packet::Received(receipt) => {
+                let digest = blake3::hash(receipt);
+                if mobile {
+                    let relay: [u8; 32] = tx.query_row(
+                        "SELECT relay FROM device_sync_pending WHERE receipt=?1",
+                        [digest.as_bytes()],
+                        |row| row.get(0),
+                    )?;
+                    if !pins.contains(&relay) {
+                        return Err(invalid());
+                    }
+                }
                 if tx.execute(
                     "DELETE FROM device_sync_pending WHERE receipt=?1",
-                    [blake3::hash(receipt).as_bytes()],
+                    [digest.as_bytes()],
                 )? != 1
                 {
                     return Err(invalid());
@@ -606,6 +779,9 @@ impl VaultDb {
                 let (contact,device,relay,issued):(String,[u8;32],[u8;32],i64)=tx.query_row(
                     "SELECT contact,device,relay,issued FROM device_sync_grants WHERE grant_id=?1",
                     [note.grant],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+                if mobile && !pins.contains(&relay) {
+                    return Err(invalid());
+                }
                 // Late copies are allowed, but only for texts created within
                 // the exact grant the owner signed, even after renewal.
                 let duration = if has_table(&tx, "device_sync_days_with_setup")?

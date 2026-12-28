@@ -12,12 +12,73 @@ use zeroize::Zeroizing;
 
 const USAGE: &str = "See wbg --help for device chat and peer commands. Use separate private folders for each handoff.";
 
+// One local, script-free page. Only a fixed label, frame numbers and QR
+// coordinates reach the output. Never embed a folder name or a raw code.
+fn camera_page(dir: &Path, kind: &str) -> Result<ExitCode, String> {
+    use std::io::{self, BufWriter, Write};
+    let packet = dm_files::read_envelope(dir)?;
+    let frames = wbg_daemon::device_chat::offline_camera_frames(&packet, kind)
+        .ok_or("This packet does not fit the camera format. Use the private text file instead.")?;
+    let write_page = || -> io::Result<()> {
+        let mut out = BufWriter::new(io::stdout().lock());
+        writeln!(
+            out,
+            r#"<!doctype html><html lang="en"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wobbegong · Offline {kind}</title>
+<style>html{{scroll-snap-type:y mandatory;background:#11252e;color:white;font:1rem system-ui;text-align:center}}
+body{{margin:0}}section{{height:100vh;display:grid;justify-items:center;align-content:space-evenly;scroll-snap-align:start}}
+svg{{width:min(94vw,74vh);background:white;shape-rendering:crispEdges}}strong{{font-size:1.25rem}}</style>"#
+        )?;
+        for (index, rows) in frames.iter().enumerate() {
+            let part = index + 1;
+            let size = rows.len() + 8;
+            writeln!(
+                out,
+                r#"<section><strong>Scan offline {kind} · Part {part} of {}</strong>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}" role="img" aria-label="Offline {kind} part {part}">
+<rect width="100%" height="100%" fill="white"/><path d=""#,
+                frames.len()
+            )?;
+            for (y, row) in rows.iter().enumerate() {
+                for (x, cell) in row.bytes().enumerate() {
+                    if cell == b'1' {
+                        write!(out, "M{} {}h1v1h-1z", x + 4, y + 4)?;
+                    }
+                }
+            }
+            let hint = if part < frames.len() {
+                "Keep the camera open. Scroll down for the next part."
+            } else {
+                "Check the contact and device on the phone before confirming."
+            };
+            writeln!(out, r#""/></svg><span>{hint}</span></section>"#)?;
+        }
+        writeln!(out, "</html>")?;
+        out.flush()
+    };
+    write_page().map_err(|_| "Could not write the QR page. Discard any partial output.")?;
+    Ok(ExitCode::SUCCESS)
+}
+
 // Convert only ciphertext. This operation never opens a vault, reads a
 // passphrase, interprets the payload or prints a code to a terminal.
 pub(super) fn convert(action: &str, dir: &Path, options: &[String]) -> Result<ExitCode, String> {
     use std::io::{self, IsTerminal, Read, Write};
     use wbg_daemon::device_chat::{CODE_LIMIT, from_code, to_code};
     const BAD: &str = "Use one complete WBG-DEVICE-TEXT-1 code from a private file.";
+    if let [consent, flag, kind] = options
+        && action == "to-code"
+        && consent == "--consent"
+        && flag == "--offline-qr"
+        && matches!(kind.as_str(), "request" | "approval" | "text")
+    {
+        if io::stdout().is_terminal() {
+            return Err("Redirect the QR page to a new private HTML file.".into());
+        }
+        return camera_page(dir, kind);
+    }
     if options != ["--consent"] {
         return Err(USAGE.into());
     }

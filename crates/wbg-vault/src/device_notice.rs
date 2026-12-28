@@ -216,7 +216,7 @@ impl Check {
 #[serde(deny_unknown_fields)]
 pub(super) struct Notice {
     device: [u8; 32],
-    relay: [u8; 32],
+    pub(super) relay: [u8; 32],
     receipt: [u8; 32],
     proof: String,
 }
@@ -316,11 +316,27 @@ pub(super) fn relay(conn: &Connection, entry: &str, contact: &str) -> Result<Opt
     ).optional()?)
 }
 
-pub(super) fn acknowledge(conn: &Connection, receipt: &[u8; 32]) -> Result<()> {
+pub(super) fn acknowledge(
+    conn: &Connection,
+    receipt: &[u8; 32],
+    pins: Option<&[[u8; 32]]>,
+) -> Result<()> {
+    let digest = blake3::hash(receipt);
+    if let Some(pins) = pins {
+        let pin: [u8; 32] = conn.query_row(
+            "SELECT t.relay FROM device_notice_pending p
+             JOIN device_notice_targets t ON t.id=p.target WHERE p.receipt=?1",
+            [digest.as_bytes()],
+            |row| row.get(0),
+        )?;
+        if !pins.contains(&pin) {
+            return Err(invalid());
+        }
+    }
     if conn.execute(
         "DELETE FROM device_notice_targets WHERE id=(
             SELECT target FROM device_notice_pending WHERE receipt=?1)",
-        [blake3::hash(receipt).as_bytes()],
+        [digest.as_bytes()],
     )? != 1
     {
         return Err(invalid());

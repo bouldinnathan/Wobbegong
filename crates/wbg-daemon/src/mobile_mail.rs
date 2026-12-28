@@ -157,6 +157,7 @@ pub(crate) mod linked {
         db: &VaultDb,
         contacts: &[AccountId],
         router: &RouteHop,
+        after_setup: bool,
     ) -> Result<Vec<Zeroizing<[u8; 48]>>> {
         if contacts.is_empty() || contacts.len() > SLOTS.len() {
             return Err(DaemonError::ConsentRequired);
@@ -169,6 +170,11 @@ pub(crate) mod linked {
             }
             let grant = crate::device_live::ForegroundInbox::new(dir, db, *contact, router.clone())
                 .ready(false)?;
+            // A setup wait can finish normally without a contact accepting.
+            // Recheck every selected grant before handing any ticket to Android.
+            if after_setup && (grant.remote.is_none() || grant.needs_reapproval) {
+                return Err(DaemonError::ConsentRequired);
+            }
             tickets.push(issue_linked_ticket(&grant, now)?);
         }
         Ok(tickets)
@@ -510,7 +516,7 @@ pub(crate) mod linked {
                 match db.device_text(
                     Endpoint::Linked,
                     id,
-                    Action::Inbox(router.hop_pk, Operation::ReceiveOnly(&payload)),
+                    Action::Inbox(router.hop_pk, Operation::ImportCopy(&payload)),
                     unix_ms() / 1000,
                     &Envelopes,
                 ) {

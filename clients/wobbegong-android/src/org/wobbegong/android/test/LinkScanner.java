@@ -43,15 +43,26 @@ import org.wobbegong.android.test.MainActivity.NativeRequest;
 
 /** One foreground-only preview. Camera frames never enter the WebView or engine. */
 final class LinkScanner implements SurfaceHolder.Callback {
+    private static final Pattern DEVICE_REQUEST = Pattern.compile("WBG-REQUEST-1:[A-Za-z0-9_-]{181}[AQgw]");
+    private static final Pattern DEVICE_ID = Pattern.compile("WBG-LINK-DEVICE-1:[0-9a-f]{64}");
+    private static final Pattern UPDATE_REQUEST = Pattern.compile("WBG-HISTORY-2:[A-Za-z0-9_-]{224}");
+    private static final Pattern CATCHUP = Pattern.compile("WBG-CATCHUP-1:[A-Za-z0-9_-]{266}[AEIMQUYcgkosw048]");
+    private static final Pattern SHARED_CHATS = Pattern.compile("WBG-SHARED-CHATS-1:[A-Za-z0-9_-]{224}");
     private static final Pattern APPROVAL = Pattern.compile("WBG-APPROVAL-2:[A-Za-z0-9_-]{171}\\.[A-Za-z0-9_-]{43}");
     private static final Pattern NOTICE = Pattern.compile("WBG-REVOKED-1:[A-Za-z0-9_-]{171}");
-    private static final Pattern ACCOUNT = Pattern.compile("WBG-LINK-ACCOUNT-1:WBG0:[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]");
+    private static final String PUBLIC_ID = "WBG0:[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]";
+    private static final Pattern ACCOUNT = Pattern.compile("WBG-LINK-ACCOUNT-1:" + PUBLIC_ID);
+    private static final Pattern CONTACT = Pattern.compile("WBG-INBOX-CONTACT-1:" + PUBLIC_ID);
+    private static final String CONTACTS_PREFIX = "WBG-INBOX-CONTACTS-1:";
+    private static final Pattern CONTACTS = Pattern.compile(CONTACTS_PREFIX + PUBLIC_ID + "(?:," + PUBLIC_ID + "){1,3}");
+    private static final String FIND_PREFIX = "WBG-FIND-CONTACTS-1:";
+    private static final Pattern FIND = Pattern.compile(FIND_PREFIX + PUBLIC_ID + "(?:," + PUBLIC_ID + "){0,3}");
     private static final Pattern ROUTER = Pattern.compile(
         "(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})"
         + ":([1-9][0-9]{0,4})#(?!A{43}$)[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]");
     private final Activity activity;
     private final NativeRequest request;
-    private final CopyScan copy = new CopyScan();
+    private final CopyScan copy;
     private final Consumer<String> receive;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final HandlerThread worker = new HandlerThread("Link QR");
@@ -65,6 +76,7 @@ final class LinkScanner implements SurfaceHolder.Callback {
     LinkScanner(Activity activity, NativeRequest request, Consumer<String> receive) {
         this.activity = activity;
         this.request = request;
+        this.copy = CopyScan.forRequest(request);
         this.receive = receive;
     }
 
@@ -80,11 +92,24 @@ final class LinkScanner implements SurfaceHolder.Callback {
 
     // Only a syntactic filter. Signed codes still require vault verification.
     static boolean matches(String text, NativeRequest request) {
-        if (text == null || text.length() > 256) return false;
+        boolean history = request == NativeRequest.UPDATE_REQUEST || request == NativeRequest.SHARE_REQUEST;
+        if (text == null || text.length() > (history ? 300 : 256)) return false;
         switch (request) {
+            case DEVICE_REQUEST: return DEVICE_REQUEST.matcher(text).matches();
+            case DEVICE_ID: return DEVICE_ID.matcher(text).matches();
+            case UPDATE_REQUEST: return UPDATE_REQUEST.matcher(text).matches() || CATCHUP.matcher(text).matches();
+            case SHARE_REQUEST: return SHARED_CHATS.matcher(text).matches() || CATCHUP.matcher(text).matches();
             case APPROVAL: return APPROVAL.matcher(text).matches();
             case REVOCATION: return NOTICE.matcher(text).matches();
             case ACCOUNT: return ACCOUNT.matcher(text).matches();
+            case CONTACT:
+                if (CONTACT.matcher(text).matches()) return true;
+                boolean search = FIND.matcher(text).matches();
+                if (!search && !CONTACTS.matcher(text).matches()) return false;
+                java.util.Set<String> ids = new java.util.HashSet<>();
+                for (String id : text.substring((search ? FIND_PREFIX : CONTACTS_PREFIX).length()).split(","))
+                    if (!ids.add(id)) return false;
+                return true;
             case ROUTER: return routerInvitation(text);
             default: return false;
         }
@@ -93,12 +118,32 @@ final class LinkScanner implements SurfaceHolder.Callback {
     // One foreground scan owns all parts. The digest catches mixed
     // scans. Only the vault can authorize the completed encrypted copy.
     static final class CopyScan {
-        private static final String PREFIX = "WBG-HISTORY-COPY-2:";
-        private static final Pattern SINGLE = Pattern.compile(PREFIX + "[A-Za-z0-9_-]{1366}");
-        private static final Pattern PART = Pattern.compile(
-            "WBG-HISTORY-PART-([12]):([a-f0-9]{64}):([1-9]|1[0-6]):([A-Za-z0-9_-]{1356,1366})");
+        private final String prefix;
+        private final Pattern single;
+        private final Pattern part;
         private String[] parts = new String[0];
         private String id;
+
+        static CopyScan forRequest(NativeRequest action) {
+            switch (action) {
+                case COPY: return new CopyScan("WBG-HISTORY-COPY-2:", "HISTORY");
+                case INBOX_REQUEST: return new CopyScan("WBG-INBOX-REQUEST-1:", "INBOX");
+                case INBOX_APPROVAL: return new CopyScan("WBG-INBOX-APPROVAL-1:", "INBOX-APPROVAL");
+                case INBOX_CONFIRMATION: return new CopyScan("WBG-INBOX-CONFIRMATION-1:", "INBOX-CONFIRMATION");
+                case INBOX_STOP: return new CopyScan("WBG-INBOX-STOP-1:", "INBOX-STOP");
+                case OFFLINE_REQUEST: return new CopyScan("WBG-OFFLINE-REQUEST-1:", "OFFLINE-REQUEST");
+                case OFFLINE_APPROVAL: return new CopyScan("WBG-OFFLINE-APPROVAL-1:", "OFFLINE-APPROVAL");
+                case OFFLINE_TEXT: return new CopyScan("WBG-OFFLINE-TEXT-1:", "OFFLINE-TEXT");
+                default: return null;
+            }
+        }
+
+        private CopyScan(String prefix, String kind) {
+            this.prefix = prefix;
+            single = Pattern.compile(prefix + "[A-Za-z0-9_-]{1365}[AQgw]");
+            part = Pattern.compile("WBG-" + kind + "-PART-" + (kind.startsWith("INBOX") ? "(1)" : "([12])")
+                + ":([a-f0-9]{64}):([1-9]|1[0-6]):([A-Za-z0-9_-]{1356,1366})");
+        }
 
         void clear() {
             parts = new String[0];
@@ -115,8 +160,8 @@ final class LinkScanner implements SurfaceHolder.Callback {
 
         String accept(String code) {
             if (code == null || code.length() > 1500) throw new IllegalArgumentException();
-            if (id == null && SINGLE.matcher(code).matches()) return code;
-            Matcher frame = PART.matcher(code);
+            if (id == null && single.matcher(code).matches()) return code;
+            Matcher frame = part.matcher(code);
             if (!frame.matches()) throw new IllegalArgumentException();
             int count = "1".equals(frame.group(1)) ? 4 : 16;
             int index = Integer.parseInt(frame.group(3)) - 1;
@@ -133,7 +178,7 @@ final class LinkScanner implements SurfaceHolder.Callback {
             }
             parts[index] = text;
             if (missing() != 0) return null;
-            String sealed = PREFIX + String.join("", parts);
+            String sealed = prefix + String.join("", parts);
             try {
                 byte[] hash = MessageDigest.getInstance("SHA-256").digest(sealed.getBytes(StandardCharsets.US_ASCII));
                 String digest = String.format(Locale.ROOT, "%064x", new java.math.BigInteger(1, hash));
@@ -172,11 +217,43 @@ final class LinkScanner implements SurfaceHolder.Callback {
         preview.getHolder().addCallback(this);
         dialog = new AlertDialog.Builder(activity)
             .setTitle(request == NativeRequest.COPY ? "Scan encrypted copy"
+                : request == NativeRequest.INBOX_REQUEST ? "Scan inbox request"
+                : request == NativeRequest.INBOX_APPROVAL ? "Scan inbox approval"
+                : request == NativeRequest.INBOX_CONFIRMATION ? "Scan renewal confirmation"
+                : request == NativeRequest.INBOX_STOP ? "Scan stop notice"
+                : request == NativeRequest.DEVICE_REQUEST ? "Scan device request"
+                : request == NativeRequest.DEVICE_ID ? "Scan device ID"
+                : request == NativeRequest.UPDATE_REQUEST ? "Scan update request"
+                : request == NativeRequest.SHARE_REQUEST ? "Scan history sync request"
                 : request == NativeRequest.ROUTER ? "Scan router invitation"
                 : request == NativeRequest.ACCOUNT ? "Scan original account ID"
+                : request == NativeRequest.CONTACT ? "Scan contact IDs"
+                : request == NativeRequest.OFFLINE_REQUEST ? "Scan offline request"
+                : request == NativeRequest.OFFLINE_APPROVAL ? "Scan offline approval"
+                : request == NativeRequest.OFFLINE_TEXT ? "Scan offline text"
                 : request == NativeRequest.REVOCATION ? "Scan revocation" : "Scan approval")
-            .setMessage(request == NativeRequest.ACCOUNT
-                ? "Scan Show account ID on the desktop you unlocked. Never use a forwarded image."
+            .setMessage(request == NativeRequest.DEVICE_REQUEST
+                ? "Scan the request on the new device you control. You’ll check its ID separately."
+                : request == NativeRequest.DEVICE_ID
+                ? "Open Show device ID separately on the other device. Never use a forwarded image."
+                : request == NativeRequest.UPDATE_REQUEST
+                ? "Scan a one-time update or catch-up request on the linked device. Check its ID before sharing."
+                : request == NativeRequest.SHARE_REQUEST
+                ? "Scan the history request on your linked device. Review the selected chats before allowing ongoing sync."
+                : request == NativeRequest.INBOX_REQUEST
+                ? "On the linked device, show the inbox request QR codes and play the parts automatically."
+                : request == NativeRequest.INBOX_APPROVAL
+                ? "Ask your contact to show the inbox approval on their original device. Check the linked device ID before accepting."
+                : request == NativeRequest.INBOX_CONFIRMATION
+                ? "Scan the confirmation on your contact’s device after they accept the renewal. Check the chat and router before finishing."
+                : request == NativeRequest.INBOX_STOP
+                ? "Scan the stop notice on your contact’s device. You’ll review the chat before closing this inbox."
+                : request == NativeRequest.ACCOUNT
+                ? "Scan Show account ID on the original device you unlocked. Never use a forwarded image."
+                : request == NativeRequest.CONTACT
+                ? "Show the QR on your original device and compare each full ID. Use search codes only in Find a saved conversation."
+                : copy != null && request != NativeRequest.COPY
+                ? "Keep the other phone’s code in view while it plays all parts. Check the contact and device before confirming."
                 : "Center the full QR code from the original device. You’ll review it before confirming.")
             .setView(preview)
             .setNegativeButton("Cancel", null)
@@ -195,7 +272,7 @@ final class LinkScanner implements SurfaceHolder.Callback {
     void close() {
         if (closed) return;
         closed = true;
-        copy.clear();
+        if (copy != null) copy.clear();
         main.removeCallbacks(timeout);
         if (camera != null) camera.close();
         // Finish any in-flight luminance read before releasing its buffers.
@@ -308,20 +385,35 @@ final class LinkScanner implements SurfaceHolder.Callback {
 
     private void onCode(String code) {
         if (closed) return;
-        if (request == NativeRequest.COPY) {
+        if (copy != null) {
             try {
                 code = copy.accept(code);
             } catch (IllegalArgumentException invalid) {
-                fail("Use QR codes from one encrypted copy. Start again or paste the entire code.");
+                fail(request == NativeRequest.INBOX_REQUEST
+                    ? "Use QR codes from one inbox request. Start again or paste the entire request."
+                    : request == NativeRequest.INBOX_APPROVAL
+                    ? "Use QR codes from one inbox approval. Start again or paste the entire approval."
+                    : request == NativeRequest.INBOX_CONFIRMATION
+                    ? "Use one renewal confirmation from your contact. Start again or paste the entire confirmation."
+                    : request == NativeRequest.INBOX_STOP
+                    ? "Use one inbox stop notice from your contact. Start again or paste the entire notice."
+                    : request != NativeRequest.COPY
+                    ? "Use all parts of one matching offline code. Start again or paste the entire code."
+                    : "Use QR codes from one encrypted copy. Start again or paste the entire code.");
                 return;
             }
             if (code == null) {
                 dialog.setMessage("Waiting for part " + copy.missing() + " of " + copy.count()
-                    + ". Keep scanning or show that part on the original device.");
+                    + ". Keep scanning or show that part on the other device.");
                 return;
             }
         } else if (!matches(code, request)) {
             fail(request == NativeRequest.ACCOUNT ? "Expected the separate account ID QR code."
+                : request == NativeRequest.CONTACT ? "Expected the contact ID code from My devices."
+                : request == NativeRequest.DEVICE_REQUEST ? "Expected a device request QR code."
+                : request == NativeRequest.DEVICE_ID ? "Expected the separate device ID QR code."
+                : request == NativeRequest.UPDATE_REQUEST ? "Expected a one-time update or catch-up QR code."
+                : request == NativeRequest.SHARE_REQUEST ? "Expected a single or multiple chat history request."
                 : request == NativeRequest.ROUTER ? "Expected a router address and public key."
                 : request == NativeRequest.REVOCATION ? "Expected a revocation QR code." : "Expected an approval QR code.");
             return;

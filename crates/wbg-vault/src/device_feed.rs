@@ -2,6 +2,7 @@
 //! device and relay. Each pull uses a new response key and the last committed
 //! checkpoint. No contact name, reusable session key or direct address goes
 //! in the request. Automatic and offline requests have different domains.
+use super::super::chat::inbox::{InboxDirectory, PendingRenewal};
 use super::{
     LinkedUpdate, Result, Selection, VaultDb, accept_snapshot, catchup, confirmed, fresh,
     has_table, invalid, public, roster,
@@ -749,6 +750,34 @@ impl VaultDb {
     /// # Errors
     /// Refuses a revoked link or an unreadable or oversized directory.
     pub fn shared_history_groups(&self) -> Result<Vec<Vec<String>>> {
+        self.shared_history_groups_matching(|_, _| true)
+    }
+
+    /// Suggest renewal only where each established inbox matches its own
+    /// history grant. A shared router alone does not identify the desktop.
+    /// The renewal transaction checks every grant again before sending.
+    ///
+    /// # Errors
+    /// Refuses a revoked link or an unreadable or oversized directory.
+    pub fn shared_renewal_groups(
+        &self,
+        inboxes: &InboxDirectory,
+        renewals: &[PendingRenewal],
+    ) -> Result<Vec<Vec<String>>> {
+        self.shared_history_groups_matching(|id, relay| {
+            inboxes.matching_inbox_until(id, relay).is_some()
+                && !inboxes
+                    .pending_replies
+                    .iter()
+                    .any(|item| item.contact == id)
+                && !renewals.iter().any(|item| item.contact == id)
+        })
+    }
+
+    fn shared_history_groups_matching(
+        &self,
+        include: impl Fn(&str, &[u8; 32]) -> bool,
+    ) -> Result<Vec<Vec<String>>> {
         let conn = self.lock_conn()?;
         confirmed(&conn)?;
         if !has_table(&conn, "device_feed_local")? {
@@ -767,8 +796,11 @@ impl VaultDb {
             }
             let relay: [u8; 32] = row.get(1)?;
             let owner: [u8; 32] = row.get(2)?;
-            let group: &mut Vec<String> = routes.entry((relay, owner)).or_default();
-            group.push(row.get(0)?);
+            let contact: String = row.get(0)?;
+            if include(&contact, &relay) {
+                let group: &mut Vec<String> = routes.entry((relay, owner)).or_default();
+                group.push(contact);
+            }
         }
         let mut groups: Vec<_> = routes.into_values().filter(|ids| ids.len() > 1).collect();
         groups.sort_unstable();
@@ -927,6 +959,25 @@ impl VaultDb {
         self.seal_history(signer, &device, Selection::Automatic(request), now, seal)
     }
 
+    /// Recheck the local link and checkpoint before retransmitting the
+    /// same sealed request. This never issues a new request or extends it.
+    ///
+    /// # Errors
+    /// Rejects a consumed or expired pull, a changed grant or cursor, or a
+    /// link that is no longer confirmed.
+    pub fn check_history_retry(&self, pending: &Pending<'_>, now: u64) -> Result<()> {
+        fresh(pending.issued, now)?;
+        if pending.used || now - pending.issued > MAX_AGE {
+            return Err(invalid());
+        }
+        let conn = self.lock_conn()?;
+        confirmed(&conn)?;
+        if pending.subscription.cursor(&conn)? != pending.cursor {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     /// Commit a signed page and device list atomically. Returns `None` only
     /// after locking the link with a verified owner withdrawal. A failed
     /// response cannot consume a request or advance a checkpoint.
@@ -997,6 +1048,7 @@ impl VaultDb {
             roster,
             histories: vec![history],
             contacts_only: 0,
+            copied_contacts: Vec::new(),
             kept_names: 0,
         }))
     }

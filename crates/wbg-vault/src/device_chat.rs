@@ -182,6 +182,8 @@ pub enum Action<'a> {
     AcceptRequestInbox([u8; 32], InboxDuration, Option<u64>),
     /// Run the linked end of an ordinary DM session.
     Inbox([u8; 32], live::Operation<'a>),
+    /// Work only on the local reply queue of the reviewed inbox window.
+    LocalQueue(u64, live::Operation<'a>),
     /// Accept a grant explicitly allowing saved copies on both accounts.
     AcceptSync(&'a [u8], [u8; 32]),
     /// Exchange texts with persistent conversation sync enabled.
@@ -449,7 +451,7 @@ fn parse_request(
         || offer.owner != owner
         || offer.peer != peer
         || offer.device != *device
-        || (offer.live.as_ref().is_some_and(|o| o.paired)
+        || (offer.live.as_ref().is_some_and(|o| !o.receipts.single())
             && offer.duration.seconds() <= LIFETIME_SECONDS)
         || ((!offer.duration.is_preview() || offer.replaces.is_some())
             && !offer.live.as_ref().is_some_and(|o| o.inbox && o.save))
@@ -564,8 +566,11 @@ impl Session {
             .relay()
             .map(|key| live::State::new(key, action.saves_history(), action.inbox()))
             .transpose()?;
-        if let Some(live) = &mut live {
-            live.paired = live.inbox && action.duration().seconds() > LIFETIME_SECONDS;
+        if let Some(live) = &mut live
+            && live.inbox
+            && action.duration().seconds() > LIFETIME_SECONDS
+        {
+            live.receipts = live::ReceiptWindow::day();
         }
         let offer = Offer {
             live: live.as_ref().map(live::State::offer),
@@ -830,6 +835,24 @@ fn store_session(
     Ok(())
 }
 
+/// Bind each reviewed ID to its source. Never reinterpret an outdated
+/// saved-contact selection as new IDs or silently import a new contact.
+pub enum PrivateInboxContacts<'a> {
+    Saved(&'a [AccountId]),
+    Entered(&'a [AccountId]),
+    Mixed {
+        contacts: &'a [AccountId],
+        saved: &'a [bool],
+    },
+}
+
+/// Fresh, separately sealed requests in the order the user selected them.
+pub struct PrivateInboxRenewals {
+    pub expires_at: u64,
+    pub setup: inbox::RenewalSetup,
+    pub packets: Vec<Vec<u8>>,
+}
+
 #[derive(Clone, Copy)]
 enum SharedInboxRequest {
     Initial,
@@ -839,6 +862,10 @@ enum SharedInboxRequest {
 
 enum RequestSource<'a> {
     Code(&'a [u8]),
+    RetryCode {
+        wire: &'a [u8],
+        reviewed_until: u64,
+    },
     Received {
         owner_hop: [u8; 32],
         kind: InboxProposal,
@@ -886,6 +913,7 @@ impl VaultDb {
             now,
             codec,
         )
+        .map(|(wire, _)| wire)
     }
 
     /// Approve a live exchange with persistent device and account history.
@@ -909,6 +937,7 @@ impl VaultDb {
             now,
             codec,
         )
+        .map(|(wire, _)| wire)
     }
 
     /// Allow a verified peer to send ordinary text copies to a linked device.
@@ -937,6 +966,7 @@ impl VaultDb {
             now,
             codec,
         )
+        .map(|(wire, _)| wire)
     }
 
     fn authorize_chat(
@@ -952,13 +982,15 @@ impl VaultDb {
         ),
         now: u64,
         codec: &impl Handoff,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<(Vec<u8>, InboxProposal)> {
         let (source, relay, save, inbox) = request;
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let account = check_owner(&tx, signer)?;
         let request = match source {
-            RequestSource::Code(wire) => codec.open(signer, wire)?,
+            RequestSource::Code(wire) | RequestSource::RetryCode { wire, .. } => {
+                codec.open(signer, wire)?
+            }
             RequestSource::Received { owner_hop, .. } => renewal::received(
                 &tx,
                 device,
@@ -992,12 +1024,23 @@ impl VaultDb {
         let mut grant = [GRANT, request.as_slice()].concat();
         let sig = signer.sign(&grant);
         grant.extend_from_slice(&sig);
-        if offer.live.is_some() {
+        if let RequestSource::RetryCode { reviewed_until, .. } = source {
+            if offer.issued.checked_add(LIFETIME_SECONDS) != Some(reviewed_until) {
+                return Err(invalid());
+            }
+            sync::require_existing_approval(&tx, &grant, &offer)?;
+        } else if offer.live.is_some() {
             sync::authorize(&tx, &grant, &offer)?;
         }
         let encrypted = codec.seal(&descriptor.x25519_pk, &grant)?;
         tx.commit()?;
-        Ok(encrypted)
+        // Derive the packet type from the same validated, signed request.
+        let kind = if offer.replaces.is_some() {
+            InboxProposal::Renewal
+        } else {
+            InboxProposal::Initial
+        };
+        Ok((encrypted, kind))
     }
 
     /// Apply an existing owner's signed notice at a peer even if the peer has
@@ -1021,6 +1064,250 @@ impl VaultDb {
         ban_device(self, &tx, &owner.to_wbg0_string(), device)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Prepare private codes for saved contacts without shared history.
+    /// A reviewed deadline requires existing requests for the whole selection.
+    /// Return their common expiry and envelopes in order without sending.
+    ///
+    /// # Errors
+    /// Reject missing, repeated, stale or mismatched requests, renewals,
+    /// established sessions and failures to seal any envelope.
+    pub fn request_private_inboxes(
+        &self,
+        contacts: &[AccountId],
+        pin: [u8; 32],
+        duration: InboxDuration,
+        reviewed_until: Option<u64>,
+        now: u64,
+        codec: &impl Handoff,
+    ) -> Result<(u64, Vec<Vec<u8>>)> {
+        self.request_private_inbox_batch(
+            PrivateInboxContacts::Saved(contacts),
+            pin,
+            duration,
+            reviewed_until,
+            now,
+            codec,
+        )
+    }
+
+    /// Create separate private requests atomically without importing history.
+    /// The original owner and each contact still approve independently.
+    ///
+    /// # Errors
+    /// Reject inconsistent or stale selections, shared chats, duplicate IDs, active
+    /// sessions, or a retry outside the original signed approval window.
+    pub fn request_private_inbox_batch(
+        &self,
+        selection: PrivateInboxContacts<'_>,
+        pin: [u8; 32],
+        duration: InboxDuration,
+        reviewed_until: Option<u64>,
+        now: u64,
+        codec: &impl Handoff,
+    ) -> Result<(u64, Vec<Vec<u8>>)> {
+        let contacts = match selection {
+            PrivateInboxContacts::Saved(ids) | PrivateInboxContacts::Entered(ids) => ids,
+            PrivateInboxContacts::Mixed { contacts, saved } => {
+                if saved.len() != contacts.len()
+                    || !saved.contains(&true)
+                    || !saved.contains(&false)
+                {
+                    return Err(invalid());
+                }
+                contacts
+            }
+        };
+        if !(2..=super::history::feed::MAX_SHARED_CHATS).contains(&contacts.len()) {
+            return Err(invalid());
+        }
+        let mut conn = self.lock_conn()?;
+        expire_sessions(&conn, now)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        setup(&tx)?;
+        let link = confirmed(&tx)?;
+        let clock = i64::try_from(now).map_err(|_| invalid())?;
+        let issued = match reviewed_until {
+            Some(until) => until.checked_sub(LIFETIME_SECONDS).ok_or_else(invalid)?,
+            None => now,
+        };
+        fresh(issued, now)?;
+        let deadline = issued.checked_add(duration.seconds()).ok_or_else(invalid)?;
+        i64::try_from(deadline).map_err(|_| invalid())?;
+        let has_feed = super::has_table(&tx, "device_feed_local")?;
+        let has_chats = super::has_table(&tx, "device_link_conversations")?;
+        let mut codes = Vec::with_capacity(contacts.len());
+        for (index, &contact) in contacts.iter().enumerate() {
+            let id = contact.to_wbg0_string();
+            let saved = has_chats
+                && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM device_link_conversations WHERE contact=?1)",
+                    [&id],
+                    |row| row.get::<_, bool>(0),
+                )?;
+            let shared = has_feed
+                && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM device_feed_local WHERE contact=?1)",
+                    [&id],
+                    |row| row.get::<_, bool>(0),
+                )?;
+            let expect_saved = match selection {
+                PrivateInboxContacts::Saved(_) => true,
+                PrivateInboxContacts::Entered(_) => false,
+                PrivateInboxContacts::Mixed { saved, .. } => saved[index],
+            };
+            if saved != expect_saved
+                || shared
+                || contact == link.account
+                || contacts[..index].contains(&contact)
+            {
+                return Err(invalid());
+            }
+            let action = Action::RequestInbox(pin, duration);
+            let context = renewal::Context {
+                db: self,
+                conn: &tx,
+                contact,
+                device: link.device,
+                now,
+                codec,
+            };
+            let existing = load_session(&tx, &id, &link.device, now)?;
+            context.restrict_replies(Endpoint::Linked, action, existing.is_some())?;
+            let (window, state) = match (reviewed_until, existing) {
+                (None, None) => Session::start(&tx, Endpoint::Linked, contact, action, now, codec)?,
+                (Some(until), Some((window, state))) => {
+                    if !state.ratchet.is_empty()
+                        || window.duration != duration
+                        || !matches!(
+                            inbox::setup_hint(&tx, &link, &id, window, &state.request, pin)?,
+                            inbox::InboxSetup::Requested { approve_by, shared_route: false, .. } if approve_by == until
+                        )
+                    {
+                        return Err(invalid());
+                    }
+                    (window, state)
+                }
+                _ => return Err(invalid()),
+            };
+            action.check_mode(&state)?;
+            state.check_request_list(&tx, &link.device)?;
+            codes.push(codec.seal(&link.owner_route, &state.request)?);
+            if reviewed_until.is_some() {
+                context.observe()?;
+            } else {
+                inbox::begin(&tx, &id)?;
+                store_session(&tx, &id, &link.device, window, &state, clock, true)?;
+            }
+        }
+        tx.commit()?;
+        Ok((deadline, codes))
+    }
+
+    /// Prepare fresh renewals without a shared history route. The old inboxes
+    /// remain active until each contact confirms its own replacement.
+    ///
+    /// # Errors
+    /// Refuse the entire selection if any inbox is unestablished, busy,
+    /// already renewing, pinned to a different router or cannot be sealed.
+    pub fn renew_private_inboxes(
+        &self,
+        contacts: &[AccountId],
+        pin: [u8; 32],
+        duration: InboxDuration,
+        now: u64,
+        codec: &impl Handoff,
+    ) -> Result<PrivateInboxRenewals> {
+        self.prepare_private_renewals(contacts, pin, duration, None, now, codec)
+    }
+
+    /// With a missed deadline, replace only matching, unestablished private
+    /// requests. Without one, require established inboxes as usual.
+    ///
+    /// # Errors
+    /// Reject the entire selection if any request changed, is still open,
+    /// expired, has a shared history route or already has a renewal pending.
+    pub fn prepare_private_renewals(
+        &self,
+        contacts: &[AccountId],
+        pin: [u8; 32],
+        duration: InboxDuration,
+        missed_until: Option<u64>,
+        now: u64,
+        codec: &impl Handoff,
+    ) -> Result<PrivateInboxRenewals> {
+        if !(2..=super::history::feed::MAX_SHARED_CHATS).contains(&contacts.len())
+            || missed_until.is_some_and(|until| until > now)
+        {
+            return Err(invalid());
+        }
+        let mut conn = self.lock_conn()?;
+        expire_sessions(&conn, now)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        setup(&tx)?;
+        let link = confirmed(&tx)?;
+        let expires_at = now.checked_add(duration.seconds()).ok_or_else(invalid)?;
+        let approve_by = now.checked_add(LIFETIME_SECONDS).ok_or_else(invalid)?;
+        let setup = inbox::RenewalSetup {
+            approve_by: i64::try_from(approve_by).map_err(|_| invalid())?,
+            duration,
+            needs_reapproval: false,
+        };
+        let mut missed_duration = None;
+        let check_history = missed_until.is_some() && super::has_table(&tx, "device_feed_local")?;
+        let mut packets = Vec::with_capacity(contacts.len());
+        for (index, &contact) in contacts.iter().enumerate() {
+            if contact == link.account || contacts[..index].contains(&contact) {
+                return Err(invalid());
+            }
+            let id = contact.to_wbg0_string();
+            let saved = load_session(&tx, &id, &link.device, now)?;
+            let renewal = renewal::Context {
+                db: self,
+                conn: &tx,
+                contact,
+                device: link.device,
+                now,
+                codec,
+            };
+            if renewal.pending()? {
+                return Err(invalid());
+            }
+            let (window, active) = saved.as_ref().ok_or_else(invalid)?;
+            let established = active.live.as_ref().and_then(|live| live.remote).is_some();
+            if let Some(until) = missed_until {
+                // A history route on another pin must not silently turn a
+                // shared request into a private one during recovery.
+                if established
+                    || !active.ratchet.is_empty()
+                    || *missed_duration.get_or_insert(window.duration) != window.duration
+                    || (check_history
+                        && tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM device_feed_local WHERE contact=?1)",
+                            [&id],
+                            |row| row.get::<_, bool>(0),
+                        )?)
+                    || !matches!(inbox::setup_hint(&tx, &link, &id, *window, &active.request, pin)?,
+                        inbox::InboxSetup::Requested { approve_by, shared_route: false, .. } if approve_by == until)
+                {
+                    return Err(invalid());
+                }
+                active.check_request_list(&tx, &link.device)?;
+            } else if !established {
+                return Err(invalid());
+            }
+            let draft = renewal.prepare_request(saved.as_ref(), pin, duration, None)?;
+            packets.push(codec.seal(&link.owner_route, &draft.request)?);
+            renewal.observe()?;
+        }
+        Self::remember_renewal_group(&tx, contacts, link.device)?;
+        tx.commit()?;
+        Ok(PrivateInboxRenewals {
+            expires_at,
+            setup,
+            packets,
+        })
     }
 
     /// Prepare separate first-time inbox requests for selected shared chats.
@@ -1166,8 +1453,37 @@ impl VaultDb {
             };
             store_session(&tx, &id, &device, window, &state, clock, true)?;
         }
+        if !matches!(kind, SharedInboxRequest::Initial) {
+            Self::remember_renewal_group(&tx, contacts, device)?;
+        }
         tx.commit()?;
         u64::try_from(deadline).map_err(|_| invalid())
+    }
+
+    fn remember_renewal_group(
+        tx: &Connection,
+        contacts: &[AccountId],
+        device: [u8; 32],
+    ) -> Result<()> {
+        // Preserve only the selection validated together above. A
+        // confirmation can outlive the old inbox or its saved address.
+        // Removing a renewal also removes its membership, so a later
+        // request for the same contact cannot inherit this shortcut.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS linked_renewal_groups(
+                contact TEXT NOT NULL, device BLOB NOT NULL, batch BLOB NOT NULL,
+                PRIMARY KEY(contact,device),
+                FOREIGN KEY(contact,device) REFERENCES linked_inbox_renewals(contact,device) ON DELETE CASCADE
+            );",
+        )?;
+        let batch: [u8; 16] = tx.query_row("SELECT randomblob(16)", [], |row| row.get(0))?;
+        for contact in contacts {
+            tx.execute(
+                "INSERT INTO linked_renewal_groups(contact,device,batch) VALUES (?1,?2,?3)",
+                params![contact.to_wbg0_string(), device, batch],
+            )?;
+        }
+        Ok(())
     }
 
     /// Run a consented action under an exclusive transaction. Failure never
@@ -1216,6 +1532,30 @@ impl VaultDb {
         let device = session_device(self, &tx, local, &id)?;
         let clock = i64::try_from(now).map_err(|_| invalid())?;
         let saved = load_session(&tx, &id, &device, now)?;
+        // Resolve the pin inside the same transaction as the queue operation.
+        // A missing address must never authorize a poll, release or exchange.
+        let action = if let Action::LocalQueue(until, op) = action {
+            use live::Operation;
+            let (window, state) = saved.as_ref().ok_or_else(invalid)?;
+            if !matches!(local, Endpoint::Linked)
+                || window.issued.checked_add(window.duration.seconds()) != Some(until)
+                || !matches!(
+                    op,
+                    Operation::Stage(_)
+                        | Operation::Queue(..)
+                        | Operation::ReviewQueue
+                        | Operation::EditQueued(..)
+                        | Operation::RemoveQueued(..)
+                        | Operation::StopSyncedRetry(_)
+                )
+            {
+                return Err(invalid());
+            }
+            let live = state.live.as_ref().ok_or_else(invalid)?;
+            Action::Inbox(live.relay, op)
+        } else {
+            action
+        };
         let renewal = renewal::Context {
             db: self,
             conn: &tx,

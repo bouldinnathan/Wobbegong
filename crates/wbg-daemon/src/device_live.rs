@@ -26,7 +26,7 @@ use zeroize::Zeroizing;
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "device_live_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 /// Check an independently provided router before any live request or grant.
 ///
@@ -123,6 +123,7 @@ enum SessionInput {
     #[cfg(target_os = "linux")]
     Terminal(mpsc::Receiver<Zeroizing<String>>),
     CheckInbox,
+    WaitForSetup,
     ReceiveOnly {
         wait_for_text: bool,
     },
@@ -132,12 +133,17 @@ enum SessionInput {
 }
 
 impl SessionInput {
-    fn waiting_for_text(&self) -> bool {
+    fn receive_only(&self) -> bool {
+        matches!(self, Self::ReceiveOnly { .. } | Self::WaitForSetup)
+    }
+
+    fn extended_wait(&self) -> bool {
         matches!(
             self,
-            Self::ReceiveOnly {
-                wait_for_text: true
-            }
+            Self::WaitForSetup
+                | Self::ReceiveOnly {
+                    wait_for_text: true
+                }
         )
     }
 
@@ -145,9 +151,10 @@ impl SessionInput {
         match self {
             #[cfg(target_os = "linux")]
             Self::Terminal(lines) => lines.recv().await,
-            Self::CheckInbox | Self::ReceiveOnly { .. } | Self::SendReply { .. } => {
-                std::future::pending().await
-            }
+            Self::CheckInbox
+            | Self::WaitForSetup
+            | Self::ReceiveOnly { .. }
+            | Self::SendReply { .. } => std::future::pending().await,
         }
     }
 }
@@ -249,8 +256,9 @@ impl Live<'_> {
         let mut connected = false;
         let mut inbox_ready = false;
         let mut warned = false;
-        let receive_only = matches!(input, SessionInput::ReceiveOnly { .. });
-        let waiting = input.waiting_for_text();
+        let receive_only = input.receive_only();
+        let waiting = input.extended_wait();
+        let setup_wait = matches!(input, SessionInput::WaitForSetup);
         let started = tokio::time::Instant::now();
         let mut quiet_until = started + INBOX_WAIT;
         loop {
@@ -360,6 +368,12 @@ impl Live<'_> {
                 && result.remote.is_some()
             {
                 inbox_ready = true;
+                if setup_wait {
+                    // Send the verified setup receipt below and allow one
+                    // retry interval for a first text racing that receipt.
+                    quiet_until =
+                        quiet_until.min(tokio::time::Instant::now() + Duration::from_secs(4));
+                }
                 // A setup receipt is outbound too. Check the persisted
                 // session before announcing that a new text can be queued.
                 if result.incoming.is_none()
@@ -370,7 +384,7 @@ impl Live<'_> {
                     report(Event::InboxReady);
                 }
             }
-            if waiting && (result.incoming.is_some() || result.linked_reply) {
+            if waiting && !setup_wait && (result.incoming.is_some() || result.linked_reply) {
                 // Finish the burst after a quiet retry interval. Setup,
                 // receipts and replays do not end a wait for new texts.
                 quiet_until = (started + INBOX_CHECK)
@@ -386,7 +400,10 @@ impl Live<'_> {
                 report(Event::Delivered);
                 // Only the vault's authenticated receipt ends a send. A check
                 // may also retry a reply but must keep draining incoming texts.
-                if matches!(input, SessionInput::SendReply { .. }) && result.outbound.is_none() {
+                if matches!(input, SessionInput::SendReply { .. })
+                    && result.reply_count == 0
+                    && result.outbound.is_none()
+                {
                     return Ok(());
                 }
             }
@@ -576,12 +593,37 @@ impl<'a> ForegroundInbox<'a> {
             .await
     }
 
+    // The caller verified the queue revision under the account lease.
+    // Resume the existing queue without staging another copy of its head.
+    pub(crate) async fn send_reviewed_and_wait(&self) -> Result<CheckResult> {
+        self.listen(
+            self.ready(false)?,
+            SessionInput::SendReply {
+                wait_after_reply: true,
+            },
+        )
+        .await
+    }
+
     pub(crate) async fn receive_only(&self, wait_for_text: bool) -> Result<CheckResult> {
         self.listen(
             self.ready(false)?,
             SessionInput::ReceiveOnly { wait_for_text },
         )
         .await
+    }
+
+    pub(crate) fn pending_setup(&self) -> Result<Box<Update>> {
+        let initial = self.ready(false)?;
+        if initial.remote.is_some() || initial.renewing || initial.needs_reapproval {
+            return Err(DaemonError::InvalidInput("inbox setup changed".into()));
+        }
+        Ok(initial)
+    }
+
+    pub(crate) async fn wait_for_setup(&self) -> Result<CheckResult> {
+        self.listen(self.pending_setup()?, SessionInput::WaitForSetup)
+            .await
     }
 
     async fn listen(&self, initial: Box<Update>, input: SessionInput) -> Result<CheckResult> {
@@ -592,8 +634,8 @@ impl<'a> ForegroundInbox<'a> {
                 wait_after_reply: true
             }
         );
-        let receive_only = matches!(input, SessionInput::ReceiveOnly { .. });
-        let waiting = input.waiting_for_text();
+        let receive_only = input.receive_only();
+        let waiting = input.extended_wait();
         let budget = if waiting { INBOX_WAIT } else { INBOX_CHECK };
         let mut connected = false;
         let mut confirmed_replies = 0;
@@ -702,7 +744,11 @@ impl<'a> ForegroundInbox<'a> {
             }
             other => other?,
         }
-        if disconnected && (waiting || awaiting_receipt || (delivered && (!replying || follow_up)))
+        if disconnected
+            && (waiting
+                || awaiting_receipt
+                || (!replying && initial.copy_review)
+                || (delivered && (!replying || follow_up)))
         {
             wait_interrupted = true;
         }
@@ -711,6 +757,20 @@ impl<'a> ForegroundInbox<'a> {
         }
         if !connected || (replying && !pending && !delivered) {
             return Err(DaemonError::RemoteTransportDisabled);
+        }
+        // Reading a saved page and polling locally never finish a review.
+        // Only a completed inbox check under the profile lease does. This
+        // does not assert receipt delivery or remove any retry packets.
+        if !replying
+            && initial.copy_review
+            && end.copy_review
+            && !disconnected
+            && !wait_interrupted
+            && !end.renewing
+            && !end.needs_reapproval
+        {
+            self.0
+                .step(Operation::FinishCopyReview(initial.expires_at))?;
         }
         Ok(CheckResult {
             share_replies: end.share_replies,

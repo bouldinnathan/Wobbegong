@@ -81,6 +81,8 @@ pub struct LinkedUpdate {
     pub histories: Vec<History>,
     /// Number of names and IDs refreshed without transferring any texts.
     pub contacts_only: usize,
+    /// Authenticated IDs in transfer order for a fully applied contacts-only copy.
+    pub copied_contacts: Vec<String>,
     /// Conflicting manual labels skipped in favor of a signed history sync.
     pub kept_names: usize,
 }
@@ -97,8 +99,11 @@ struct ContactLabel {
 pub struct SavedContact {
     /// Contact ID checked by the original account.
     pub contact: String,
-    /// Label at the last refresh.
+    /// This device's private name, falling back to the last received label.
     pub alias: String,
+    /// The linked device has chosen its own name for this conversation.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub named_here: bool,
     /// A local history subscription exists. The original may have withdrawn it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub history_shared: bool,
@@ -139,8 +144,10 @@ pub struct SavedPage {
     pub first_linked_reply: Option<usize>,
 }
 
+#[derive(Clone, Copy)]
 enum PageAccess<'a> {
     Inspect,
+    Search(&'a str),
     Display,
     OnlyUnreadChat,
     OnlyActivityChat(Option<&'a [&'a str]>),
@@ -705,14 +712,9 @@ pub(super) fn save_linked_reply(
     Ok(!seen)
 }
 
-fn insert_live_text(
-    conn: &Connection,
-    contact: &str,
-    id: &str,
-    outgoing: bool,
-    created: u64,
-    body: &str,
-) -> Result<()> {
+// A local name and the first live text may arrive in either order.
+// Only the first writer creates the empty saved conversation.
+fn create_live_copy(conn: &Connection, contact: &str) -> Result<bool> {
     if !conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM device_link_conversations WHERE contact=?1)",
         [contact],
@@ -734,7 +736,20 @@ fn insert_live_text(
                 catch_up: None,
             },
         )?;
+        return Ok(true);
     }
+    Ok(false)
+}
+
+fn insert_live_text(
+    conn: &Connection,
+    contact: &str,
+    id: &str,
+    outgoing: bool,
+    created: u64,
+    body: &str,
+) -> Result<()> {
+    create_live_copy(conn, contact)?;
     let tag = blake3::hash(id.as_bytes());
     conn.execute(
         "INSERT INTO device_history_texts VALUES (?1,?2,?3,?4,?5)",
@@ -760,6 +775,9 @@ fn prepare_copies(conn: &Connection) -> Result<()> {
         "CREATE TABLE IF NOT EXISTS device_link_conversations (
         contact TEXT NOT NULL UNIQUE, alias TEXT NOT NULL,
         snapshot BLOB NOT NULL CHECK(length(snapshot) <= 61440)
+    );
+    CREATE TABLE IF NOT EXISTS device_link_names (
+        contact TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS device_history_last_opened (
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), contact TEXT NOT NULL
@@ -1352,6 +1370,7 @@ impl VaultDb {
         let bytes = Zeroizing::new(open(&secret)?);
         let (roster, body) = accept_snapshot(&tx, &link, &secret, issued, &bytes)?;
         let (mut contacts_only, mut kept_names) = (0, 0);
+        let mut copied_contacts = Vec::new();
         let histories = if let Some(prior) = catchup::pending(&tx)? {
             prepare_copies(&tx)?;
             catchup::local_tables(&tx)?;
@@ -1381,6 +1400,9 @@ impl VaultDb {
             let labels: Vec<ContactLabel> =
                 serde_json::from_slice(labels).map_err(|_| invalid())?;
             (contacts_only, kept_names) = import_contacts(&tx, link.account, &labels)?;
+            if kept_names == 0 {
+                copied_contacts = labels.iter().map(|label| label.contact.clone()).collect();
+            }
             Vec::new()
         } else {
             let (histories, labels) = decode_selection(body, link.account)?;
@@ -1415,6 +1437,7 @@ impl VaultDb {
             roster,
             histories,
             contacts_only,
+            copied_contacts,
             kept_names,
         })
     }
@@ -1427,14 +1450,107 @@ impl VaultDb {
         self.linked_history_for(None)
     }
 
-    fn with_copies<T>(&self, action: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    fn with_copies<T>(
+        &self,
+        action: impl FnOnce(&Connection, &Confirmed) -> Result<T>,
+    ) -> Result<T> {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        confirmed(&tx)?;
+        let link = confirmed(&tx)?;
         prepare_copies(&tx)?;
-        let result = action(&tx)?;
+        let result = action(&tx, &link)?;
         tx.commit()?;
         Ok(result)
+    }
+
+    /// Save a local name for an established inbox before its first message.
+    /// No history grant, read marker or network exchange is created.
+    ///
+    /// # Errors
+    /// Rejects changed links, stale access, an existing copy or an invalid name.
+    pub fn name_linked_inbox(
+        &self,
+        account: &str,
+        device: &str,
+        contact: &str,
+        expires_at: u64,
+        name: &str,
+        now: u64,
+    ) -> Result<()> {
+        use super::chat::inbox::SavedInbox;
+        if !super::super::valid_display_name(name) {
+            return Err(invalid());
+        }
+        self.with_copies(|conn, link| {
+            if link.account.to_wbg0_string() != account || hex::encode(link.device) != device {
+                return Err(invalid());
+            }
+            let until = match Self::saved_inbox_on(conn, link, contact, now)? {
+                SavedInbox::Ready {
+                    expires_at,
+                    needs_reapproval: false,
+                    ..
+                }
+                | SavedInbox::Pending {
+                    expires_at,
+                    needs_reapproval: false,
+                    setup: None,
+                    ..
+                } => expires_at,
+                _ => return Err(invalid()),
+            };
+            if until != expires_at || !create_live_copy(conn, contact)? {
+                return Err(invalid());
+            }
+            conn.execute(
+                "INSERT INTO device_link_names(contact,name) VALUES (?1,?2)",
+                params![contact, name],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Set a private name on this device, or clear it to show the latest
+    /// imported label. Keep it outside the snapshots replaced by sync.
+    ///
+    /// # Errors
+    /// Rejects an unconfirmed or changed link, missing chat, stale label or invalid name.
+    pub fn name_linked_contact(
+        &self,
+        account: &str,
+        device: &str,
+        contact: &str,
+        expected: &str,
+        was_local: bool,
+        name: &str,
+    ) -> Result<()> {
+        if !name.is_empty() && !super::super::valid_display_name(name) {
+            return Err(invalid());
+        }
+        self.with_copies(|conn, link| {
+            if link.account.to_wbg0_string() != account || hex::encode(link.device) != device {
+                return Err(invalid());
+            }
+            let current: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM device_link_conversations c
+                 LEFT JOIN device_link_names n USING(contact)
+                 WHERE c.contact=?1 AND coalesce(n.name,c.alias)=?2 AND (n.name IS NOT NULL)=?3)",
+                params![contact, expected, was_local],
+                |row| row.get(0),
+            )?;
+            if !current {
+                return Err(invalid());
+            }
+            if name.is_empty() {
+                conn.execute("DELETE FROM device_link_names WHERE contact=?1", [contact])?;
+            } else {
+                conn.execute(
+                    "INSERT OR REPLACE INTO device_link_names(contact,name) VALUES (?1,?2)",
+                    params![contact, name],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     /// List contact labels, IDs and transfer status without loading message bodies.
@@ -1442,7 +1558,7 @@ impl VaultDb {
     /// # Errors
     /// Rejects revoked links and unreadable storage.
     pub fn linked_contacts(&self) -> Result<Vec<SavedContact>> {
-        self.with_copies(|conn| {
+        self.with_copies(|conn, _| {
             // Keep older and contacts-only vaults readable. A missing cursor
             // cannot imply an interrupted transfer or permission to sync.
             let mut unfinished = std::collections::BTreeSet::new();
@@ -1454,10 +1570,13 @@ impl VaultDb {
                 }
             }
             let mut stmt = conn.prepare(if has_table(conn, "device_feed_local")? {
-                "SELECT c.contact,c.alias,f.contact IS NOT NULL FROM device_link_conversations c
+                "SELECT c.contact,coalesce(n.name,c.alias),f.contact IS NOT NULL,n.name IS NOT NULL
+                 FROM device_link_conversations c LEFT JOIN device_link_names n USING(contact)
                  LEFT JOIN device_feed_local f ON c.contact=f.contact ORDER BY c.rowid DESC"
             } else {
-                "SELECT contact,alias,0 FROM device_link_conversations ORDER BY rowid DESC"
+                "SELECT c.contact,coalesce(n.name,c.alias),0,n.name IS NOT NULL
+                 FROM device_link_conversations c LEFT JOIN device_link_names n USING(contact)
+                 ORDER BY c.rowid DESC"
             })?;
             Ok(stmt
                 .query_map([], |r| {
@@ -1467,6 +1586,7 @@ impl VaultDb {
                         contact,
                         alias: r.get(1)?,
                         history_shared: r.get(2)?,
+                        named_here: r.get(3)?,
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?)
@@ -1520,6 +1640,31 @@ impl VaultDb {
         Ok(self
             .saved_page(contact, Some(offset), PageAccess::Inspect)?
             .history)
+    }
+
+    /// Find saved texts in one conversation, skipping the newest `offset`
+    /// matches. Search never opens a page or advances local reminders.
+    ///
+    /// # Errors
+    /// Rejects revoked links, unknown contacts, invalid queries and page offsets.
+    pub fn search_linked_history(
+        &self,
+        contact: &str,
+        query: &str,
+        offset: u64,
+    ) -> Result<SavedPage> {
+        if query.len() > 256
+            || query.trim().is_empty()
+            || query.chars().any(char::is_control)
+            || !offset.is_multiple_of(MAX_MESSAGES as u64)
+        {
+            return Err(invalid());
+        }
+        self.saved_page(
+            Some(contact),
+            Some(offset),
+            PageAccess::Search(query.trim()),
+        )
     }
 
     /// Open one page for display, clearing only that page's local reminders.
@@ -1655,7 +1800,7 @@ impl VaultDb {
         requested: Option<u64>,
         access: PageAccess<'_>,
     ) -> Result<SavedPage> {
-        self.with_copies(|conn| {
+        self.with_copies(|conn, _| {
             // Never fall back to the latest transfer when no chat was opened.
             let last = if matches!(access, PageAccess::LastChat) {
                 Some(
@@ -1692,11 +1837,12 @@ impl VaultDb {
                     return Err(invalid());
                 }
             }
-            let opening = !matches!(access, PageAccess::Inspect);
+            let opening = !matches!(access, PageAccess::Inspect | PageAccess::Search(_));
             let (id, bytes, alias) = conn
                 .query_row(
-                    "SELECT contact,snapshot,alias FROM device_link_conversations
-                     WHERE ?1 IS NULL OR contact=?1 ORDER BY rowid DESC LIMIT 1",
+                    "SELECT c.contact,c.snapshot,coalesce(n.name,c.alias)
+                     FROM device_link_conversations c LEFT JOIN device_link_names n USING(contact)
+                     WHERE ?1 IS NULL OR c.contact=?1 ORDER BY c.rowid DESC LIMIT 1",
                     [contact],
                     |r| {
                         Ok((
@@ -1722,7 +1868,9 @@ impl VaultDb {
                 }
                 (None, _) => catchup::first_unopened_offset(conn, &history, replies)?,
             };
-            let markers = if has_table(conn, "device_history_texts")? {
+            let markers = if let PageAccess::Search(query) = access {
+                catchup::search(conn, &mut history, query, offset)?
+            } else if has_table(conn, "device_history_texts")? {
                 catchup::read(conn, &mut history, offset, opening)?
             } else if offset != 0 {
                 return Err(invalid());
@@ -1731,7 +1879,9 @@ impl VaultDb {
                 hide_tags(&mut history.messages);
                 catchup::PageMarkers::default()
             };
-            if (offset != 0 && history.messages.is_empty())
+            if (offset != 0
+                && history.messages.is_empty()
+                && !matches!(access, PageAccess::Search(_)))
                 || (replies && markers.first_linked_reply.is_none())
                 || (requested.is_none()
                     && !replies
@@ -1761,9 +1911,10 @@ impl VaultDb {
     /// # Errors
     /// Rejects revoked links, storage errors and unknown contacts.
     pub fn forget_linked_history(&self, contact: &str) -> Result<()> {
-        self.with_copies(|conn| {
+        self.with_copies(|conn, _| {
             catchup::forget(conn, Some(contact))?;
             super::chat::forget_saved(conn, contact)?;
+            conn.execute("DELETE FROM device_link_names WHERE contact=?1", [contact])?;
             if conn.execute(
                 "DELETE FROM device_link_conversations WHERE contact=?1",
                 [contact],
@@ -1780,6 +1931,66 @@ impl VaultDb {
             Ok(())
         })
     }
+}
+
+#[test]
+fn linked_search_merges_snapshot_and_live_matches_without_opening_them() -> Result<()> {
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch(
+        "CREATE TABLE linked_inbox_seen(contact TEXT, tag BLOB, PRIMARY KEY(contact,tag));",
+    )?;
+    let id = AccountId([22; 32]).to_wbg0_string();
+    save_linked_reply(&conn, &id, "old", 1, "Café %_")?;
+    for n in 2..=100 {
+        let body = if n % 2 == 0 { "CAFÉ %_" } else { "café xx" };
+        insert_live_text(&conn, &id, &n.to_string(), false, n, body)?;
+    }
+    save_linked_reply(&conn, &id, "fresh", 102, "café %_")?;
+    let find = |offset| -> Result<_> {
+        let mut history = History {
+            contact: id.clone(),
+            alias: String::new(),
+            messages: vec![HistoryText {
+                outgoing: false,
+                created_at_ms: 99,
+                body: "Café %_ recent".into(),
+                tag: None,
+            }],
+            older: false,
+            catch_up: None,
+        };
+        let markers = catchup::search(&conn, &mut history, "cAfÉ %_", offset)?;
+        assert!(markers.new_positions.is_empty() && markers.first_linked_reply.is_none());
+        assert!(history.messages.iter().all(|m| m.tag.is_none()));
+        Ok((history, markers.other_device_positions))
+    };
+    let (latest, replies) = find(0)?;
+    assert!(latest.older);
+    assert_eq!(latest.messages.len(), 50);
+    assert_eq!(latest.messages[0].created_at_ms, 6);
+    assert_eq!(latest.messages[47].body, "Café %_ recent");
+    assert_eq!(replies, [49]);
+    let (older, replies) = find(50)?;
+    assert!(!older.older);
+    assert_eq!(
+        older
+            .messages
+            .iter()
+            .map(|m| m.created_at_ms)
+            .collect::<Vec<_>>(),
+        [1, 2, 4]
+    );
+    assert_eq!(replies, [0]);
+    assert!(find(100)?.0.messages.is_empty());
+    for (table, expected) in [
+        ("device_history_unopened", 99),
+        ("device_history_unseen_replies", 2),
+    ] {
+        let count: i64 =
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
+        assert_eq!(count, expected);
+    }
+    Ok(())
 }
 
 #[test]

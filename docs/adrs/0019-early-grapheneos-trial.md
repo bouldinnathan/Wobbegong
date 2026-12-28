@@ -17,7 +17,7 @@ Waiting for every Linux desktop gate would postpone those findings.
 ## Decision
 
 Once two Linux users can exchange private text through a known router, work
-on the [GrapheneOS trial](../PROJECT_PLAN.md#mob--3-grapheneos-alongside-networking)
+on the [GrapheneOS trial](../PROJECT_PLAN.md#mob--3-android-app-and-grapheneos-testing)
 in parallel with discovery and failover. Use the same private router, a
 separate test account and a real phone with no Google services required.
 Prioritize enrollment, independent delivery, revocation and safe updates.

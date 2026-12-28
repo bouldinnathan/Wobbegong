@@ -202,6 +202,25 @@ pub struct PendingRenewal {
     pub expires_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup: Option<RenewalSetup>,
+    #[serde(skip)]
+    batch: Option<[u8; 16]>,
+}
+
+impl PendingRenewal {
+    /// Private resume may suggest the remaining members of one reviewed
+    /// selection. Never return the local batch identifier or infer a match
+    /// from equal deadlines. Each tunnel still checks its own request.
+    pub fn confirmation_groups(pending: &[Self]) -> Vec<Vec<&str>> {
+        let mut groups = BTreeMap::<_, Vec<&str>>::new();
+        for entry in pending {
+            if let Some(batch) = entry.batch {
+                groups.entry(batch).or_default().push(&entry.contact);
+            }
+        }
+        let mut groups: Vec<_> = groups.into_values().filter(|ids| ids.len() > 1).collect();
+        groups.sort_unstable();
+        groups
+    }
 }
 
 /// Local guidance only. Acceptance and discard still check the signed request.
@@ -217,6 +236,10 @@ pub struct RenewalSetup {
 pub struct ApprovedInbox {
     pub contact: String,
     pub expires_at: i64,
+    /// Latest open request deadline, independent of the inbox lifetime.
+    /// Retrying still requires the signed request and a fresh review.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_until: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_sharing_until: Option<i64>,
     /// Separate old records even if a newer, shorter approval overlaps.
@@ -339,6 +362,7 @@ impl VaultDb {
         #[derive(Default)]
         struct Deadlines {
             access: i64,
+            retry_until: Option<i64>,
             current: Option<i64>,
             previous: Option<i64>,
         }
@@ -346,7 +370,9 @@ impl VaultDb {
         // Older vaults may lack individual marker tables. An unmarked saved
         // session can be a private exchange and is not proof of inbox access.
         // Compare with the latest recorded list without issuing a new one.
-        let (sharing_join, sharing_ends) = if has_table(tx, "device_sync_reply_inboxes")?
+        // A shared-reply request from an older roster cannot be approved
+        // again. Its delivery window can still be relevant to this review.
+        let (sharing_join, review_columns) = if has_table(tx, "device_sync_reply_inboxes")?
             && has_table(tx, "device_roster_changes")?
         {
             (
@@ -354,11 +380,14 @@ impl VaultDb {
                  LEFT JOIN (SELECT checkpoint FROM device_roster_changes
                             ORDER BY revision DESC LIMIT 1) latest ON 1",
                 "MAX(CASE WHEN r.checkpoint=latest.checkpoint THEN g.issued + ?3 END),
-                 MAX(CASE WHEN r.checkpoint<>latest.checkpoint THEN g.issued + ?3 END)",
+                 MAX(CASE WHEN r.checkpoint<>latest.checkpoint THEN g.issued + ?3 END),
+                 MAX(CASE WHEN r.grant_id IS NULL OR r.checkpoint=latest.checkpoint THEN g.issued END)",
             )
         } else {
-            ("", "NULL, NULL")
+            // Without roster data, report access but do not suggest a retry.
+            ("", "NULL, NULL, NULL")
         };
+        let request_window = i64::try_from(super::LIFETIME_SECONDS).map_err(|_| invalid())?;
         for (table, duration) in [
             ("device_sync_preview_inboxes", InboxDuration::Preview),
             ("device_sync_days", InboxDuration::OneDay),
@@ -368,7 +397,7 @@ impl VaultDb {
                 continue;
             }
             let mut stmt = tx.prepare(&format!(
-                "SELECT g.contact, MAX(g.issued) + ?3, {sharing_ends} FROM device_sync_grants g
+                "SELECT g.contact, MAX(g.issued) + ?3, {review_columns} FROM device_sync_grants g
                  JOIN {table} USING(grant_id) {sharing_join}
                  WHERE g.device=?1 AND g.issued>0 AND g.issued<=?2 AND g.issued>?2-?3
                  AND (?5 IS NULL OR g.contact=?5)
@@ -386,6 +415,12 @@ impl VaultDb {
                 ends.access = ends.access.max(row.get(1)?);
                 ends.current = ends.current.max(row.get(2)?);
                 ends.previous = ends.previous.max(row.get(3)?);
+                if let Some(issued) = row.get::<_, Option<i64>>(4)? {
+                    let deadline = issued.checked_add(request_window).ok_or_else(invalid)?;
+                    if deadline > now {
+                        ends.retry_until = ends.retry_until.max(Some(deadline));
+                    }
+                }
                 if i64::try_from(latest.len()).map_err(|_| invalid())? > MAX_CONTACTS {
                     return Err(invalid());
                 }
@@ -396,6 +431,7 @@ impl VaultDb {
             .map(|(contact, ends)| ApprovedInbox {
                 contact,
                 expires_at: ends.access,
+                retry_until: ends.retry_until,
                 reply_sharing_until: ends.current.max(ends.previous),
                 previous_list: ends.previous.map(|until| PreviousListApproval {
                     until,
@@ -482,10 +518,12 @@ pub struct InboxAccess {
     pub contact: String,
     pub expires_at: i64,
     pub established: bool,
-    // Compare against an allowed history shortcut locally. The directory
+    // Compare against allowed router shortcuts locally. The directory
     // response must never disclose an inbox pin or a tunnel endpoint.
     #[serde(skip)]
     relay: [u8; 32],
+    #[serde(skip)]
+    copy_review: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub share_replies: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -514,6 +552,113 @@ pub struct InboxDirectory {
 }
 
 impl InboxDirectory {
+    /// Private receive-only suggestions for established inboxes. Group by the
+    /// session pin even if the user never saved an address. Expose only IDs.
+    pub fn receive_groups(&self, renewals: &[PendingRenewal]) -> Vec<Vec<&str>> {
+        let mut groups = BTreeMap::<_, Vec<&str>>::new();
+        for entry in &self.access {
+            if entry.established && !renewals.iter().any(|item| item.contact == entry.contact) {
+                groups.entry(entry.relay).or_default().push(&entry.contact);
+            }
+        }
+        let mut groups: Vec<_> = groups.into_values().filter(|ids| ids.len() > 1).collect();
+        groups.sort_unstable();
+        groups
+    }
+
+    /// Let a successfully established inbox rejoin an earlier receive group
+    /// after restart. Return one active contact per matching key, even when
+    /// no address was saved. This does not make a waiting inbox ready.
+    pub fn setup_receive_sources<'a>(
+        &'a self,
+        renewals: &[PendingRenewal],
+    ) -> BTreeMap<&'a str, &'a str> {
+        let current = |entry: &&InboxAccess| {
+            !entry.needs_reapproval && !renewals.iter().any(|r| r.contact == entry.contact)
+        };
+        let mut ready = BTreeMap::<_, &InboxAccess>::new();
+        for entry in self.access.iter().filter(current).filter(|e| e.established) {
+            // Prefer the match that remains usable longest.
+            let source = ready.entry(entry.relay).or_insert(entry);
+            if entry.expires_at > source.expires_at {
+                *source = entry;
+            }
+        }
+        self.access
+            .iter()
+            .filter(current)
+            .filter(|e| !e.established && e.setup.is_some())
+            .filter_map(|e| {
+                let source = ready.get(&e.relay)?;
+                Some((e.contact.as_str(), source.contact.as_str()))
+            })
+            .collect()
+    }
+
+    /// Suggest a confirmed inbox's saved address for unfinished private
+    /// requests on the same pin. Only the private client's policy-approved
+    /// hints participate. Never choose between conflicting addresses.
+    pub fn setup_router_sources<'a>(
+        &self,
+        routers: impl IntoIterator<Item = &'a InboxRouter>,
+        renewals: &[PendingRenewal],
+    ) -> BTreeMap<&str, &'a str> {
+        let current = |item: &InboxAccess| {
+            !item.needs_reapproval && !renewals.iter().any(|r| r.contact == item.contact)
+        };
+        let mut sources = BTreeMap::<_, Option<&InboxRouter>>::new();
+        for hint in routers {
+            if !self.access.iter().any(|item| {
+                item.contact == hint.contact
+                    && item.established
+                    && current(item)
+                    && item.relay == hint.relay
+                    && u64::try_from(item.expires_at) == Ok(hint.expires_at)
+            }) {
+                continue;
+            }
+            sources
+                .entry(hint.relay)
+                .and_modify(|source| {
+                    if source.is_some_and(|other| other.address != hint.address) {
+                        *source = None;
+                    }
+                })
+                .or_insert(Some(hint));
+        }
+        let mut matches = BTreeMap::new();
+        for item in &self.access {
+            if !item.established
+                && current(item)
+                && matches!(
+                    item.setup,
+                    Some(InboxSetup::Requested {
+                        shared_route: false,
+                        ..
+                    })
+                )
+                && let Some(Some(source)) = sources.get(&item.relay)
+            {
+                matches.insert(item.contact.as_str(), source.contact.as_str());
+            }
+        }
+        matches
+    }
+
+    /// Return only reminders bound to the private launcher's pinned router.
+    pub fn copy_reviews(&self, relay: &[u8; 32]) -> Vec<&str> {
+        self.access
+            .iter()
+            .filter(|entry| {
+                entry.copy_review
+                    && entry.established
+                    && !entry.needs_reapproval
+                    && entry.relay == *relay
+            })
+            .map(|entry| entry.contact.as_str())
+            .collect()
+    }
+
     /// Match an established inbox to a history router. Queued replies do
     /// not prevent receive-only checks. Renewal enforces its own limits.
     pub fn matching_inbox_until(&self, contact: &str, relay: &[u8; 32]) -> Option<i64> {
@@ -635,19 +780,53 @@ impl VaultDb {
         relay: [u8; 32],
         now: u64,
     ) -> Result<Option<u64>> {
+        self.inbox_route_until(contact, Some(address), relay, now)
+    }
+
+    /// Match a supplied router key to one established local inbox. This
+    /// neither verifies a history address nor authorizes a send.
+    ///
+    /// # Errors
+    /// Rejects revoked links, clock rollback and unreadable session storage.
+    pub fn pinned_inbox_until(
+        &self,
+        contact: &str,
+        relay: [u8; 32],
+        now: u64,
+    ) -> Result<Option<u64>> {
+        self.inbox_route_until(contact, None, relay, now)
+    }
+
+    fn inbox_route_until(
+        &self,
+        contact: &str,
+        history_address: Option<SocketAddrV4>,
+        relay: [u8; 32],
+        now: u64,
+    ) -> Result<Option<u64>> {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
         let device = history::confirmed(&tx)?.device;
-        if !has_table(&tx, "device_feed_routers")?
-            || !has_table(&tx, "linked_inbox_local")?
-            || !tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM device_feed_routers
-                 JOIN device_feed_local USING(contact) JOIN linked_inbox_local USING(contact)
-                 WHERE contact=?1 AND address=?2 AND relay=?3)",
-                params![contact, address.to_string(), relay],
+        if !has_table(&tx, "linked_inbox_local")? {
+            return Ok(None);
+        }
+        let present = if let Some(address) = history_address {
+            has_table(&tx, "device_feed_routers")?
+                && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM device_feed_routers
+                     JOIN device_feed_local USING(contact) JOIN linked_inbox_local USING(contact)
+                     WHERE contact=?1 AND address=?2 AND relay=?3)",
+                    params![contact, address.to_string(), relay],
+                    |row| row.get::<_, bool>(0),
+                )?
+        } else {
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM linked_inbox_local WHERE contact=?1)",
+                [contact],
                 |row| row.get::<_, bool>(0),
             )?
-        {
+        };
+        if !present {
             return Ok(None);
         }
         if has_table(&tx, "linked_inbox_renewals")?
@@ -841,10 +1020,19 @@ impl VaultDb {
     pub fn saved_inbox(&self, contact: &str, now: u64) -> Result<SavedInbox> {
         let conn = self.lock_conn()?;
         let link = history::confirmed(&conn)?;
+        Self::saved_inbox_on(&conn, &link, contact, now)
+    }
+
+    pub(in crate::vault::device_link) fn saved_inbox_on(
+        conn: &Connection,
+        link: &history::Confirmed,
+        contact: &str,
+        now: u64,
+    ) -> Result<SavedInbox> {
         let device = link.device;
         let clock = i64::try_from(now).map_err(|_| invalid())?;
         // A renewal can outlive the old inbox and its local picker entry.
-        if has_table(&conn, "linked_inbox_renewals")?
+        if has_table(conn, "linked_inbox_renewals")?
             && let Some((deadline, valid_time)) = conn
                 .query_row(
                     "SELECT r.deadline,s.issued<=?3 AND s.observed<=?3 FROM linked_inbox_renewals r
@@ -862,21 +1050,21 @@ impl VaultDb {
                 expires_at: u64::try_from(deadline).map_err(|_| invalid())?,
             });
         }
-        if !has_table(&conn, "linked_inbox_local")?
+        if !has_table(conn, "linked_inbox_local")?
             || !conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM linked_inbox_local WHERE contact=?1)",
                 [contact],
                 |r| r.get::<_, bool>(0),
             )?
         {
-            if let Some(closed) = closed_inboxes(&conn, &device, clock, Some(contact))?.first() {
+            if let Some(closed) = closed_inboxes(conn, &device, clock, Some(contact))?.first() {
                 return Ok(SavedInbox::Closed {
                     expires_at: u64::try_from(closed.expires_at).map_err(|_| invalid())?,
                 });
             }
             return Ok(SavedInbox::Unconfigured);
         }
-        let Some((window, session)) = load_session(&conn, contact, &device, now)? else {
+        let Some((window, session)) = load_session(conn, contact, &device, now)? else {
             return Ok(SavedInbox::Unconfigured);
         };
         let live = session
@@ -892,8 +1080,8 @@ impl VaultDb {
         // remote endpoint. A queue alone says nothing about setup.
         let setup = if live.remote.is_none() {
             Some(setup_hint(
-                &conn,
-                &link,
+                conn,
+                link,
                 contact,
                 window,
                 &session.request,
@@ -904,7 +1092,7 @@ impl VaultDb {
         };
         let share_replies = window.duration.shares_replies();
         let needs_reapproval =
-            share_replies && session.reply_checkpoint != Some(super::roster::pin(&conn, &device)?);
+            share_replies && session.reply_checkpoint != Some(super::roster::pin(conn, &device)?);
         Ok(if live.first_unsent() || !session.last_sent.is_empty() {
             SavedInbox::Pending {
                 expires_at,
@@ -997,6 +1185,8 @@ impl VaultDb {
             pending: Option<serde::de::IgnoredAny>,
             #[serde(default)]
             followups: Vec<serde::de::IgnoredAny>,
+            #[serde(default)]
+            copy_review: bool,
             inbox: bool,
             save: bool,
         }
@@ -1095,6 +1285,7 @@ impl VaultDb {
                 expires_at,
                 established,
                 relay: retry.live.relay,
+                copy_review: retry.live.copy_review,
                 share_replies: window.shares_replies(),
                 needs_reapproval: retry.reply_checkpoint.is_some()
                     && retry.reply_checkpoint != current_list,
@@ -1130,10 +1321,18 @@ impl VaultDb {
         } else {
             ("NULL,NULL", "")
         };
+        let (batch, membership) = if has_table(&conn, "linked_renewal_groups")? {
+            (
+                "g.batch",
+                "LEFT JOIN linked_renewal_groups g ON g.contact=r.contact AND g.device=r.device",
+            )
+        } else {
+            ("NULL", "")
+        };
         let mut stmt = conn.prepare(&format!(
-            "SELECT r.contact,r.deadline,{columns} FROM linked_inbox_renewals r
+            "SELECT r.contact,r.deadline,{columns},{batch} FROM linked_inbox_renewals r
              JOIN linked_text_sessions s ON s.contact=r.contact AND s.device=r.device
-             {join}
+             {join} {membership}
              WHERE r.device=?1 AND r.deadline>?2 AND s.issued<=?2 AND s.observed<=?2
              ORDER BY r.deadline,r.contact LIMIT 128",
         ))?;
@@ -1172,6 +1371,7 @@ impl VaultDb {
                 contact: row.get(0)?,
                 expires_at,
                 setup,
+                batch: row.get(4)?,
             });
         }
         Ok(pending)
@@ -1263,6 +1463,11 @@ pub(super) fn register(
             grant_id BLOB PRIMARY KEY REFERENCES device_inbox_grants(grant_id) ON DELETE CASCADE,
             through_seq INTEGER NOT NULL DEFAULT 0
         );
+        CREATE TABLE IF NOT EXISTS device_inbox_batches(
+            grant_id BLOB PRIMARY KEY REFERENCES device_inbox_grants(grant_id) ON DELETE CASCADE,
+            through_seq INTEGER NOT NULL DEFAULT 0,
+            sealed INTEGER NOT NULL DEFAULT 0 CHECK(sealed BETWEEN 0 AND 4)
+        );
         CREATE TABLE IF NOT EXISTS device_inbox_openings(
             grant_id BLOB PRIMARY KEY REFERENCES device_inbox_grants(grant_id) ON DELETE CASCADE,
             deadline INTEGER NOT NULL, retry INTEGER NOT NULL DEFAULT 0, wire BLOB, digest BLOB
@@ -1293,7 +1498,12 @@ pub(super) fn register(
             i64::try_from(issued).map_err(|_| invalid())?
         ],
     )?;
-    if live.paired {
+    if live.receipts.four() {
+        conn.execute(
+            "INSERT INTO device_inbox_batches(grant_id) VALUES (?1)",
+            [blake3::hash(&session.grant).as_bytes()],
+        )?;
+    } else if !live.receipts.single() {
         conn.execute(
             "INSERT INTO device_inbox_pairs(grant_id) VALUES (?1)",
             [blake3::hash(&session.grant).as_bytes()],
@@ -1494,6 +1704,20 @@ pub struct MissedSignal {
     pub review: RetryReview,
 }
 
+/// One local delivery attempt selected by the accepting contact.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxSignal {
+    Setup,
+    Confirmation,
+}
+
+/// A running attempt is not a receipt and cannot authorize a retry.
+pub enum SignalStatus {
+    Waiting { until: u64 },
+    Retry(MissedSignal),
+}
+
 /// Compare accepted grants on this desktop only. A match says nothing
 /// about whether a device is online or has since learned of a revocation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -1516,6 +1740,8 @@ pub struct InboxDestination {
     pub queued: u32,
     /// Sealed copies in this queue. A seal does not prove transmission.
     pub prepared: u32,
+    /// An unacknowledged attempt eligible for a separate, pinned retry.
+    pub retry: Option<RetryReview>,
     /// Local selection check for this grant and queue, never authorization.
     pub revision: [u8; 32],
 }
@@ -1551,6 +1777,7 @@ impl InboxDestination {
             reply_peers: BTreeMap::new(),
             queued,
             prepared,
+            retry: None,
             revision: *revision.finalize().as_bytes(),
         })
     }
@@ -1579,6 +1806,7 @@ impl VaultDb {
         }
         self.guard_peer_sessions(&tx)?;
         expire_sessions(&tx, now)?;
+        let missed = Self::missed_inbox_signals(&tx, &id, None, now)?;
         let mut stmt = tx.prepare(
             "SELECT grant_id FROM device_inbox_grants WHERE contact=?1 ORDER BY device LIMIT ?2",
         )?;
@@ -1593,7 +1821,15 @@ impl VaultDb {
             }
             let grant = row.get(0)?;
             let channel = Channel::load(self, &tx, identity, &grant, now)?;
-            let destination = InboxDestination::load(&tx, &channel, &grant)?;
+            let mut destination = InboxDestination::load(&tx, &channel, &grant)?;
+            destination.retry = missed
+                .iter()
+                .find(|signal| {
+                    signal.device == channel.device
+                        && signal.review.issued == channel.window.issued
+                        && signal.expires_at == destination.expires_at
+                })
+                .map(|signal| signal.review);
             if destination.share_replies {
                 let checkpoint = channel.state.reply_checkpoint.ok_or_else(invalid)?;
                 // The delivery join uses this index. Never report a match
@@ -1752,6 +1988,83 @@ impl VaultDb {
         Ok(expires_at)
     }
 
+    /// Review just one accepted device on its original router. A missing
+    /// signal does not prove delivery: an ordinary text can replace setup.
+    ///
+    /// # Errors
+    /// Rejects unverified contacts, invalid sessions and inaccessible vaults.
+    pub fn review_inbox_signal(
+        &self,
+        identity: &IdentityKeyPair,
+        contact: AccountId,
+        device: [u8; 32],
+        relay: [u8; 32],
+        signal: InboxSignal,
+        now: u64,
+    ) -> Result<Option<SignalStatus>> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        let account = super::check_owner(&tx, identity)?;
+        let id = contact.to_wbg0_string();
+        history::verified_contact(&tx, &account.to_wbg0_string(), &id)?;
+        if !has_table(&tx, "device_inbox_grants")? {
+            return Ok(None);
+        }
+        self.guard_peer_sessions(&tx)?;
+        expire_sessions(&tx, now)?;
+        let grant: Option<[u8; 32]> = tx
+            .query_row(
+                "SELECT grant_id FROM device_inbox_grants WHERE contact=?1 AND device=?2 AND relay=?3",
+                params![id, device, relay],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(grant) = grant else { return Ok(None) };
+        let channel = Channel::load(self, &tx, identity, &grant, now)?;
+        let issued = channel.window.issued;
+        let expires_at = issued
+            .checked_add(channel.window.duration.seconds())
+            .ok_or_else(invalid)?;
+        // As in the full review, a routed confirmation takes precedence
+        // over the setup it also retries. Never downgrade a confirmation.
+        for (confirmation, table) in [
+            (true, "device_inbox_confirmations"),
+            (false, "device_inbox_openings"),
+        ] {
+            if !has_table(&tx, table)? {
+                continue;
+            }
+            let deadline: Option<i64> = tx
+                .query_row(
+                    &format!("SELECT deadline FROM {table} WHERE grant_id=?1"),
+                    [grant],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(deadline) = deadline else { continue };
+            if confirmation != matches!(signal, InboxSignal::Confirmation) {
+                return Ok(None);
+            }
+            let attempt_until = deadline.unsigned_abs();
+            if attempt_until > now {
+                // A negative deadline stays dormant even if the clock moves back.
+                return Ok((deadline > 0).then_some(SignalStatus::Waiting {
+                    until: attempt_until.min(expires_at),
+                }));
+            }
+            return Ok(Some(SignalStatus::Retry(MissedSignal {
+                device,
+                expires_at,
+                review: RetryReview {
+                    issued,
+                    attempt_until,
+                    confirmation,
+                },
+            })));
+        }
+        Ok(None)
+    }
+
     /// List only unacknowledged signals whose retry window has ended.
     /// A confirmation retry also covers setup, so prefer it when both are due.
     ///
@@ -1770,24 +2083,35 @@ impl VaultDb {
         let account = super::check_owner(&tx, identity)?;
         let id = contact.to_wbg0_string();
         history::verified_contact(&tx, &account.to_wbg0_string(), &id)?;
-        let mut missed = Vec::new();
         if !has_table(&tx, "device_inbox_grants")? {
-            return Ok(missed);
+            return Ok(Vec::new());
         }
         self.guard_peer_sessions(&tx)?;
+        Self::missed_inbox_signals(&tx, &id, Some(relay), now)
+    }
+
+    // Only a local destination review can span routers. Retrying still
+    // requires the original pin, device, grant and attempt in one write.
+    fn missed_inbox_signals(
+        tx: &Connection,
+        id: &str,
+        relay: Option<[u8; 32]>,
+        now: u64,
+    ) -> Result<Vec<MissedSignal>> {
+        let mut missed = Vec::<MissedSignal>::new();
         let clock = i64::try_from(now).map_err(|_| invalid())?;
         for (confirmation, table) in [
             (true, "device_inbox_confirmations"),
             (false, "device_inbox_openings"),
         ] {
-            if !has_table(&tx, table)? {
+            if !has_table(tx, table)? {
                 continue;
             }
             let mut stmt = tx.prepare(&format!(
                 "SELECT g.device,g.issued,o.deadline FROM {table} o
                  JOIN device_inbox_grants g USING(grant_id)
                  JOIN linked_text_sessions s USING(contact,device,issued)
-                 WHERE g.contact=?1 AND g.relay=?2 AND s.state IS NOT NULL
+                 WHERE g.contact=?1 AND (?2 IS NULL OR g.relay=?2) AND s.state IS NOT NULL
                  AND s.issued<=?3 AND s.observed<=?3 AND o.deadline BETWEEN -?3 AND ?3
                  AND NOT EXISTS(SELECT 1 FROM linked_text_revocations r
                      WHERE r.contact=g.contact AND r.device=g.device)
@@ -1800,7 +2124,7 @@ impl VaultDb {
                     continue;
                 }
                 let issued = u64::try_from(row.get::<_, i64>(1)?).map_err(|_| invalid())?;
-                let window = duration(&tx, &id, &device, issued)?;
+                let window = duration(tx, id, &device, issued)?;
                 let expires_at = issued.checked_add(window.seconds()).ok_or_else(invalid)?;
                 if expires_at > now {
                     missed.push(MissedSignal {
@@ -1943,7 +2267,7 @@ impl VaultDb {
         Ok(until)
     }
 
-    /// Prioritize each device's oldest text before paired copies and setup.
+    /// Prioritize each device's oldest text before additional copies and setup.
     ///
     /// # Errors
     /// Refuses a damaged queue or invalid clock.
@@ -2024,6 +2348,27 @@ impl VaultDb {
                  JOIN messages a ON a.message_id=h.message JOIN messages b ON b.message_id=q.message
                  WHERE h.wire IS NOT NULL AND q.retry<=?1 AND a.sender_id<>g.contact AND b.sender_id=a.sender_id
                    AND (h.seq>p.through_seq OR q.seq=p.through_seq)
+                   {scope} ORDER BY q.retry,q.seq LIMIT ?"
+                ),
+                None,
+            )?;
+        }
+        // Retry each sealed member independently, but offer only the first
+        // unsealed ordinary text. Never step over a sibling device's reply.
+        // Count the whole batch even if a later receipt arrived first.
+        if has_table(&conn, "device_inbox_batches")? {
+            collect(
+                &format!(
+                    "SELECT q.seq,p.grant_id,g.relay FROM device_inbox_batches p
+                 JOIN device_inbox_grants g USING(grant_id)
+                 JOIN device_inbox_queue h ON h.seq=(SELECT seq FROM device_inbox_queue
+                    WHERE grant_id=p.grant_id ORDER BY seq LIMIT 1)
+                 JOIN device_inbox_queue q ON q.seq IN (SELECT seq FROM device_inbox_queue
+                    WHERE grant_id=p.grant_id ORDER BY seq LIMIT 3 OFFSET 1)
+                 JOIN messages a ON a.message_id=h.message JOIN messages b ON b.message_id=q.message
+                 WHERE h.wire IS NOT NULL AND q.retry<=?1 AND a.sender_id<>g.contact AND b.sender_id=a.sender_id
+                   AND (q.wire IS NOT NULL OR (p.sealed<4 AND q.seq=(SELECT seq FROM device_inbox_queue
+                     WHERE grant_id=p.grant_id AND seq>p.through_seq ORDER BY seq LIMIT 1)))
                    {scope} ORDER BY q.retry,q.seq LIMIT ?"
                 ),
                 None,
@@ -2139,9 +2484,21 @@ impl VaultDb {
         let wire = if let Some(wire) = cached {
             wire
         } else {
-            // Reserve the pair in the same transaction as sealing its second
-            // member. If the head disappeared this is now a normal head send.
-            if live.paired && matches!(text, live::InboxText::Ordinary(_)) {
+            // A new head starts a batch only after the previous one drained.
+            // Check the reservation again under the same lock as sealing.
+            if live.receipts.four() && matches!(text, live::InboxText::Ordinary(_)) {
+                let changed = tx.execute(
+                    "UPDATE device_inbox_batches SET through_seq=?2,
+                       sealed=CASE WHEN EXISTS(SELECT 1 FROM device_inbox_queue
+                         WHERE grant_id=?1 AND seq<?2) THEN sealed+1 ELSE 1 END
+                     WHERE grant_id=?1 AND ?2=(SELECT seq FROM device_inbox_queue
+                       WHERE grant_id=?1 AND seq>through_seq ORDER BY seq LIMIT 1)",
+                    params![pending.grant, seq],
+                )?;
+                if changed != 1 {
+                    return Err(invalid());
+                }
+            } else if !live.receipts.single() && matches!(text, live::InboxText::Ordinary(_)) {
                 tx.execute(
                     "UPDATE device_inbox_pairs SET through_seq=?2 WHERE grant_id=?1
                      AND EXISTS(SELECT 1 FROM device_inbox_queue
@@ -2208,8 +2565,8 @@ impl VaultDb {
         )?;
         channel.state.live = Some(live);
         let mut delivery = channel.store(&tx, now, update.outbound, update.message_id)?;
-        // A receipt for either member must leave its partner on its own
-        // retry timer. Only hint a newly exposed, unsealed queue head.
+        // Leave other sealed texts on their own retry timers. Only hint
+        // a newly exposed, unsealed queue head.
         if update.delivered {
             delivery.next_text = tx
                 .query_row(

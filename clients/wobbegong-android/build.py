@@ -35,6 +35,7 @@ SDK_API = 35
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 TRIAL_NAME = "wobbegong-android.apk"
 TRIAL_PACKAGE = "org.wobbegong.android.trial"
+LAB_PACKAGE = "org.wobbegong.android.lab"
 BUILD_INVENTORY = "assets/wobbegong-build.json"
 STORE_PASSWORD = "WBG_ANDROID_STORE_PASSWORD"
 KEY_PASSWORD = "WBG_ANDROID_KEY_PASSWORD"
@@ -66,8 +67,10 @@ def qr_core(staging):
 def lab_router(path, abis, trial):
     if path is None:
         return None
-    if trial or abis != ["x86_64"]:
-        raise ValueError("--lab-router requires a debug build with only --abi x86_64")
+    if (trial or not isinstance(abis, list) or not abis
+            or not all(isinstance(abi, str) and abi in ABIS for abi in abis)
+            or len(set(abis)) != len(abis)):
+        raise ValueError("--lab-router requires a debug build with explicit, distinct --abi choices")
     try:
         with path.open("rb") as source:
             pin = source.read(129).removesuffix(b"\n").decode("ascii")
@@ -110,18 +113,37 @@ def validate_trial(args):
     return True
 
 
-def trial_manifest(destination, version, code):
+def isolated_manifest(package, label):
+    """Give this installation its own Android data directory and keep the Java class names."""
     ET.register_namespace("android", ANDROID[1:-1])
     manifest = ET.parse(APP / "AndroidManifest.xml")
     root = manifest.getroot()
+    namespace = root.attrib["package"]
+    root.set("package", package)
+    app = root.find("application")
+    app.set(ANDROID + "label", label)
+    app.find("activity").set(ANDROID + "name", namespace + ".MainActivity")
+    return manifest, namespace
+
+
+def development_manifest(destination, revision, *, lab):
+    """Show the APK channel and revision in App info without changing update order."""
+    if lab:
+        manifest, _ = isolated_manifest(LAB_PACKAGE, "Wobbegong Lab")
+    else:
+        ET.register_namespace("android", ANDROID[1:-1])
+        manifest = ET.parse(APP / "AndroidManifest.xml")
+    manifest.getroot().set(ANDROID + "versionName", ("lab-" if lab else "test-") + revision)
+    manifest.write(destination, encoding="utf-8", xml_declaration=True)
+    return destination
+
+
+def trial_manifest(destination, version, code):
+    manifest, namespace = isolated_manifest(TRIAL_PACKAGE, "Wobbegong Trial")
+    root = manifest.getroot()
     root.set(ANDROID + "versionName", version)
     root.set(ANDROID + "versionCode", str(code))
-    # Keep differently signed development installs and their vaults intact.
-    namespace = root.attrib["package"]
-    root.set("package", TRIAL_PACKAGE)
     app = root.find("application")
-    app.set(ANDROID + "label", "Wobbegong Trial")
-    app.find("activity").set(ANDROID + "name", namespace + ".MainActivity")
     root.insert(1, ET.Element("uses-permission", {
         ANDROID + "name": "android.permission.REQUEST_INSTALL_PACKAGES",
     }))
@@ -275,7 +297,7 @@ def main():
     parser.add_argument("--abi", choices=ABIS, action="append", help="repeat to combine ABIs; default: both")
     default_jobs = max(1, min(8, int((os.cpu_count() or 1) * 0.8)))
     parser.add_argument("--jobs", type=int, default=default_jobs)
-    parser.add_argument("--lab-router", type=Path, help="private router pin file for the disposable x86-64 emulator")
+    parser.add_argument("--lab-router", type=Path, help="pin one private router for explicit --abi targets in Wobbegong Lab")
     parser.add_argument("--trial-version", help="build a signed trial release, for example 0.1.3")
     parser.add_argument("--version-code", type=int, help="unique, increasing Android update number")
     parser.add_argument("--previous-trial-apk", type=Path, help="also check against the last published trial APK")
@@ -342,6 +364,7 @@ def main():
                           signer_sha256=args.cert_sha256.lower())
     if lab_pin:
         build_info["lab_router_sha256"] = lab_router_digest(lab_pin)
+        build_info["package_name"] = LAB_PACKAGE
     source_commit = source_revision if tracked_changes is None else None
     engines = {
         abi: build_engine(abi, toolchain, target_dir, args.jobs, ui_sha256, source_commit, lab_pin)
@@ -360,10 +383,12 @@ def main():
         signed_apk = staging / "signed.apk"
 
         run(aapt, "compile", "--dir", APP / "res", "-o", resources)
-        manifest = APP / "AndroidManifest.xml"
+        channel = "lab" if lab_pin else "test"
+        manifest = staging / "AndroidManifest.xml"
         if trial:
-            manifest = trial_manifest(staging / "AndroidManifest.xml",
-                                      args.trial_version, args.version_code)
+            trial_manifest(manifest, args.trial_version, args.version_code)
+        else:
+            development_manifest(manifest, revision, lab=lab_pin is not None)
         run(aapt, "link", "-I", android_jar, "--manifest", manifest,
             "-o", base_apk, resources)
         core = qr_core(staging)
@@ -377,6 +402,8 @@ def main():
             apk.writestr(BUILD_INVENTORY, json.dumps(build_info, sort_keys=True) + "\n")
             for abi, (engine, _) in engines.items():
                 engine_data = engine.read_bytes()
+                if lab_pin and lab_pin.encode("ascii") not in engine_data:
+                    raise SystemExit("The Android lab engine does not contain the selected router pin")
                 verify_embedded_ui(f"{abi} engine", engine_data, assets)
                 if source_commit is not None:
                     verify_embedded_source_commit(f"{abi} engine", engine_data, source_commit)
@@ -395,7 +422,6 @@ def main():
                 "--ks-key-alias", "androiddebugkey", "--out", signed_apk, aligned_apk)
             run(apksigner, "verify", "--verbose", signed_apk)
         suffix = "universal" if len(abis) == len(ABIS) else abis[0]
-        channel = "lab" if lab_pin else "test"
         destination = output / (TRIAL_NAME if trial else f"wobbegong-android-{channel}-{revision}-{suffix}.apk")
         with zipfile.ZipFile(signed_apk) as apk:
             entries = [entry for entry in apk.infolist() if not entry.is_dir()]

@@ -162,6 +162,10 @@ pub struct RelayConnectionStatus {
     /// This live connection still depends on a signed directory recommendation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub temporary_recommendation: bool,
+    /// The saved pin matches the one compiled into this Android lab build.
+    #[cfg(feature = "android-inbox-lab")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub android_lab_pin: bool,
     /// Exact endpoint and public key currently saved for reconnect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_spec: Option<String>,

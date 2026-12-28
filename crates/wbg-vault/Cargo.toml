@@ -7,6 +7,11 @@ rust-version.workspace = true
 publish = false
 readme = "README.md"
 
+[features]
+# Both Android builds request the larger window. All updated peers
+# understand it so the original device can remain offline after approval.
+four-inbox-receipts = []
+
 [dependencies]
 argon2.workspace = true
 base64.workspace = true

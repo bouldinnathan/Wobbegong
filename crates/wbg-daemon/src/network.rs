@@ -82,21 +82,42 @@ fn read_preferences(dir: &Path) -> Result<Preferences> {
     Ok(serde_json::from_slice(&data)?)
 }
 
-// The emulator fixture has no need for general experimental remote transport.
+// Only an Android lab engine can add one exact router. The normal
+// device_relay checks still require canonical private IPv4 and a nonzero key.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn emulator_router(spec: &str) -> bool {
-    cfg!(all(
+pub(super) fn android_lab_router() -> Option<&'static str> {
+    if cfg!(all(
         target_os = "android",
-        target_arch = "x86_64",
+        any(target_arch = "x86_64", target_arch = "aarch64"),
         feature = "android-inbox-lab"
-    )) && option_env!("WBG_ANDROID_INBOX_LAB_ROUTER") == Some(spec)
+    )) {
+        option_env!("WBG_ANDROID_INBOX_LAB_ROUTER")
+    } else {
+        None
+    }
+}
+
+#[cfg(any(test, feature = "android-inbox-lab"))]
+fn lab_invitation(spec: &str) -> Result<RouteHop> {
+    let forbidden = || DaemonError::RemoteTransportDisabled;
+    let router = RouteHop::from_peer_spec(spec).map_err(|_| forbidden())?;
+    let addr = router
+        .addr
+        .parse::<std::net::SocketAddrV4>()
+        .map_err(|_| forbidden())?;
+    if !addr.ip().is_private()
+        || addr.port() == 0
+        || router.hop_pk == [0; 32]
+        || router.to_peer_spec() != spec
+    {
+        return Err(forbidden());
+    }
+    Ok(router)
 }
 
 #[cfg(feature = "android-inbox-lab")]
 pub(super) fn linked_mail_router(dir: &Path) -> Result<RouteHop> {
-    let spec = option_env!("WBG_ANDROID_INBOX_LAB_ROUTER")
-        .filter(|spec| emulator_router(spec))
-        .ok_or(DaemonError::RemoteTransportDisabled)?;
+    let spec = android_lab_router().ok_or(DaemonError::RemoteTransportDisabled)?;
     phone_inbox_router(dir, spec)
 }
 
@@ -146,7 +167,7 @@ pub(crate) fn device_relay(dir: &Path, spec: &str) -> Result<RouteHop> {
         || !(*addr.ip() == Ipv4Addr::LOCALHOST
             || (addr.ip().is_private()
                 && (cfg!(all(target_os = "linux", feature = "experimental-remote"))
-                    || emulator_router(spec))))
+                    || android_lab_router() == Some(spec))))
         || (prefs.mode != Mode::Automatic && !saved.iter().any(|s| s == spec))
         || config::saved_relay_at(&saved, &relay.addr).is_some_and(|s| s != spec)
         || super::router_controls::RouterControls::load(dir)?
@@ -159,11 +180,11 @@ pub(crate) fn device_relay(dir: &Path, spec: &str) -> Result<RouteHop> {
 }
 
 // A linked phone has no unlocked account or configured remote router.
-// Only a dedicated emulator build can add one exact private router.
+// Only a dedicated lab build can add one exact private router.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(super) fn phone_inbox_router(dir: &Path, spec: &str) -> Result<RouteHop> {
     if read_preferences(dir)? != Preferences::default()
-        || !(spec.starts_with("127.0.0.1:") || emulator_router(spec))
+        || !(spec.starts_with("127.0.0.1:") || android_lab_router() == Some(spec))
     {
         return Err(DaemonError::RemoteTransportDisabled);
     }
@@ -329,6 +350,36 @@ impl NetworkState {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub(super) fn default_phone_mode(&self) -> bool {
         self.active == Preferences::default()
+    }
+
+    // Only an unlocked original phone can have a saved router in Router only.
+    // A second device still uses phone_inbox_router and its own default settings.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(super) fn phone_owner_router(&self, dir: &Path, spec: &str) -> Result<RouteHop> {
+        if self.default_phone_mode() {
+            return phone_inbox_router(dir, spec);
+        }
+        if !self.relay_only()
+            || self.strict()
+            || read_preferences(dir)? != self.active
+            || !(spec.starts_with("127.0.0.1:") || android_lab_router() == Some(spec))
+        {
+            return Err(DaemonError::RemoteTransportDisabled);
+        }
+        // In Router only, device_relay requires the exact saved address and key.
+        device_relay(dir, spec)
+    }
+
+    // An automatic desktop may use an unsaved loopback router for a
+    // conversation. Only a saved pin may be offered to another device.
+    #[cfg(target_os = "linux")]
+    pub(super) fn desktop_invitation_router(&self, dir: &Path, spec: &str) -> Result<RouteHop> {
+        if read_preferences(dir)? != self.active
+            || !read_saved_relays(dir)?.iter().any(|saved| saved == spec)
+        {
+            return Err(DaemonError::RemoteTransportDisabled);
+        }
+        device_relay(dir, spec)
     }
 
     pub(super) fn saved_only(&self) -> bool {
@@ -855,6 +906,42 @@ impl DaemonCore {
         })
     }
 
+    fn first_android_router(&self, saved: Option<&Preferences>, relays: &[RouteHop]) -> bool {
+        self.config.allow_pinned_relays_in_router_only
+            && self.network.relay_only()
+            && saved == Some(&self.network.active)
+            && !self.overlay.mesh_restricted()
+            && !self.config.private_router_directory
+            && self.config.overlay_interface.is_none()
+            && self.config.bootstrap_relays.is_empty()
+            && relays.is_empty()
+            && read_saved_relays(&self.config.data_dir).is_ok_and(|pins| pins.is_empty())
+    }
+
+    // This suggestion cannot dial or save a pin. The normal preview and
+    // Connect routes still admit the peer before device_relay can use it.
+    #[cfg(feature = "android-inbox-lab")]
+    pub(crate) async fn android_lab_invitation(&self) -> Result<Value> {
+        let session = self.vault_session().await?;
+        let spec = android_lab_router().ok_or(DaemonError::RemoteTransportDisabled)?;
+        let relays = self.client_routers().await;
+        let dir = &self.config.data_dir;
+        require_unmanaged_client(dir)?;
+        let saved = read_preferences(dir)?;
+        if !self.first_android_router(Some(&saved), &relays) || self.network.strict() {
+            return Err(DaemonError::RemoteTransportDisabled);
+        }
+        let router = lab_invitation(spec)?;
+        if super::router_controls::RouterControls::load(dir)?
+            .blocked
+            .contains_key(&router.hop_pk)
+        {
+            return Err(DaemonError::RemoteTransportDisabled);
+        }
+        require_vault_session(&session)?;
+        Ok(json!({"lab_router": spec}))
+    }
+
     pub(crate) async fn network_status(&self) -> Result<Value> {
         let session = self.vault_session().await?;
         let saved = read_preferences(&self.config.data_dir);
@@ -868,15 +955,7 @@ impl DaemonCore {
             && directory.status != "disabled";
         // Only the Android wrapper can offer this foreground action. The normal
         // scan endpoint stays off in Router only, even on the phone.
-        let android_wifi_scan_allowed = self.config.allow_pinned_relays_in_router_only
-            && self.network.relay_only()
-            && saved.as_ref().is_ok_and(|p| *p == self.network.active)
-            && !self.overlay.mesh_restricted()
-            && !self.config.private_router_directory
-            && self.config.overlay_interface.is_none()
-            && self.config.bootstrap_relays.is_empty()
-            && relays.is_empty()
-            && read_saved_relays(&self.config.data_dir).is_ok_and(|pins| pins.is_empty());
+        let android_wifi_scan_allowed = self.first_android_router(saved.as_ref().ok(), &relays);
         let nearby = if lan_enabled {
             self.network.nearby.lock().await.clone()
         } else {
@@ -1139,6 +1218,52 @@ mod tests {
     use crate::router_directory::install_test_directory;
     use crate::{AcceptInviteRequest, CreateAccountRequest, DaemonHandle, SelectServerRequest};
     use wbg_overlay::{AppMessage, PrivateRoute};
+
+    #[test]
+    fn lab_invitation_requires_a_canonical_private_pin() {
+        let pin = RouteHop::new("192.168.1.5:19410", [5; 32]).to_peer_spec();
+        assert_eq!(lab_invitation(&pin).unwrap().to_peer_spec(), pin);
+        for invalid in [
+            pin.replace("19410", "0"),
+            pin.replace("192.168.1.5", "127.0.0.1"),
+            pin.replace("192.168.1.5", "203.0.113.5"),
+            pin.replace("192.168.1.5", "router.example"),
+            RouteHop::new("192.168.1.5:19410", [0; 32]).to_peer_spec(),
+            format!("{pin}#extra"),
+        ] {
+            assert!(lab_invitation(&invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn phone_owner_router_only_requires_the_current_saved_test_pin() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let mut cfg = DaemonConfig::new(dir);
+        let default = NetworkState::load(&mut cfg);
+        let pin = RouteHop::new("127.0.0.1:19410", [5; 32]).to_peer_spec();
+        assert!(default.phone_owner_router(dir, &pin).is_ok());
+        write_atomic_0600(
+            &dir.join(SETTINGS),
+            br#"{"mode":"relay_only","strict":false}"#,
+        )
+        .unwrap();
+        assert!(default.phone_owner_router(dir, &pin).is_err());
+        let owner = NetworkState::load(&mut cfg);
+        assert!(owner.phone_owner_router(dir, &pin).is_err());
+        crate::config::save_connected_relay(dir, &pin).unwrap();
+        assert!(owner.phone_owner_router(dir, &pin).is_ok());
+        assert!(phone_inbox_router(dir, &pin).is_err());
+        for spec in [
+            RouteHop::new("127.0.0.1:19410", [6; 32]).to_peer_spec(),
+            RouteHop::new("127.0.0.1:19411", [5; 32]).to_peer_spec(),
+            RouteHop::new("192.168.1.5:19410", [5; 32]).to_peer_spec(),
+        ] {
+            assert!(owner.phone_owner_router(dir, &spec).is_err());
+        }
+        write_atomic_0600(&dir.join(SETTINGS), br#"{"mode":"offline","strict":false}"#).unwrap();
+        assert!(owner.phone_owner_router(dir, &pin).is_err());
+    }
 
     #[test]
     fn overlapping_lans_require_distinct_keys_and_a_session() {

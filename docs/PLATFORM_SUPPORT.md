@@ -38,6 +38,13 @@ does not select a framework, reopen a later native platform or change its order.
 
 ## Delivery order
 
+The [Android app](../clients/wobbegong-android/README.md#try-an-existing-account-on-an-android-phone)
+shares one APK across stock Android and GrapheneOS for each build type.
+Development focuses on linking a phone to an existing account and exchanging
+texts with the original app closed. A spare ARM64 Android phone can run the
+first device checks. The GrapheneOS emulator covers integration, and the
+signed GrapheneOS trial still needs a physical GrapheneOS phone.
+
 Platform delivery is gated in this order:
 
 1. **Linux desktop reference client.** Ship and device-test the first usable
@@ -92,7 +99,7 @@ client implementations or a change to the matrix below.
 | Linux x86-64 | Workspace core and shared encrypted application | [Public experimental packages](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md) with signed APT and pacman updates, or a signed portable desktop | Desktop launcher, loopback browser UI and CLI. Native packages also provide headless and router user services. | Earlier Debian and Arch test installations preserved the vault through reinstall and removal. See [results by build](LIMITATIONS.md#which-build-does-this-describe). |
 | Linux ARM64 | Linux AArch64 archive build | Private test archives only | Desktop launcher, loopback browser UI, CLI and headless user service | [Signed private candidate at `0feedecc`](ALPHA_PACKAGE_CANDIDATE.md#arm64-paired-archives) passed archive install, reinstall, service restart, vault reopen and removal on a disposable Ubuntu guest. |
 | Home Assistant | Linux amd64 router binaries | [Local router app staging](LINUX_HOSTING.md#stage-a-local-home-assistant-router) | Experimental Supervisor manifest and Dockerfile, account-free router only | Linux startup and state checks only. Supervisor installation and upgrade still need a trial. |
-| GrapheneOS | Shared Android build targets | Android APK awaiting GrapheneOS verification | OS-specific integration pending | Physical device verification pending |
+| GrapheneOS | Same ARM64 and x86-64 targets as Android | [Wobbegong Test APK](../clients/wobbegong-android/README.md#try-an-existing-account-on-an-android-phone) | Shared Android Activity and private engine | GrapheneOS 17 x86-64 emulator passed account linking, two-chat delivery, renewal and revocation. Physical phone verification remains open. |
 | Android | ARM64 and x86-64 pipeline | Internal debug-signed APK | Activity and app-private foreground engine | Android 15 x86-64 emulator passed verified invites, encrypted DMs and read receipts with a Linux loopback relay. The `52ef99a` APK passed picker lock, vault reopen, and paged saved archive search |
 | [iOS](#ios-deferral) | No cross-target job configured or run | No signed app or IPA | No | Deferred |
 | [macOS](#macos-deferral) | No recorded portable-core evidence for the secure client | No signed or notarized package | No | Deferred |
@@ -119,11 +126,13 @@ and reopened that account after a restart. Removing the service preserved the
 database, salt, and saved vault selection. That temporary signature covered
 only the private test archive.
 
-The owner requested an internal [Android APK build pipeline](../clients/wobbegong-android/README.md)
-for a disposable VM. This scoped development build is separate from platform
-promotion. Physical device support, production signing, and release readiness
-remain subject to the platform gates below. The one-shot portability probe
-rules still apply to other early platform work.
+Android and GrapheneOS share [one app and build pipeline](../clients/wobbegong-android/README.md#build-on-x86-64-linux).
+Develop account linking and messaging in that app. Use the GrapheneOS
+emulator to test the installed APK and a physical phone for camera,
+power and network handoff checks. The delivery order above governs
+release qualification. Physical device support, production signing and
+release readiness remain subject to the gates below. The one-shot
+portability probe rules still apply to other early platform work.
 
 The unsigned desktop archives from `3c400ffd1d054257f8aebce8e62e35409b4a4c9a`
 built successfully on Manjaro x86-64. The Linux archive requires glibc 2.39

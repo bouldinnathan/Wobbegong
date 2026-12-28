@@ -238,7 +238,8 @@ for named profiles, moved folders and incomplete files.
 - **Keep control of your identity and conversations.** The goal is encrypted direct messages, communities, files, voice, and screen sharing with independently operated infrastructure. Relays carry ciphertext. A relay should be replaceable without taking your identity with it.
 - **Keep useful conversations and files available.** The immediate priorities are verified invites, honest delivery receipts, offline delivery after restart, and safe recovery. The media design lets people reuse authorized encrypted copies and avoid calling the original provider on every view. Availability depends on who still holds a copy. [Media roadmap](docs/ROADMAP.md#media-reuse-and-provider-contact)
 - **Let communities share useful resources by choice.** The long-term design lets volunteers offer bounded storage, relay bandwidth, or separately reviewed compute. Providers can withdraw. Empty disk and idle servers earn nothing, and basic messaging is available without contributing. Durable personal storage has a separate reciprocity design. Markets, payments, and external compute remain disabled. [Vision](docs/VISION.md) · [Capacity design](docs/COOPERATIVE_CAPACITY.md)
-- **Ship in stages.** Linux v0.1.0 is the first public release. Production security review remains open. The platform plan prioritizes GrapheneOS without required Google services, then broader Android and Apple platforms. [Delivery plan](docs/PROJECT_PLAN.md) · [Platform order](docs/PLATFORM_SUPPORT.md)
+- **Test the Android app.** Stock Android and GrapheneOS share [one app](clients/wobbegong-android/README.md#try-an-existing-account-on-an-android-phone). You can test device linking on a spare ARM64 Android phone now.
+- **Ship in stages.** Linux v0.1.0 was the first public release. The signed GrapheneOS trial must work without Google services. Broader Android distribution follows, then Apple platforms. Production security review remains open. [Delivery plan](docs/PROJECT_PLAN.md) · [Platform order](docs/PLATFORM_SUPPORT.md)
 
 The crypto-economic moratorium and workload-safety moratorium are independent. The first keeps any live market or rewards disabled. The second keeps anonymous job intake and arbitrary external workloads disabled. [Capacity design](docs/COOPERATIVE_CAPACITY.md) · [Compute policy](docs/COMPUTE.md)
 
@@ -272,32 +273,37 @@ original vault for recovery. Running two copies of the same vault reuses
 one device identity and prevents you from revoking the copies separately.
 
 1. On a fresh [Linux profile](clients/wobbegong-secure/README.md#link-a-second-device-in-the-app-preview)
-   or [Android test device](clients/wobbegong-android/README.md#preview-a-desktop-account-link),
-   choose **Use an existing account on this device**. Enter a separate
-   device passphrase twice and choose **Create device request**. If the
-   device is already linked, enter its passphrase once and press
-   Enter to see contacts, or choose **Read saved activity** in the
-   private app to open unread messages offline.
-2. On the original desktop, open **Account and Vault → Approve a device
+   or [Android test device](clients/wobbegong-android/README.md#try-an-existing-account-on-an-android-phone),
+   choose **Link device**. Enter a separate device passphrase twice
+   and choose **Create device request**. On older builds, start with
+   **Use an existing account on this device**.
+2. On the original desktop or [Android phone](clients/wobbegong-android/README.md#approve-a-linked-inbox-from-an-android-phone),
+   open **Account and Vault → Approve a device
    or revoke a link**. Compare the full device ID on both screens before
    approving. On the new device, compare the original account ID and
    confirm the link.
 3. Choose [contacts](clients/wobbegong-secure/README.md#copy-contacts-without-texts)
    or [shared history](clients/wobbegong-secure/README.md#set-up-shared-history-in-the-app).
-   Linking alone leaves your conversations private. To set up ongoing
-   sync from a verified chat on the original Linux desktop, open
+   Linking alone leaves your conversations private. To sync a verified
+   chat from [Android](clients/wobbegong-android/README.md#share-chats-from-android)
+   or Linux, open the original device’s chat inspector and choose
    **Security → Linked devices · Preview → Shared history**. Check the
    contact and device IDs before choosing **Set up sharing**.
-4. To send and receive while the original desktop is off, set up a
+4. To send and receive while the original device is off, set up a
    [Linux inbox](clients/wobbegong-secure/README.md#set-up-the-linked-inbox-in-the-linux-app)
    or [phone inbox](clients/wobbegong-android/README.md#check-a-linked-inbox-with-the-desktop-off)
-   for each verified contact. The original desktop and contact must
+   for each verified contact. The original device and contact must
    approve the same duration within 15 minutes. Keep the test router
    and contact’s client running. From the same Security panel, choose
    [My devices](clients/wobbegong-secure/README.md#review-inbox-approvals-on-the-original-desktop)
    to compare your approvals. Your contact can check
    [Their delivery devices](clients/wobbegong-secure/README.md#review-delivery-devices)
    to see which devices they accepted.
+5. To use an existing link, open **Saved link** and enter the linked
+   device’s passphrase. [Write a message](clients/wobbegong-android/README.md#write-from-sign-in)
+   shows contacts with ready inboxes. **Review inboxes for new texts**
+   lets you receive without sending drafts. **Read saved activity**
+   works offline.
 
 If you link both a phone and a second computer, you can also
 [share your replies between them](clients/wobbegong-secure/README.md#share-linked-replies-while-the-original-is-off).

@@ -256,15 +256,37 @@ impl Receiver<'_> {
             unix_ms() / 1000,
             |recipient, bytes| Envelopes.seal(recipient, bytes),
         )?;
-        self.node
-            .send_message_route(
-                Some(&SafetyRoute::empty()),
-                &path,
-                AppMessage::DeviceHistory { payload },
-            )
-            .await?;
+        let send = |payload| async {
+            self.node
+                .send_message_route(
+                    Some(&SafetyRoute::empty()),
+                    &path,
+                    AppMessage::DeviceHistory { payload },
+                )
+                .await
+        };
+        send(payload.clone()).await?;
+        // A slightly slower original rejects a future issue second. Retry
+        // once inside the existing page deadline with the same sealed pull.
+        // A previously answered request remains spent on the original.
+        let mut retry = Some(payload);
+        let delay = tokio::time::sleep(Duration::from_secs(2));
+        tokio::pin!(delay);
         loop {
-            let packet = self.node.recv_message().await;
+            let packet = tokio::select! {
+                packet = self.node.recv_message() => packet,
+                () = &mut delay, if retry.is_some() => {
+                    if !self.node.has_live_relay_tunnel(&self.relay).await {
+                        return Err(DaemonError::RelayTunnelRequired);
+                    }
+                    (self.policy)(self.dir, &spec)?;
+                    self.db.check_history_retry(&pending, unix_ms() / 1000)?;
+                    if let Some(wire) = retry.take() {
+                        send(wire).await?;
+                    }
+                    continue;
+                }
+            };
             if packet.return_route.is_some() || packet.route_id.is_none() {
                 continue;
             }

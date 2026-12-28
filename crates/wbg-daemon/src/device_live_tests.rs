@@ -398,6 +398,15 @@ fn linked_history_automatic_pages_are_scoped_replay_safe_and_resume_after_loss()
     let (old, query) = start(&phone);
     let mut bytes = Envelopes.open(&alice, &query).unwrap();
     let request = Request::parse(&bytes, pins.owner).unwrap();
+    // The original must reject a future request without spending it.
+    // The exact same sealed request succeeds once its issue second arrives.
+    assert!(
+        source
+            .answer_history_pull(&alice, &request, now - 2, seal)
+            .is_err()
+    );
+    assert!(phone.check_history_retry(&old, now + 2).is_ok());
+    assert!(phone.check_history_retry(&old, now + 61).is_err());
     assert!(
         source
             .answer_history_pull(&alice, &request, now + 61, seal)
@@ -536,6 +545,7 @@ fn linked_history_automatic_pages_are_scoped_replay_safe_and_resume_after_loss()
     let idle_reply = answer(wire);
     accept(&phone, &mut idle, &idle_reply).unwrap().unwrap();
     assert!(!idle.advanced());
+    assert!(phone.check_history_retry(&idle, now).is_err());
     assert!(phone.pending_linked_update(now).unwrap().code == code);
     source
         .edit_message("new-0", &contact, "edited again", 102)
@@ -578,6 +588,7 @@ fn linked_history_automatic_pages_are_scoped_replay_safe_and_resume_after_loss()
     let (_, delayed) = start(&phone);
     let delayed = Request::parse(&Envelopes.open(&alice, &delayed).unwrap(), pins.owner).unwrap();
     phone.forget_linked_history(&contact).unwrap();
+    assert!(phone.check_history_retry(&pending, now).is_err());
     assert!(accept(&phone, &mut pending, &reply).is_err());
     assert!(phone.history_routers().unwrap().is_empty());
     assert!(phone.history_subscriptions(pins.relay).unwrap().is_empty());
@@ -871,7 +882,7 @@ fn approve_contact_inbox(
     );
 }
 
-fn enqueue_ordinary(
+pub(crate) fn enqueue_ordinary(
     peer: &VaultDb,
     a: AccountId,
     b: AccountId,
@@ -912,7 +923,7 @@ fn enqueue_ordinary_ms(
 }
 
 #[test]
-fn day_inbox_replays_both_receipts_before_sending_another_pair() {
+fn day_inbox_replays_all_receipts_before_sending_another_batch() {
     let pin = HopKeyPair::generate().unwrap().public_key();
     let host = HopKeyPair::generate().unwrap().public_key();
     let (original, remote, mobile) = (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
@@ -944,8 +955,8 @@ fn day_inbox_replays_both_receipts_before_sending_another_pair() {
         )
     };
     let next = |at| {
-        // A different live tunnel cannot consume the head, its paired
-        // copy or a retry. Reconnecting the approved one resumes in place.
+        // A different live tunnel cannot consume the head, later copies
+        // or a retry. Reconnecting the approved one resumes in place.
         assert!(peer.due_inbox_texts_on(at, &[host]).unwrap().is_empty());
         let due = peer.due_inbox_texts_on(at, &[host, pin]).unwrap();
         assert_eq!(due.len(), 1, "expected one newly eligible text");
@@ -981,6 +992,15 @@ fn day_inbox_replays_both_receipts_before_sending_another_pair() {
     send("dm-733-1234abcd", "third");
     let pair = review(1);
     assert_eq!((pair.queued, pair.prepared), (3, 2));
+    let mut wires = vec![first, second];
+    if cfg!(feature = "android-app") {
+        send("dm-734-1234abcd", "fourth");
+        send("dm-735-1234abcd", "fifth");
+        wires.push(next(now + 1500));
+        wires.push(next(now + 1750));
+        let full = review(2);
+        assert_eq!((full.queued, full.prepared), (5, 4));
+    }
     assert!(peer.due_inbox_texts(now + 2000).unwrap().is_empty());
     let read = |phone: &VaultDb, wire: &[u8]| {
         let Outcome::Live(update) = phone
@@ -997,13 +1017,13 @@ fn day_inbox_replays_both_receipts_before_sending_another_pair() {
         };
         update
     };
-    // Reverse delivery and lose both receipts across restart.
-    let b = read(&phone, &second);
-    let a = read(&phone, &first);
-    assert!(a.incoming.is_some() && b.incoming.is_some());
+    // Reverse delivery and lose all receipts across restart.
+    let mut updates: Vec<_> = wires.iter().rev().map(|wire| read(&phone, wire)).collect();
+    updates.reverse();
+    assert!(updates.iter().all(|update| update.incoming.is_some()));
     drop(phone);
     let phone = VaultDb::open_existing(mobile.path(), b"separate fixture").unwrap();
-    for (wire, saved) in [(&first, &a), (&second, &b)] {
+    for (wire, saved) in wires.iter().zip(&updates) {
         let replay = read(&phone, wire);
         assert!(replay.incoming.is_none() && replay.outbound == saved.outbound);
     }
@@ -1017,25 +1037,28 @@ fn day_inbox_replays_both_receipts_before_sending_another_pair() {
             &Envelopes,
         )
     };
-    assert!(acknowledge(&b, 2).unwrap().next_text.is_none());
-    assert!(acknowledge(&b, 2).is_err());
+    for update in &updates[1..] {
+        assert!(acknowledge(update, 2).unwrap().next_text.is_none());
+        assert!(acknowledge(update, 2).is_err());
+        assert!(peer.due_inbox_texts(now + 2000).unwrap().is_empty());
+    }
     let pending = review(2);
     assert_eq!((pending.queued, pending.prepared), (2, 1));
     assert!(peer.due_inbox_texts(now + 3000).unwrap().is_empty());
-    assert!(next(now + 4000) == first);
+    assert!(next(now + 4000) == wires[0]);
     assert!(review(4).revision == pending.revision);
-    assert!(acknowledge(&a, 4).unwrap().next_text.is_some());
+    assert!(acknowledge(&updates[0], 4).unwrap().next_text.is_some());
     let remaining = review(4);
     assert_eq!((remaining.queued, remaining.prepared), (1, 0));
-    let third = next(now + 5000);
-    assert!(read(&phone, &third).incoming.is_some());
+    let following = next(now + 5000);
+    assert!(read(&phone, &following).incoming.is_some());
 }
 
 #[cfg(feature = "android-inbox-lab")]
 #[tokio::test]
 async fn linked_tunnel_loopback_tcp_locked_copy_reopens_without_router() {
     use crate::service::mobile_mail::linked::{copy_on_route, issue_batch, replay};
-    use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     use tokio::net::TcpStream;
     let router_dir = tempdir().unwrap();
     let mut cfg = crate::DaemonConfig::new(router_dir.path());
@@ -1045,12 +1068,16 @@ async fn linked_tunnel_loopback_tcp_locked_copy_reopens_without_router() {
     cfg.automatic_relay_discovery = false;
     cfg.allow_mailbox_checks = true;
     cfg.allow_mailbox_copies = true;
-    let router = crate::DaemonHandle::spawn(cfg).await.unwrap();
+    let router = crate::DaemonHandle::spawn(cfg.clone()).await.unwrap();
     let relay = RouteHop::from_peer_spec(&router.peer_spec()).unwrap();
     let sender = OverlayNode::bind_loopback(false).await.unwrap();
     let original = tempdir().unwrap();
     let remote = tempdir().unwrap();
-    let mobile = tempdir().unwrap();
+    // The profile lease requires a private parent even on shared test hosts.
+    let mobile = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
     let dir = mobile.path();
     let profile = dir.join("device-link");
     std::fs::DirBuilder::new()
@@ -1080,7 +1107,7 @@ async fn linked_tunnel_loopback_tcp_locked_copy_reopens_without_router() {
     let other = carol.account_id();
     conversation_with(&owner, &alice, &carol);
     conversation_with(&second, &carol, &alice);
-    assert!(issue_batch(dir, &phone, &[id, other], &relay).is_err());
+    assert!(issue_batch(dir, &phone, &[id, other], &relay, false).is_err());
     approve_contact_inbox(
         (&owner, &alice),
         (&second, &carol),
@@ -1091,8 +1118,9 @@ async fn linked_tunnel_loopback_tcp_locked_copy_reopens_without_router() {
         unix_ms() / 1000,
     );
     drop(owner);
-    assert!(issue_batch(dir, &phone, &[id, id], &relay).is_err());
-    let batch = issue_batch(dir, &phone, &[id, other], &relay).unwrap();
+    assert!(issue_batch(dir, &phone, &[id, id], &relay, false).is_err());
+    assert!(issue_batch(dir, &phone, &[id, other], &relay, true).is_err());
+    let batch = issue_batch(dir, &phone, &[id, other], &relay, false).unwrap();
     let ticket = &batch[0];
     let start = u64::from_be_bytes(ticket[..8].try_into().unwrap());
     assert_eq!(batch.len(), 2);
@@ -1179,39 +1207,46 @@ async fn linked_tunnel_loopback_tcp_locked_copy_reopens_without_router() {
         collected
     );
     // The first check cannot acknowledge a text while the vault is locked.
-    // A second check must preserve it and add the later text to the same slot.
-    // Distinguish the two send times. Equal timestamps sort by opaque tag.
-    enqueue_ordinary_ms(
-        &peer,
-        alice.account_id(),
-        id,
-        "dm-736-1234abcd",
+    // A second check preserves the first copy and adds three to the same
+    // slot. Distinct timestamps keep the expected order independent of tags.
+    let later_texts = [
         "later sealed text",
-        now / 1000 * 1000 + 1,
-    );
-    let due = peer.due_inbox_texts(now + 1000).unwrap();
-    assert_eq!(due.len(), 1);
-    let later = peer
-        .prepare_inbox_text(
-            &bob,
-            sender.hop_public_key(),
-            &due[0],
-            now + 1000,
-            &Envelopes,
-        )
-        .unwrap();
-    sender
-        .send_message_route(
-            None,
-            &route(&relay, later.remote).unwrap(),
-            AppMessage::DeviceText {
-                payload: later.wire.unwrap(),
-            },
-        )
-        .await
-        .unwrap();
+        "third sealed text",
+        "fourth sealed text",
+    ];
+    for (i, body) in later_texts.iter().enumerate() {
+        enqueue_ordinary_ms(
+            &peer,
+            alice.account_id(),
+            id,
+            &format!("dm-{}-1234abcd", 736 + i),
+            body,
+            now / 1000 * 1000 + 1 + i as u64,
+        );
+        let due = peer.due_inbox_texts(now + 1000).unwrap();
+        assert_eq!(due.len(), 1);
+        let later = peer
+            .prepare_inbox_text(
+                &bob,
+                sender.hop_public_key(),
+                &due[0],
+                now + 1000,
+                &Envelopes,
+            )
+            .unwrap();
+        sender
+            .send_message_route(
+                None,
+                &route(&relay, later.remote).unwrap(),
+                AppMessage::DeviceText {
+                    payload: later.wire.unwrap(),
+                },
+            )
+            .await
+            .unwrap();
+    }
     tokio::time::timeout(Duration::from_secs(4), async {
-        while router.overlay().mailbox_counts().await.0 <= queued.0 {
+        while router.overlay().mailbox_counts().await.0 < queued.0 + later_texts.len() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -1249,7 +1284,7 @@ async fn linked_tunnel_loopback_tcp_locked_copy_reopens_without_router() {
     std::fs::remove_dir(&middle).unwrap();
     let received = report.received;
     assert_eq!(received.len(), 2);
-    assert_eq!(received[&id.to_wbg0_string()], 2);
+    assert_eq!(received[&id.to_wbg0_string()], 4);
     assert_eq!(received[&other.to_wbg0_string()], 1);
     // Replaying the same still-queued snapshots must not mark either chat new.
     config::write_atomic_0600(&dir.join("linked-mailbox.pending"), &saved).unwrap();
@@ -1283,7 +1318,7 @@ async fn linked_tunnel_loopback_tcp_locked_copy_reopens_without_router() {
             .unwrap()
             .messages
             .len(),
-        2
+        4
     );
     let contact = id.to_wbg0_string();
     assert!(phone.open_only_unread_chat(&contact).is_err());
@@ -1326,6 +1361,47 @@ async fn linked_tunnel_loopback_tcp_locked_copy_reopens_without_router() {
     let mixed = app.core.resume_inboxes(activity, None).await.unwrap();
     assert!(mixed.get("opened").is_none());
     assert_eq!(mixed["unopened_chats"], both["unopened_chats"]);
+    // No router, no extra unlock and no read receipts. Only a single
+    // pending chat may expose its drafts on explicit private resume.
+    let queue = br#"{"passphrase":"separate fixture","review_queue_if_single":true}"#;
+    let empty = app.core.resume_inboxes(queue, None).await.unwrap();
+    assert!(empty.get("reviewed_queue").is_none());
+    for (i, id) in [id, other].iter().enumerate() {
+        let contact = id.to_wbg0_string();
+        let access = empty["inbox_access"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["contact"] == contact)
+            .unwrap();
+        let stage = serde_json::to_vec(&serde_json::json!({
+            "action":"stage_inbox", "linked":true, "device":hex::encode(key),
+            "account":alice.account_id().to_wbg0_string(), "contact":contact,
+            "consent":true, "inbox_consent":true, "passphrase":"separate fixture",
+            "router":"", "input":format!("draft {i}"), "reviewed_until":access["expires_at"]
+        }))
+        .unwrap();
+        let staged = app.core.mobile_device_text(&stage).await.unwrap();
+        let plain = app
+            .core
+            .resume_inboxes(br#"{"passphrase":"separate fixture"}"#, None)
+            .await
+            .unwrap();
+        assert!(plain.get("reviewed_queue").is_none());
+        let review = app.core.resume_inboxes(queue, None).await.unwrap();
+        assert_eq!(review["unopened_chats"], both["unopened_chats"]);
+        assert!(review.get("opened").is_none());
+        assert_eq!(review["pending_replies"].as_array().unwrap().len(), i + 1);
+        if i == 0 {
+            let view = &review["reviewed_queue"];
+            assert_eq!(view["contact"], contact);
+            assert_eq!(view["queue_after"], staged["queue_after"]);
+            assert_eq!(view["reviewed_replies"], serde_json::json!(["draft 0"]));
+            assert!(view.get("messages").is_none() && view.get("router").is_none());
+        } else {
+            assert!(review.get("reviewed_queue").is_none());
+        }
+    }
     // The user now picks one chat. Ambiguous requests must not consume
     // its reminder, and a stale choice cannot fall back to another chat.
     let read_other = serde_json::json!({
@@ -1357,29 +1433,90 @@ async fn linked_tunnel_loopback_tcp_locked_copy_reopens_without_router() {
         .await
         .unwrap();
     assert!(normal.get("opened").is_none());
-    assert_eq!(normal["unopened_chats"][&contact], 2);
+    assert_eq!(normal["unopened_chats"][&contact], 4);
     let recent = app.core.resume_inboxes(last, None).await.unwrap();
     assert_eq!(
         recent["opened"]["history"]["contact"],
         other.to_wbg0_string()
     );
-    assert_eq!(recent["unopened_chats"][&contact], 2);
+    assert_eq!(recent["unopened_chats"][&contact], 4);
     let one = app.core.resume_inboxes(activity, None).await.unwrap();
     assert_eq!(one["opened"]["history"]["contact"], contact);
     assert_eq!(
         one["opened"]["history"]["messages"][0]["body"],
         "sealed while closed"
     );
+    for (i, body) in later_texts.iter().enumerate() {
+        assert_eq!(one["opened"]["history"]["messages"][i + 1]["body"], *body);
+    }
     assert_eq!(
-        one["opened"]["history"]["messages"][1]["body"],
-        "later sealed text"
+        one["opened"]["new_positions"],
+        serde_json::json!([0, 1, 2, 3])
     );
-    assert_eq!(one["opened"]["new_positions"], serde_json::json!([0, 1]));
     assert_eq!(one["unopened_chats"], serde_json::json!({}));
     let none = app.core.resume_inboxes(read, None).await.unwrap();
     assert!(none.get("opened").is_none());
     assert_eq!(none["unopened_chats"], serde_json::json!({}));
     app.shutdown().await;
+
+    // Reading both pages offline, relocking and staging drafts must not
+    // retire either review. The public access rows never reveal the flags.
+    let phone = VaultDb::open_existing(&profile, b"separate fixture").unwrap();
+    let directory = || phone.linked_inbox_directory(unix_ms() / 1000).unwrap();
+    let both = directory();
+    assert_eq!(both.copy_reviews(&relay.hop_pk).len(), 2);
+    assert!(both.copy_reviews(&[0; 32]).is_empty());
+    assert!(
+        !serde_json::to_string(&both.access)
+            .unwrap()
+            .contains("copy_review")
+    );
+    let finish = |expires| {
+        phone.device_text(
+            Endpoint::Linked,
+            id,
+            Action::Inbox(relay.hop_pk, Operation::FinishCopyReview(expires)),
+            unix_ms() / 1000,
+            &Envelopes,
+        )
+    };
+    assert!(finish(retry.expires_at + 1).is_err());
+    let offline = ForegroundInbox::new(dir, &phone, id, relay.clone());
+    assert!(offline.receive_only(false).await.is_err());
+    assert_eq!(directory().copy_reviews(&relay.hop_pk).len(), 2);
+    let router = crate::DaemonHandle::spawn(cfg).await.unwrap();
+    let restored = RouteHop::from_peer_spec(&router.peer_spec()).unwrap();
+    assert!(restored.hop_pk == relay.hop_pk);
+    let online = ForegroundInbox::new(dir, &phone, id, restored);
+    let before = online.ready(false).unwrap();
+    assert!(before.copy_review && before.first_unsent && before.queue_after.is_some());
+    let checked = online.receive_only(false).await.unwrap();
+    assert!(!checked.wait_interrupted && checked.first_unsent && checked.confirmed_replies == 0);
+    let done = online.ready(false).unwrap();
+    assert!(!done.copy_review && done.outbound.is_none() && done.queue_after == before.queue_after);
+    router.shutdown().await;
+    assert!(finish(retry.expires_at).is_err());
+    assert_eq!(
+        directory().copy_reviews(&relay.hop_pk),
+        [other.to_wbg0_string()]
+    );
+    // A delayed duplicate still regenerates its receipt without creating
+    // a new review, changing the draft queue or marking the chat unread.
+    let Outcome::Live(again) = phone
+        .device_text(
+            Endpoint::Linked,
+            id,
+            Action::Inbox(relay.hop_pk, Operation::ImportCopy(&payload)),
+            unix_ms() / 1000,
+            &Envelopes,
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(again.outbound == retry.outbound && !again.copy_review && again.incoming.is_none());
+    assert_eq!(again.queue_after, done.queue_after);
+    assert!(phone.linked_unopened_counts().unwrap().is_empty());
 }
 
 #[test]
@@ -1931,6 +2068,13 @@ fn device_inbox_linked_device_can_start_without_a_contact_text() {
             "setup":{"kind":"requested","approve_by":poll.expires_at,
                 "duration":"preview","shared_route":false}})
     );
+    let account = a.to_wbg0_string();
+    let key = hex::encode(phone_key);
+    let until = poll.expires_at;
+    let name = |db: &VaultDb, device: &str, deadline, label: &str, at| {
+        db.name_linked_inbox(&account, device, &contact, deadline, label, at)
+    };
+    assert!(name(&phone, &key, until, "Bob", now).is_err());
     let target = HopKeyPair::from_secret_bytes(*poll.tunnel_secret).public_key();
     let initial = peer.due_inbox_texts(now * 1000).unwrap();
     assert_eq!(initial.len(), 2);
@@ -1964,11 +2108,28 @@ fn device_inbox_linked_device_can_start_without_a_contact_text() {
         poll.expires_at
     );
     assert!(phone.linked_contacts().unwrap().is_empty());
+    // The original is off. Save the ID and a local name only after the
+    // signed setup has arrived, without advancing or using the inbox.
+    assert!(name(&phone, &hex::encode(tablet_key), until, "Bob", now).is_err());
+    assert!(name(&phone, &key, until - 1, "Bob", now).is_err());
+    assert!(name(&phone, &key, until, "Bob", until).is_err());
+    assert!(name(&phone, &key, until, "Bob\n", now).is_err());
+    assert!(phone.linked_contacts().unwrap().is_empty());
+    name(&phone, &key, until, "Bob", now).unwrap();
+    assert!(name(&phone, &key, until, "Changed", now).is_err());
+    assert_eq!(hint(&phone, now)["state"], "ready");
+    assert!(phone.linked_unopened_counts().unwrap().is_empty());
+    assert!(second.linked_contacts().unwrap().is_empty());
     assert!(peer.due_inbox_texts(now * 1000 + 3999).unwrap().is_empty());
     drop(peer);
     drop(phone);
     let peer = VaultDb::open_existing(remote.path(), b"fixture").unwrap();
     let phone = VaultDb::open_existing(mobile.path(), b"separate fixture").unwrap();
+    let before = phone.linked_history_for(Some(&contact)).unwrap();
+    assert!(before.messages.is_empty() && before.alias == "Bob");
+    let directory = phone.linked_contacts().unwrap();
+    assert_eq!(directory.len(), 1);
+    assert!(directory[0].named_here && !directory[0].history_shared);
     let retry = now + 4;
     let tasks = peer.due_inbox_texts(retry * 1000).unwrap();
     let repeated = tasks
@@ -2070,6 +2231,17 @@ fn device_inbox_linked_device_can_start_without_a_contact_text() {
 
     // The tablet missed setup. An ordinary DM bypasses the outstanding
     // introduction and binds the same route, even if setup arrives late.
+    assert_eq!(
+        phone.linked_history_for(Some(&contact)).unwrap().alias,
+        "Bob"
+    );
+    phone
+        .name_linked_contact(&account, &key, &contact, "Bob", true, "")
+        .unwrap();
+    assert_eq!(
+        phone.linked_history_for(Some(&contact)).unwrap().alias,
+        contact
+    );
     let later = retry + 4;
     let waiting = peer.due_inbox_texts(later * 1000).unwrap();
     assert_eq!(waiting.len(), 1);
@@ -2157,6 +2329,87 @@ fn device_inbox_linked_device_can_start_without_a_contact_text() {
         .unwrap();
     refresh();
     assert_eq!(expired(), serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn linked_inbox_waits_for_delayed_setup_without_a_text() {
+    let router = OverlayNode::bind_loopback(true).await.unwrap();
+    let relay = RouteHop::from_peer_spec(&router.peer_spec()).unwrap();
+    let host = HopKeyPair::generate().unwrap();
+    let node = OverlayNode::bind(node_config(*host.secret_bytes(), &relay))
+        .await
+        .unwrap();
+    node.connect_relay(&router.peer_spec()).await.unwrap();
+    let (original, remote, mobile) = (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
+    let alice = IdentityKeyPair::generate().unwrap();
+    let bob = IdentityKeyPair::generate().unwrap();
+    let owner = vault(original.path(), &alice);
+    let peer = vault(remote.path(), &bob);
+    conversation_with(&owner, &alice, &bob);
+    conversation_with(&peer, &bob, &alice);
+    crate::device_chat::tests::primary_pair(&owner, &alice, &peer, &bob);
+    let (phone, _) = opt_in(
+        &owner,
+        &alice,
+        &peer,
+        &bob,
+        mobile.path(),
+        relay.hop_pk,
+        InboxDuration::Preview,
+    );
+    drop(owner);
+    let inbox = ForegroundInbox::new(mobile.path(), &phone, bob.account_id(), relay.clone());
+    #[cfg(feature = "android-inbox-lab")]
+    let after_setup = || {
+        crate::service::mobile_mail::linked::issue_batch(
+            mobile.path(),
+            &phone,
+            &[bob.account_id()],
+            &relay,
+            true,
+        )
+    };
+    #[cfg(feature = "android-inbox-lab")]
+    assert!(after_setup().is_err());
+    let contact = async {
+        tokio::time::sleep(INBOX_CHECK + Duration::from_secs(1)).await;
+        let now = unix_ms();
+        let task = &peer.due_inbox_texts(now).unwrap()[0];
+        let setup = peer
+            .prepare_inbox_text(&bob, host.public_key(), task, now, &Envelopes)
+            .unwrap();
+        transmit(&node, &relay, setup.remote, setup.wire.unwrap())
+            .await
+            .unwrap();
+        let AppMessage::DeviceText { payload } = node.recv_message().await.message else {
+            panic!()
+        };
+        let receipt = peer
+            .receive_inbox_text(
+                &bob,
+                host.public_key(),
+                &[relay.hop_pk],
+                &payload,
+                unix_ms() / 1000,
+                &Envelopes,
+            )
+            .unwrap();
+        assert!(receipt.message_id.is_none());
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(19), async {
+        tokio::join!(inbox.wait_for_setup(), contact)
+    })
+    .await
+    .unwrap();
+    let result = result.unwrap();
+    assert!(result.established && result.reply == ReplyState::Ready);
+    assert!(!result.delivered && !result.wait_interrupted);
+    assert_eq!(result.received, 0);
+    assert!(inbox.pending_setup().is_err());
+    #[cfg(feature = "android-inbox-lab")]
+    assert_eq!(after_setup().unwrap().len(), 1);
+    node.shutdown();
+    router.shutdown();
 }
 
 #[tokio::test]
@@ -2654,6 +2907,7 @@ fn device_initial_inbox_group_is_atomic_and_approvals_are_independent() {
     let directory = phone.linked_inbox_directory(now).unwrap();
     assert_eq!(directory.access.len(), 3);
     assert_eq!(directory.setup_checks, [expected.clone()]);
+    assert!(directory.receive_groups(&[]).is_empty());
     for item in &directory.access {
         let hint = serde_json::to_value(&item.setup).unwrap();
         assert_eq!(hint["shared_route"], expected.contains(&item.contact));
@@ -2759,13 +3013,25 @@ fn device_initial_inbox_group_is_atomic_and_approvals_are_independent() {
             .route_inbox_proposal(ids[1], pin, Initial, now + 900, &Envelopes)
             .is_err()
     );
-    assert!(
-        phone
-            .linked_inbox_directory(now + 86400)
-            .unwrap()
-            .setup_checks
-            .is_empty()
-    );
+    // A filtered directory can offer a fresh chat alongside an expired
+    // one. The vault must reject the entire selection until the cutoff.
+    let expiry = now + 86400;
+    let selected = [ids[2], ids[1]];
+    let restart = |at| phone.request_shared_inboxes(&selected, pin, InboxDuration::Preview, at);
+    assert!(restart(expiry - 1).is_err());
+    let expired = phone.linked_inbox_directory(expiry).unwrap();
+    assert!(expired.access.is_empty() && expired.setup_checks.is_empty());
+    assert_eq!(restart(expiry).unwrap(), expiry + 900);
+    let restarted = phone.linked_inbox_directory(expiry).unwrap();
+    assert_eq!(restarted.access.len(), 2);
+    let fresh_end = i64::try_from(expiry + 900).unwrap();
+    assert!(restarted.access.iter().all(|entry| {
+        !entry.established && !entry.share_replies && entry.expires_at == fresh_end
+    }));
+    let mut fresh = names[1..3].to_vec();
+    fresh.sort();
+    assert_eq!(restarted.setup_checks, [fresh]);
+    assert!(retry(ids[1], pin, by, expiry).is_err());
 }
 
 #[test]
@@ -2793,7 +3059,7 @@ fn device_initial_inbox_requires_both_approvals_and_cannot_replace_a_session() {
     conversation_with(&peer, &bob, &alice);
     let (phone, key) = linked(&owner, &alice, mobile.path());
     let now = unix_ms() / 1000;
-    phone
+    let Outcome::Sealed(manual) = phone
         .device_text(
             Endpoint::Linked,
             b,
@@ -2801,9 +3067,45 @@ fn device_initial_inbox_requires_both_approvals_and_cannot_replace_a_session() {
             now,
             &Envelopes,
         )
-        .unwrap();
+        .unwrap()
+    else {
+        panic!()
+    };
     let send = |p, kind, t| phone.route_inbox_proposal(b, p, kind, t, &Envelopes);
     assert!(send(pin, Initial, now).is_err());
+    // Sending a private request's approval needs no history grant. Receiving
+    // it cannot authorize delivery, even on the correct phone and live pin.
+    let from_code =
+        |p, d| owner.forward_inbox_code(&alice, &key, b, (&manual, p, d), now, &Envelopes);
+    assert!(from_code([42; 32], OneDay).is_err());
+    assert!(from_code(pin, Preview).is_err());
+    let retry = |until, t| {
+        owner.forward_reviewed_inbox_code(
+            &alice,
+            &key,
+            b,
+            (&manual, pin, OneDay, Some(until)),
+            t,
+            &Envelopes,
+        )
+    };
+    assert!(retry(now + 900, now).is_err());
+    let (private_code, routed) = from_code(pin, OneDay).unwrap();
+    assert!(retry(now + 901, now + 1).is_err());
+    assert!(retry(now + 900, now + 900).is_err());
+    let (repeated, _) = retry(now + 900, now + 899).unwrap();
+    assert!(
+        Envelopes.open(&bob, &repeated).unwrap() == Envelopes.open(&bob, &private_code).unwrap()
+    );
+    assert!(
+        peer.receive_owner_copy_on(&bob, &routed, &[pin], now, &Envelopes)
+            .is_err()
+    );
+    let on_phone = |p, t| peer.receive_phone_sync_on(&bob, &routed, &[p], t, &Envelopes);
+    assert!(on_phone([42; 32], now).is_err());
+    assert!(on_phone(pin, now + 900).is_err());
+    assert!(on_phone(pin, now + 1).unwrap().is_none());
+    assert!(peer.due_inbox_texts((now + 1) * 1000).unwrap().is_empty());
     let code = phone.request_linked_catchup(None, now).unwrap();
     let page = owner
         .share_linked_history(&alice, &key, &code, (&contact, route), now, |to, bytes| {
@@ -2876,6 +3178,10 @@ fn device_initial_inbox_requires_both_approvals_and_cannot_replace_a_session() {
             .is_err()
     );
     let (fallback, packet) = approve(OneDay, Initial, now).unwrap();
+    assert_eq!(
+        Envelopes.open(&bob, &private_code).unwrap().as_slice(),
+        Envelopes.open(&bob, &fallback).unwrap().as_slice()
+    );
     assert!(Envelopes.open(&alice, &packet).is_err());
     let stage = |p, t| peer.receive_device_sync_on(&bob, &packet, &[p], t, &Envelopes);
     assert!(stage([42; 32], now).is_err());
@@ -2964,7 +3270,7 @@ fn device_initial_inbox_requires_both_approvals_and_cannot_replace_a_session() {
     assert!(review(route, now + 3).is_empty());
 }
 
-fn ready_for_group_renewal(
+pub(crate) fn ready_for_group_renewal(
     (owner, alice): (&VaultDb, &IdentityKeyPair),
     (peer, bob): (&VaultDb, &IdentityKeyPair),
     phone: &VaultDb,
@@ -3005,7 +3311,7 @@ fn ready_for_group_renewal(
 fn device_renewal_group_keeps_each_grant_until_its_own_confirmation() {
     use InboxDuration::OneDay;
     use wbg_vault::vault::device_link::{
-        chat::{Handoff, InboxProposal::Renewal},
+        chat::{Handoff, InboxProposal::Renewal, inbox::PendingRenewal},
         history::feed::Route,
     };
     let original = tempdir().unwrap();
@@ -3034,6 +3340,10 @@ fn device_renewal_group_keeps_each_grant_until_its_own_confirmation() {
     // No inbox address has been saved. A matching history pin may help
     // with renewal, but the generic directory must not expose that pin.
     let ready = phone.linked_inbox_directory(start).unwrap();
+    let mut expected = chats.clone();
+    expected.sort_unstable();
+    assert_eq!(ready.receive_groups(&[]), [expected.clone()]);
+    assert!(phone.shared_renewal_groups(&ready, &[]).unwrap().is_empty());
     assert_eq!(
         ready.matching_inbox_until(&names[0], &pin),
         Some(i64::try_from(start + 900).unwrap())
@@ -3063,6 +3373,12 @@ fn device_renewal_group_keeps_each_grant_until_its_own_confirmation() {
         .unwrap();
     crate::device_history::import(&phone, &SealedEnvelope::from_wire_bytes(packet).unwrap())
         .unwrap();
+    // Neither the history shortcut nor a stored address establishes the
+    // match. The desktop, history pin and active inbox must agree.
+    assert_eq!(
+        phone.shared_renewal_groups(&ready, &[]).unwrap(),
+        [expected.clone()]
+    );
     for contact in &names {
         phone
             .remember_history_router(contact, "127.0.0.1:48021".parse().unwrap(), pin)
@@ -3087,6 +3403,13 @@ fn device_renewal_group_keeps_each_grant_until_its_own_confirmation() {
     );
     assert_eq!(held.pending_replies.len(), 1);
     assert_eq!(held.pending_replies[0].contact, names[2]);
+    assert_eq!(held.receive_groups(&[]), [expected]);
+    let mut selected = chats[..2].to_vec();
+    selected.sort_unstable();
+    assert_eq!(
+        phone.shared_renewal_groups(&held, &[]).unwrap(),
+        [selected.clone()]
+    );
     // History-only review may suggest a matching inbox, even with a
     // draft. Checking expiry is read-only and must not advance the clock.
     let matched = |at| phone.saved_history_inbox_until(&names[2], address, pin, at);
@@ -3122,6 +3445,28 @@ fn device_renewal_group_keeps_each_grant_until_its_own_confirmation() {
     let phone = VaultDb::open_existing(mobile.path(), b"separate fixture").unwrap();
     let pending = phone.pending_inbox_renewals(now).unwrap();
     assert_eq!(pending.len(), 2);
+    assert!(
+        phone
+            .shared_renewal_groups(&held, &pending)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(PendingRenewal::confirmation_groups(&pending), [selected]);
+    assert!(
+        serde_json::to_value(&pending)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry.get("batch").is_none())
+    );
+    assert!(
+        phone
+            .linked_inbox_directory(now)
+            .unwrap()
+            .receive_groups(&pending)
+            .is_empty()
+    );
     assert_eq!(
         phone
             .saved_history_inbox_until(&names[0], address, pin, now)
@@ -3259,6 +3604,7 @@ fn device_renewal_group_keeps_each_grant_until_its_own_confirmation() {
     );
     let remaining = phone.pending_inbox_renewals(now).unwrap();
     assert_eq!(remaining.len(), 1);
+    assert!(PendingRenewal::confirmation_groups(&remaining).is_empty());
     assert_eq!(remaining[0].contact, names[0]);
     let linked_routes = phone.history_routers().unwrap();
     assert_eq!(linked_routes.len(), 3);
@@ -3331,6 +3677,26 @@ fn device_renewal_group_keeps_each_grant_until_its_own_confirmation() {
         serde_json::json!({"kind":"renewed","shared_route":false})
     );
     assert_eq!(moved["expires_at"], renewed["expires_at"]);
+    // The pending renewal and unestablished successor leave one ready
+    // inbox. Another ready chat on a different pin must stay separate.
+    let remote = tempdir().unwrap();
+    let bob = IdentityKeyPair::generate().unwrap();
+    let peer = vault(remote.path(), &bob);
+    ready_for_group_renewal(
+        (&owner, &alice),
+        (&peer, &bob),
+        &phone,
+        key,
+        other.relay,
+        now,
+    );
+    let directory = phone.linked_inbox_directory(now).unwrap();
+    assert!(
+        directory
+            .matching_inbox_until(&bob.account_id().to_wbg0_string(), &other.relay)
+            .is_some()
+    );
+    assert!(directory.receive_groups(&remaining).is_empty());
     // The first request still has two seconds for approval after the
     // original preview ends. A retry must not restart either clock.
     let resend = |relay, at| {
@@ -3350,6 +3716,8 @@ fn device_renewal_group_keeps_each_grant_until_its_own_confirmation() {
     assert_eq!(reminders.len(), 1);
     assert_eq!(reminders[0].expires_at, remaining[0].expires_at);
     assert_eq!(reminders[0].setup.as_ref().unwrap().approve_by, by as i64);
+    let expired = phone.pending_inbox_renewals(requested_at + 86400).unwrap();
+    assert!(expired.is_empty());
 }
 
 #[test]
@@ -3466,6 +3834,22 @@ fn device_renewal_request_needs_the_shared_route_and_explicit_approval() {
         .unwrap();
     assert!(Envelopes.open(&bob, &fallback).unwrap() == Envelopes.open(&bob, &grant).unwrap());
     assert!(Envelopes.open(&alice, &packet).is_err());
+    let (_, renewal) = owner
+        .forward_inbox_code(&alice, &key, b, (&manual, pin, OneDay), now + 1, &Envelopes)
+        .unwrap();
+    assert!(
+        peer.receive_owner_copy_on(&bob, &renewal, &[pin], now + 1, &Envelopes)
+            .is_err()
+    );
+    assert!(
+        peer.receive_phone_sync_on(&bob, &renewal, &[], now + 1, &Envelopes)
+            .is_err()
+    );
+    assert!(
+        peer.receive_phone_sync_on(&bob, &renewal, &[pin], now + 1, &Envelopes)
+            .unwrap()
+            .is_none()
+    );
     let stage = |wire: &[u8], p, t| peer.receive_device_sync_on(&bob, wire, &[p], t, &Envelopes);
     let mut damaged = packet.clone();
     *damaged.last_mut().unwrap() ^= 1;
@@ -3804,6 +4188,7 @@ fn device_inbox_renewal_drains_old_queue_then_switches_once_on_proof() {
 
 fn renew_inbox_after_draining(initial: InboxDuration, successor: InboxDuration) {
     use InboxDuration::{OneDayWithReplies, Preview, PreviewWithReplies};
+    use wbg_vault::vault::device_link::chat::inbox::{InboxSignal, SignalStatus};
     let pin = HopKeyPair::generate().unwrap().public_key();
     let host = HopKeyPair::generate().unwrap().public_key();
     let original = tempdir().unwrap();
@@ -3909,6 +4294,18 @@ fn renew_inbox_after_draining(initial: InboxDuration, successor: InboxDuration) 
         .prepare_inbox_text(&bob, host, &due[0], now * 1000, &Envelopes)
         .unwrap();
     assert!(sent.remote == target && sent.wire.as_deref() == Some(routed.as_slice()));
+    let status = |db: &VaultDb, at| {
+        db.review_inbox_signal(&bob, a, key, pin, InboxSignal::Confirmation, at)
+            .unwrap()
+    };
+    assert!(
+        matches!(status(&peer, now + 59), Some(SignalStatus::Waiting { until }) if until == now + 60)
+    );
+    assert!(
+        peer.review_inbox_signal(&bob, a, key, pin, InboxSignal::Setup, now + 59)
+            .unwrap()
+            .is_none()
+    );
     assert!(sent.message_id.is_none());
     assert!(
         peer.prepare_inbox_text(&bob, host, &due[0], now * 1000 + 3999, &Envelopes)
@@ -3925,6 +4322,10 @@ fn renew_inbox_after_draining(initial: InboxDuration, successor: InboxDuration) 
     assert!(peer.due_inbox_texts((now + 60) * 1000).unwrap().is_empty());
     assert!(peer.due_inbox_texts((now + 59) * 1000).unwrap().is_empty());
     // A missed renewal can restart both signals while no text is waiting.
+    assert!(status(&peer, now + 59).is_none());
+    assert!(
+        matches!(status(&peer, now + 60), Some(SignalStatus::Retry(item)) if item.review.confirmation)
+    );
     let review = |at| peer.review_inbox_retries(&bob, a, pin, at).unwrap();
     assert!(review(now + 59).is_empty());
     assert!(
@@ -3983,6 +4384,9 @@ fn renew_inbox_after_draining(initial: InboxDuration, successor: InboxDuration) 
     );
     assert!(peer.retry_inbox_setup(&bob, a, key, pin, after).is_err());
     assert_eq!(confirm(after).unwrap(), after + 60);
+    assert!(
+        matches!(status(&peer, after + 1), Some(SignalStatus::Waiting { until }) if until == after + 60)
+    );
     assert!(confirm(after).is_err());
     let due = peer.due_inbox_texts(after * 1000).unwrap();
     assert_eq!(due.len(), 1);
@@ -4037,6 +4441,7 @@ fn renew_inbox_after_draining(initial: InboxDuration, successor: InboxDuration) 
     .unwrap();
     assert!(peer.due_inbox_texts((after + 5) * 1000).unwrap().is_empty());
     assert!(confirm(after + 61).is_err());
+    assert!(status(&peer, after + 61).is_none());
     assert!(
         peer.review_inbox_retries(&bob, a, pin, after + 61)
             .unwrap()
@@ -4121,6 +4526,11 @@ fn check_missed_setup(grouped: bool) {
         assert!(recover(&[b, b], pin, now, now).is_err());
         assert!(recover(&[b, later.account_id()], pin, now, now).is_err());
         assert!(phone.renew_shared_inboxes(&ids, pin, OneDay, now).is_err());
+        assert!(
+            phone
+                .prepare_private_renewals(&ids, pin, OneDay, Some(now), now, &Envelopes)
+                .is_err()
+        );
         assert!(phone.pending_inbox_renewals(now).unwrap().is_empty());
         assert_eq!(recover(&ids, pin, now, now).unwrap(), now + 86400);
         assert!(recover(&ids, pin, now, now).is_err());
@@ -4935,6 +5345,7 @@ fn device_inbox_independent_grants_retry_and_offline_reply() {
             #[cfg(feature = "android-inbox-lab")]
             replay_copy(&wire);
             let ack = phone.step(Operation::Receive(&payload)).unwrap();
+            assert_eq!(ack.copy_review, cfg!(feature = "android-inbox-lab"));
             #[cfg(feature = "android-inbox-lab")]
             assert!(ack.incoming.is_none() && ack.outbound.is_some());
             #[cfg(not(feature = "android-inbox-lab"))]
@@ -5039,6 +5450,7 @@ fn device_inbox_independent_grants_retry_and_offline_reply() {
                 &phone_db,
                 &[bob.account_id()],
                 &relay,
+                false,
             )
             .unwrap();
             assert_eq!(tickets.len(), 1);
@@ -5711,6 +6123,17 @@ fn reply_windows(windows: [(InboxDuration, u64); 3], delay: u64) {
         let sharing = i != 2;
         assert_eq!(poll.expires_at, at + lifetime);
         assert_eq!(poll.share_replies, sharing);
+        // All presets have the same request window, including a full day
+        // of delivery. A local approval must not extend the retry window.
+        let active = owner.owner_inbox_approvals(key, at + 899).unwrap();
+        let row = serde_json::to_value(&active.approvals[0]).unwrap();
+        assert_eq!(row["retry_until"], at + 900);
+        if lifetime > 900 {
+            let later = owner.owner_inbox_approvals(key, at + 900).unwrap();
+            let row = serde_json::to_value(&later.approvals[0]).unwrap();
+            assert!(row.get("retry_until").is_none());
+            assert_eq!(row["expires_at"], at + lifetime);
+        }
         let review = owner.owner_inbox_approvals(key, at + lifetime - 1).unwrap();
         assert_eq!(review.approvals.len(), 1);
         assert!(review.approvals[0].previous_list.is_none());
@@ -5834,6 +6257,7 @@ fn reply_windows(windows: [(InboxDuration, u64); 3], delay: u64) {
             &phone,
             &[bob.account_id()],
             &relay,
+            false,
         )
         .unwrap();
         assert_eq!(tickets.len(), 1);
@@ -5855,6 +6279,7 @@ fn reply_windows(windows: [(InboxDuration, u64); 3], delay: u64) {
     let pull = |db: &VaultDb, now| step(db, pin, Operation::ReceiveOnly(&wire), now);
     let ack = pull(&tablet, at);
     assert_eq!(ack.linked_reply, !copied);
+    assert_eq!(ack.copy_review, copied);
     assert!(ack.incoming.is_none() && !ack.delivered && ack.queue_after == held.queue_after);
     let count = |db: &VaultDb| {
         db.linked_history_for(Some(&contact))
@@ -6116,6 +6541,7 @@ fn reply_windows(windows: [(InboxDuration, u64); 3], delay: u64) {
     // The linked devices learn about the revocation before the contact does.
     let review = |device, now| owner.owner_inbox_approvals(device, now).unwrap().approvals;
     let before = review(&tablet_key, at + 5);
+    assert!(before[0].retry_until.is_none());
     let prior = before[0].previous_list.as_ref().unwrap();
     assert_eq!(prior.until, (started + windows[1].1) as i64);
     assert!(prior.current_until.is_none());
@@ -6246,6 +6672,7 @@ fn reply_windows(windows: [(InboxDuration, u64); 3], delay: u64) {
     };
     on_tablet(Action::FinishInbox(&proof, pin));
     let after = review(&tablet_key, renew_at);
+    assert_eq!(after[0].retry_until, Some((renew_at + 900) as i64));
     let overlapping = after[0].previous_list.as_ref().unwrap();
     assert_eq!(overlapping.until, prior.until);
     assert_eq!(
@@ -6666,9 +7093,16 @@ fn device_sync_commits_saved_chat_on_both_accounts_once_without_changing_the_pri
         .seal(&pair.alice.x25519_public_bytes(), &forged)
         .unwrap();
     assert!(open(&tampered).is_err());
+    let mobile_copy = |wire: &[u8], pins: &[[u8; 32]]| {
+        owner.receive_owner_copy_on(&pair.alice, wire, pins, now + 1000, &Envelopes)
+    };
+    let pins = [pair.relay.hop_pk];
+    assert!(mobile_copy(&queued[0], &[]).is_err());
+    assert!(mobile_copy(&queued[0], &[[0; 32]]).is_err());
+    assert!(mobile_copy(&tampered, &pins).is_err());
     assert_eq!(owner.list_dm_messages(&b).unwrap().len(), 5);
     for wire in queued.iter().rev() {
-        let applied = open(wire).unwrap().unwrap();
+        let applied = mobile_copy(wire, &pins).unwrap().unwrap();
         assert_eq!(applied.contact, b);
         assert_eq!(applied.relay, pair.relay.hop_pk);
         let id = applied.message_id.unwrap();
@@ -6696,7 +7130,32 @@ fn device_sync_commits_saved_chat_on_both_accounts_once_without_changing_the_pri
         assert!(duplicate.message_id.is_none());
         let ack =
             |packet: &[u8]| remote.receive_device_sync(&pair.bob, packet, now + 1001, &Envelopes);
-        assert!(ack(receipt(&duplicate.reply)).unwrap().is_none());
+        // Phone only mode cannot serve a peer. In Router only mode a
+        // receipt consumes just its matching entry on the original pin.
+        assert!(
+            remote
+                .receive_owner_copy_on(
+                    &pair.bob,
+                    receipt(&duplicate.reply),
+                    &pins,
+                    now + 1001,
+                    &Envelopes
+                )
+                .is_err()
+        );
+        let phone_ack = |active: &[[u8; 32]]| {
+            remote.receive_phone_sync_on(
+                &pair.bob,
+                receipt(&duplicate.reply),
+                active,
+                now + 1001,
+                &Envelopes,
+            )
+        };
+        assert!(phone_ack(&[]).is_err());
+        assert!(phone_ack(&[[0; 32]]).is_err());
+        assert!(phone_ack(&pins).unwrap().is_none());
+        assert!(phone_ack(&pins).is_err());
         assert!(ack(receipt(&applied.reply)).is_err());
     }
     assert!(copies(&remote).is_empty());
@@ -7099,10 +7558,24 @@ fn device_notice_survives_restart_and_receipt_loss_and_cancels_only_pending_copi
     );
     assert!(pair.peer(&remote).step(Operation::Poll).is_ok());
     assert_eq!(copies(&remote).len(), 1);
+    for pins in [&[][..], &[[0; 32]][..]] {
+        assert!(
+            remote
+                .receive_phone_sync_on(&pair.bob, &wire, pins, now / 1000, &Envelopes)
+                .is_err()
+        );
+        assert!(pair.peer(&remote).step(Operation::Poll).is_ok());
+    }
     let receive = |db: &VaultDb| {
-        db.receive_device_sync(&pair.bob, &wire, now / 1000, &Envelopes)
-            .unwrap()
-            .unwrap()
+        db.receive_phone_sync_on(
+            &pair.bob,
+            &wire,
+            &[pair.relay.hop_pk],
+            now / 1000,
+            &Envelopes,
+        )
+        .unwrap()
+        .unwrap()
     };
     let first = receive(&remote);
     assert!(first.message_id.is_none());
@@ -7126,21 +7599,38 @@ fn device_notice_survives_restart_and_receipt_loss_and_cancels_only_pending_copi
     );
     assert_eq!(copies(&owner), vec![wire.clone()]);
     assert_eq!(pending(&owner)[&pair.key], 1);
+    assert_eq!(
+        owner.pending_notice_recipients(&pair.key, None).unwrap(),
+        (vec![contact.clone()], false)
+    );
     let remote = VaultDb::open_existing(pair.remote.path(), b"fixture").unwrap();
     assert!(pair.peer(&remote).step(Operation::Poll).is_err());
     let second = receive(&remote);
-    assert!(
-        owner
-            .receive_device_sync(&pair.alice, receipt(&second.reply), now / 1000, &Envelopes)
-            .unwrap()
-            .is_none()
-    );
+    let acknowledge = |pins: &[[u8; 32]]| {
+        owner.receive_owner_copy_on(
+            &pair.alice,
+            receipt(&second.reply),
+            pins,
+            now / 1000,
+            &Envelopes,
+        )
+    };
+    for pins in [&[][..], &[[0; 32]][..]] {
+        assert!(acknowledge(pins).is_err());
+        assert_eq!(pending(&owner)[&pair.key], 1);
+    }
+    assert!(acknowledge(&[pair.relay.hop_pk]).unwrap().is_none());
+    assert!(acknowledge(&[pair.relay.hop_pk]).is_err());
     assert!(
         owner
             .receive_device_sync(&pair.alice, receipt(&first.reply), now / 1000, &Envelopes)
             .is_err()
     );
     assert_eq!(pending(&owner)[&pair.key], 0);
+    assert_eq!(
+        owner.pending_notice_recipients(&pair.key, None).unwrap(),
+        (vec![], false)
+    );
     assert!(copies(&owner).is_empty());
     assert_eq!(
         owner
@@ -7282,6 +7772,83 @@ fn device_notice_active_chat_checks_only_its_own_device_through_the_pinned_tunne
     drop(remote);
     let remote = VaultDb::open_existing(pair.remote.path(), b"fixture").unwrap();
     assert!(pair.peer(&remote).step(Operation::Poll).is_err());
+}
+
+#[tokio::test]
+async fn pending_notice_review_is_scoped_to_the_unlocked_owner_and_revoked_key() {
+    use crate::{CreateAccountRequest, DaemonConfig, DaemonHandle};
+    use serde_json::json;
+    let original = tempdir().unwrap();
+    let mobile = tempdir().unwrap();
+    let mut config = DaemonConfig::new(original.path());
+    config.automatic_relay_discovery = false;
+    let owner = DaemonHandle::spawn(config).await.unwrap();
+    owner
+        .core
+        .create_account(CreateAccountRequest {
+            alias: "Alice".into(),
+            passphrase: "original fixture only".into(),
+            home_domain: None,
+        })
+        .await
+        .unwrap();
+    let (account, key, contact) = {
+        let guard = owner.core.unlocked.lock().await;
+        let rt = guard.as_ref().unwrap();
+        let bob = IdentityKeyPair::generate().unwrap();
+        let contact = conversation_with(&rt.vault, &rt.identity, &bob);
+        let (phone, key) = linked(&rt.vault, &rt.identity, mobile.path());
+        let now = unix_ms() / 1000;
+        let pin = [7; 32];
+        let Outcome::Sealed(request) = phone
+            .device_text(
+                Endpoint::Linked,
+                bob.account_id(),
+                Action::RequestLive(pin),
+                now,
+                &Envelopes,
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        rt.vault
+            .authorize_text_request(
+                &rt.identity,
+                &key,
+                bob.account_id(),
+                (&request, Some(pin)),
+                now,
+                &Envelopes,
+            )
+            .unwrap();
+        (rt.identity.account_id().to_wbg0_string(), key, contact)
+    };
+    let review = |id: &str| {
+        owner.core.device_link(
+            serde_json::from_value(json!({
+                "action":"pending_notices", "account":id, "device":hex::encode(key)
+            }))
+            .unwrap(),
+            None,
+        )
+    };
+    assert!(review(&account).await.is_err());
+    {
+        let guard = owner.core.unlocked.lock().await;
+        let rt = guard.as_ref().unwrap();
+        rt.vault.revoke_device_link(&rt.identity, &key).unwrap();
+    }
+    assert!(review(&contact).await.is_err());
+    assert_eq!(
+        review(&account).await.unwrap(),
+        json!({
+            "account":account, "device":hex::encode(key), "contacts":[contact], "more":false
+        })
+    );
+    owner.core.lock_account().await;
+    assert!(review(&account).await.is_err());
+    owner.shutdown().await;
 }
 
 #[test]
@@ -7835,7 +8402,7 @@ async fn linked_tunnel_loopback_tcp_group_renewal() {
     let mobile = root.path().join("phone");
     let target = mobile.join("device-link");
     std::fs::create_dir_all(&target).unwrap();
-    let (account, key, first, second) = {
+    let (account, key, first, second, draft_until) = {
         let left = owner.core.unlocked.lock().await;
         let right = peer.core.unlocked.lock().await;
         let (alice, bob) = (left.as_ref().unwrap(), right.as_ref().unwrap());
@@ -7871,12 +8438,56 @@ async fn linked_tunnel_loopback_tcp_group_renewal() {
             .unwrap();
         crate::device_history::import(&phone, &SealedEnvelope::from_wire_bytes(packet).unwrap())
             .unwrap();
-        (alice.account_id, key, first, second)
+        // A local queue review must match the selected contact's saved
+        // history address, not a different chat using the same key.
+        for (id, port) in [(&first, 48020), (&second, 48021)] {
+            phone
+                .remember_history_router(
+                    id,
+                    format!("127.0.0.1:{port}").parse().unwrap(),
+                    route.relay,
+                )
+                .unwrap();
+        }
+        phone
+            .device_text(
+                Endpoint::Linked,
+                bob.account_id,
+                Action::Inbox(route.relay, Operation::Stage("keep offline")),
+                at,
+                &Envelopes,
+            )
+            .unwrap();
+        (alice.account_id, key, first, second, at + 900)
     };
     let mut config = DaemonConfig::new(mobile);
     config.mobile_media_controls = true;
     config.automatic_relay_discovery = false;
     let app = DaemonHandle::spawn(config).await.unwrap();
+    let mut review = json!({"action":"review_queue_inbox","linked":true,
+        "account":account.to_wbg0_string(),"device":hex::encode(key),"passphrase":"separate fixture",
+        "consent":true,"inbox_consent":true,"contact":second,"router":"","reviewed_until":draft_until});
+    let page = app
+        .core
+        .mobile_device_text(&serde_json::to_vec(&review).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(page["inbox_until"], draft_until);
+    assert_eq!(
+        page["matching_history_router"],
+        wbg_overlay::RouteHop::new("127.0.0.1:48021", route.relay).to_peer_spec()
+    );
+    assert_eq!(page["reviewed_replies"], json!(["keep offline"]));
+    review["action"] = json!("remove_queued_inbox");
+    review["queue_after"] = page["queue_after"].clone();
+    review["remove_position"] = json!(0);
+    let empty = app
+        .core
+        .mobile_device_text(&serde_json::to_vec(&review).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(empty["pending"], false);
+    assert!(empty.get("matching_history_router").is_none());
     let mut body = json!({"action":"send_renewal_inbox","linked":true,
         "account":account.to_wbg0_string(),"device":hex::encode(key),"passphrase":"separate fixture",
         "consent":true,"inbox_consent":true,"contact":first,"additional":[second],
@@ -7907,6 +8518,24 @@ async fn linked_tunnel_loopback_tcp_group_renewal() {
         .await
         .unwrap();
     assert!(retried["requests"] == sent["requests"]);
+    let generic =
+        json!({"action":"resume","include_contacts":true,"passphrase":"separate fixture"});
+    let directory = app
+        .core
+        .device_link(serde_json::from_value(generic).unwrap(), None)
+        .await
+        .unwrap();
+    assert_eq!(directory["renewals"].as_array().unwrap().len(), 2);
+    assert!(directory.get("confirmation_groups").is_none());
+    let private = app
+        .core
+        .resume_inboxes(br#"{"passphrase":"separate fixture"}"#, None)
+        .await
+        .unwrap();
+    let mut selected = [&first, &second];
+    selected.sort_unstable();
+    assert_eq!(private["confirmation_groups"], json!([selected]));
+    assert_eq!(private["renewals"], directory["renewals"]);
     let accepted = AccountId::from_wbg0_string(&second).unwrap();
     let ids = [AccountId::from_wbg0_string(&first).unwrap(), accepted];
     let grant = tokio::time::timeout(Duration::from_secs(5), async {
@@ -7983,6 +8612,7 @@ async fn linked_tunnel_loopback_tcp_group_renewal() {
         .unwrap();
     assert_eq!(resumed["renewals"].as_array().unwrap().len(), 1);
     assert_eq!(resumed["renewals"][0]["contact"], first);
+    assert!(resumed.get("confirmation_groups").is_none());
     assert_eq!(resumed["inbox_routers"].as_array().unwrap().len(), 1);
     assert_eq!(resumed["inbox_routers"][0]["contact"], second);
     assert_eq!(resumed["inbox_routers"][0]["shared_route"], true);
@@ -8029,8 +8659,20 @@ async fn account_tunnels(scenario: Scenario) {
     let relay = DaemonHandle::spawn(config).await.unwrap();
     let router = RouteHop::from_peer_spec(&relay.peer_spec()).unwrap();
     let pin = router.hop_pk;
+    let contact_router = router.to_peer_spec();
     let start = |name: &str| {
         let mut config = DaemonConfig::new(dir.path().join(name));
+        config.mobile_media_controls = matches!(scenario, Scenario::Inbox);
+        if name == "peer" && config.mobile_media_controls {
+            let root = dir.path().join(name);
+            std::fs::create_dir_all(&root).unwrap();
+            crate::config::write_atomic_0600(
+                &root.join(crate::config::NETWORK_PREFERENCES_FILENAME),
+                br#"{"mode":"relay_only","strict":false}"#,
+            )
+            .unwrap();
+            crate::config::save_connected_relay(&root, &contact_router).unwrap();
+        }
         config.sync_interval = Duration::from_millis(250);
         config.automatic_relay_discovery = false;
         DaemonHandle::spawn(config)
@@ -8136,15 +8778,7 @@ async fn account_tunnels(scenario: Scenario) {
             } else if matches!(scenario, Scenario::Inbox) {
                 let (tablet, tablet_key) = linked(&alice.vault, &alice.identity, tablet_dir.path());
                 let shared = InboxDuration::PreviewWithReplies;
-                let enrolled = opt_in(
-                    &alice.vault,
-                    &alice.identity,
-                    &bob.vault,
-                    &bob.identity,
-                    &path,
-                    pin,
-                    shared,
-                );
+                let enrolled = linked(&alice.vault, &alice.identity, &path);
                 // Both authorizations must name the same device list.
                 let at = unix_ms() / 1000;
                 let request = tablet.request_linked_history(at).unwrap();
@@ -8217,6 +8851,141 @@ async fn account_tunnels(scenario: Scenario) {
         };
         (phone, key, alice.account_id, bob.account_id)
     };
+    if matches!(scenario, Scenario::Inbox) {
+        // The Android owner and the contact independently authorize the
+        // linked terminal. The owner locks before the first ordinary DM.
+        let duration = InboxDuration::PreviewWithReplies;
+        let Outcome::Sealed(request) = phone
+            .device_text(
+                Endpoint::Linked,
+                b,
+                Action::RequestInbox(pin, duration),
+                unix_ms() / 1000,
+                &Envelopes,
+            )
+            .unwrap()
+        else {
+            panic!("expected an encrypted inbox request")
+        };
+        let packet = SealedEnvelope::from_wire_bytes(request).unwrap();
+        let body = serde_json::json!({
+            "action":"approve_inbox", "linked":false, "consent":true, "inbox_consent":true,
+            "account":a.to_wbg0_string(), "device":hex::encode(key), "contact":b.to_wbg0_string(),
+            "passphrase":"local fixture only", "input":crate::device_chat::to_code(&packet).unwrap(),
+            "router":router.to_peer_spec(), "inbox_duration":duration
+        });
+        assert_eq!(
+            owner.core.mobile_device_text_mode().await,
+            Some("phone_owner")
+        );
+        for (field, wrong) in [
+            (
+                "router",
+                serde_json::json!(RouteHop::new("192.168.0.2:19410", pin).to_peer_spec()),
+            ),
+            ("passphrase", serde_json::json!("incorrect fixture")),
+            ("inbox_duration", serde_json::json!("preview")),
+            ("inbox_consent", serde_json::json!(false)),
+            ("device", serde_json::json!(hex::encode([0; 32]))),
+        ] {
+            let mut rejected = body.clone();
+            rejected[field] = wrong;
+            assert!(
+                owner
+                    .core
+                    .mobile_device_text(&serde_json::to_vec(&rejected).unwrap())
+                    .await
+                    .is_err()
+            );
+        }
+        let result = owner
+            .core
+            .mobile_device_text(&serde_json::to_vec(&body).unwrap())
+            .await
+            .unwrap();
+        let grant = crate::device_chat::from_code(result["code"].as_str().unwrap()).unwrap();
+        // These are the owner's local authorizations, even before Bob accepts.
+        // Neither review takes a router address or returns a sealed request.
+        let mut review = serde_json::json!({
+            "action":"review_approvals_inbox", "linked":false, "consent":true, "inbox_consent":true,
+            "account":a.to_wbg0_string(), "device":hex::encode(key), "contact":"",
+            "passphrase":"local fixture only"
+        });
+        for (field, wrong) in [
+            ("passphrase", serde_json::json!("incorrect fixture")),
+            ("account", serde_json::json!(b.to_wbg0_string())),
+            ("device", serde_json::json!(hex::encode([0; 32]))),
+            ("router", serde_json::json!(router.to_peer_spec())),
+        ] {
+            let mut rejected = review.clone();
+            rejected[field] = wrong;
+            assert!(
+                owner
+                    .core
+                    .mobile_device_text(&serde_json::to_vec(&rejected).unwrap())
+                    .await
+                    .is_err()
+            );
+        }
+        let by_device = owner
+            .core
+            .mobile_device_text(&serde_json::to_vec(&review).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(by_device["device"], hex::encode(key));
+        assert_eq!(by_device["approvals"].as_array().unwrap().len(), 1);
+        let permission = &by_device["approvals"][0];
+        assert_eq!(permission["contact"], b.to_wbg0_string());
+        assert!(permission["expires_at"].is_number());
+        assert_eq!(permission["reply_sharing_until"], permission["expires_at"]);
+        assert!(by_device.get("code").is_none());
+        review["action"] = serde_json::json!("review_chat_approvals_inbox");
+        review["contact"] = serde_json::json!(b.to_wbg0_string());
+        review["device"] = serde_json::json!("");
+        review["history_consent"] = serde_json::json!(true);
+        let by_chat = owner
+            .core
+            .mobile_device_text(&serde_json::to_vec(&review).unwrap())
+            .await
+            .unwrap();
+        let devices = by_chat["devices"].as_array().unwrap();
+        assert_eq!(devices.len(), 2);
+        let reviewed = devices
+            .iter()
+            .find(|item| item["device"] == by_device["device"])
+            .unwrap();
+        assert_eq!(&reviewed["approval"], permission);
+        assert_eq!(reviewed["history"]["shared"], false);
+        assert!(by_chat.get("code").is_none());
+        let mut accept = body.clone();
+        accept["action"] = serde_json::json!("accept_inbox");
+        accept["account"] = serde_json::json!(b.to_wbg0_string());
+        accept["contact"] = serde_json::json!(a.to_wbg0_string());
+        accept["input"] = serde_json::json!(crate::device_chat::to_code(&grant).unwrap());
+        for (field, wrong) in [
+            (
+                "router",
+                serde_json::json!(RouteHop::new("127.0.0.1:9", pin).to_peer_spec()),
+            ),
+            ("inbox_duration", serde_json::json!("preview")),
+            ("inbox_consent", serde_json::json!(false)),
+            ("device", serde_json::json!(hex::encode([0; 32]))),
+            ("passphrase", serde_json::json!("wrong fixture")),
+        ] {
+            let mut rejected = accept.clone();
+            rejected[field] = wrong;
+            assert!(
+                peer.core
+                    .mobile_device_text(&serde_json::to_vec(&rejected).unwrap())
+                    .await
+                    .is_err()
+            );
+        }
+        peer.core
+            .mobile_device_text(&serde_json::to_vec(&accept).unwrap())
+            .await
+            .unwrap();
+    }
     if matches!(scenario, Scenario::Revoke) {
         // The actual terminal holds the profile lease. No ordinary inbox
         // can receive the owner's withdrawal on behalf of this peer.
@@ -8361,12 +9130,64 @@ async fn account_tunnels(scenario: Scenario) {
         assert_eq!(started["contacts"].as_array().unwrap().len(), 1);
         assert_eq!(started["contacts"][0]["contact"], b.to_wbg0_string());
         assert!(started["contacts"][0].get("history_shared").is_none());
-        let draft = app
+        // Work from an active grant without supplying an address. A stale
+        // deadline or queue revision must not affect the current draft.
+        let local = |action, input| {
+            let mut req: serde_json::Value = serde_json::from_slice(&body(action, input)).unwrap();
+            req["router"] = serde_json::json!("");
+            req["reviewed_until"] = opening["expires_at"].clone();
+            req
+        };
+        let mut stale = local("stage_inbox", "wrong grant");
+        stale["reviewed_until"] = serde_json::json!(opening["expires_at"].as_u64().unwrap() + 1);
+        assert!(
+            app.core
+                .mobile_device_text(&serde_json::to_vec(&stale).unwrap())
+                .await
+                .is_err()
+        );
+        let save = serde_json::to_vec(&local("stage_inbox", "original draft")).unwrap();
+        let draft = app.core.mobile_device_text(&save).await.unwrap();
+        assert_eq!(draft["first_unsent"], true);
+        assert!(app.core.mobile_device_text(&save).await.is_err());
+        let show = serde_json::to_vec(&local("review_queue_inbox", "")).unwrap();
+        let review = app.core.mobile_device_text(&show).await.unwrap();
+        assert_eq!(
+            review["reviewed_replies"],
+            serde_json::json!(["original draft"])
+        );
+        let mut edit = local("edit_queued_inbox", "hold this draft");
+        edit["edit_position"] = serde_json::json!(0);
+        edit["queue_after"] = review["queue_after"].clone();
+        let edit = serde_json::to_vec(&edit).unwrap();
+        let draft = app.core.mobile_device_text(&edit).await.unwrap();
+        assert_eq!(
+            draft["reviewed_replies"],
+            serde_json::json!(["hold this draft"])
+        );
+        assert!(app.core.mobile_device_text(&edit).await.is_err());
+        let mut append = local("queue_inbox", "another draft");
+        append["queue_after"] = draft["queue_after"].clone();
+        let pair = app
             .core
-            .mobile_device_text(&body("stage_inbox", "hold this draft"))
+            .mobile_device_text(&serde_json::to_vec(&append).unwrap())
             .await
             .unwrap();
-        assert_eq!(draft["first_unsent"], true);
+        assert_eq!(pair["reply_count"], 2);
+        assert_eq!(pair["messages"], serde_json::json!([]));
+        assert!(pair.get("contacts").is_none());
+        let mut remove = local("remove_queued_inbox", "");
+        remove["remove_position"] = serde_json::json!(1);
+        remove["queue_after"] = pair["queue_after"].clone();
+        let draft = app
+            .core
+            .mobile_device_text(&serde_json::to_vec(&remove).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            draft["reviewed_replies"],
+            serde_json::json!(["hold this draft"])
+        );
         // The contact sends after a normal check would have stopped.
         // Keep the original locked and never release the phone's draft.
         let mut wait: serde_json::Value =
@@ -8422,8 +9243,7 @@ async fn account_tunnels(scenario: Scenario) {
         assert_eq!(first["first_unsent"], true);
         assert_eq!(first["pending"], true);
         assert!(first["queue_after"] == draft["queue_after"]);
-        let mut discard: serde_json::Value =
-            serde_json::from_slice(&body("remove_queued_inbox", "")).unwrap();
+        let mut discard = local("remove_queued_inbox", "");
         discard["remove_position"] = serde_json::json!(0);
         discard["queue_after"] = draft["queue_after"].clone();
         let removed = app
@@ -8532,6 +9352,7 @@ async fn account_tunnels(scenario: Scenario) {
                 serde_json::from_slice(&body("check_inbox", "")).unwrap();
             check["remember_router"] = serde_json::json!(false);
             check["queue_after"] = queue["queue_after"].clone();
+            check["wait_after_reply"] = serde_json::json!(true);
             serde_json::to_vec(&check).unwrap()
         };
         // Editing without changing the count invalidates the old review.
@@ -8576,10 +9397,29 @@ async fn account_tunnels(scenario: Scenario) {
                 .iter()
                 .any(|row| matches!(row.body.as_str(), "return" | "last" | "hold this draft"))
         );
-        let retry_started = tokio::time::Instant::now();
+        // The reviewed retry must finish both sends before switching to
+        // receive only. Answer after the ordinary check would have ended.
+        let answer_after_delay = async |body: &'static str| {
+            tokio::time::sleep(Duration::from_secs(9)).await;
+            let request = serde_json::from_value(serde_json::json!({"body":body})).unwrap();
+            peer.core
+                .send_dm(&a.to_wbg0_string(), request)
+                .await
+                .unwrap();
+        };
         let reviewed = reviewed_send(&remaining);
-        let reply = app.core.mobile_device_text(&reviewed).await.unwrap();
-        assert!(retry_started.elapsed() >= Duration::from_secs(7));
+        let (reply, ()) = tokio::join!(
+            tokio::time::timeout(
+                Duration::from_secs(25),
+                app.core.mobile_device_text(&reviewed)
+            ),
+            answer_after_delay("queue answer")
+        );
+        let reply = reply
+            .expect("did not finish after the queue answer")
+            .unwrap();
+        assert_eq!(reply["received"], 1);
+        assert_eq!(reply["messages"][4]["body"], "queue answer");
         assert_eq!(reply["delivered"], true);
         assert_eq!(reply["confirmed_replies"], 2);
         assert_eq!(reply["pending"], false);
@@ -8594,29 +9434,20 @@ async fn account_tunnels(scenario: Scenario) {
             serde_json::from_slice(&body("reply_inbox", "one question")).unwrap();
         follow["wait_after_reply"] = serde_json::json!(true);
         let follow = serde_json::to_vec(&follow).unwrap();
-        let answer = async {
-            tokio::time::sleep(Duration::from_secs(9)).await;
-            let request =
-                serde_json::from_value(serde_json::json!({"body":"late answer"})).unwrap();
-            peer.core
-                .send_dm(&a.to_wbg0_string(), request)
-                .await
-                .unwrap();
-        };
         let (result, ()) = tokio::join!(
             tokio::time::timeout(
                 Duration::from_secs(25),
                 app.core.mobile_device_text(&follow)
             ),
-            answer
+            answer_after_delay("late answer")
         );
         let result = result.expect("did not finish after the answer").unwrap();
         assert_eq!(result["delivered"], true);
         assert_eq!(result["pending"], false);
         assert_eq!(result["received"], 1);
-        assert_eq!(result["messages"].as_array().unwrap().len(), 6);
-        assert_eq!(result["messages"][4]["body"], "one question");
-        assert_eq!(result["messages"][5]["body"], "late answer");
+        assert_eq!(result["messages"].as_array().unwrap().len(), 7);
+        assert_eq!(result["messages"][5]["body"], "one question");
+        assert_eq!(result["messages"][6]["body"], "late answer");
         app.shutdown().await;
     } else if matches!(scenario, Scenario::Inbox) {
         // Queue a burst before the linked device connects. The original
@@ -8817,7 +9648,7 @@ async fn account_tunnels(scenario: Scenario) {
         }
     }
     if matches!(scenario, Scenario::Phone) {
-        for (text, sender) in [("one question", a), ("late answer", b)] {
+        for (text, sender) in [("queue answer", b), ("one question", a), ("late answer", b)] {
             assert_eq!(
                 rows.iter()
                     .filter(|r| r.body == text && r.sender_id == sender.to_wbg0_string())

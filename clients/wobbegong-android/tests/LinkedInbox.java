@@ -23,6 +23,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.WebView;
+import android.widget.Button;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -37,6 +38,7 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -44,9 +46,19 @@ import java.util.stream.Collectors;
 
 /** Separate test APK. Drive only the fixture steps bundled here, without WebView debugging. */
 public final class LinkedInbox extends Instrumentation {
+    // Test and Lab share Java classes, but Android gives them separate app data.
+    private static final String MAIN = "org.wobbegong.android.test.MainActivity";
+    private static final String SHARE = "org.wobbegong.android.test.ShareTextActivity";
     private Activity activity;
+    private volatile Activity resumedMain;
     private String channel;
     private String mode;
+
+    @Override public void callActivityOnResume(Activity instance) {
+        super.callActivityOnResume(instance);
+        if (instance.getClass().getName().equals(MAIN))
+            resumedMain = instance;
+    }
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
@@ -99,19 +111,63 @@ public final class LinkedInbox extends Instrumentation {
     private void launch() throws Exception {
         String app = getTargetContext().getPackageName();
         activity = startActivitySync(new Intent(Intent.ACTION_MAIN)
-            .setClassName(app, app + ".MainActivity")
+            .setClassName(app, MAIN)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
         awaitSignIn();
     }
 
+    // Exercise the exported receiver and its one-use handoff. Keep the
+    // fixture text off the ADB command line and out of the driver report.
+    private void launchSharedReply() throws Exception {
+        String app = getTargetContext().getPackageName();
+        ActivityMonitor monitor = addMonitor(MAIN, null, false);
+        getTargetContext().startActivity(new Intent(Intent.ACTION_SEND)
+            .setClassName(app, SHARE)
+            .setType("text/plain").putExtra(Intent.EXTRA_TEXT,
+                "shared_followup".equals(mode) ? "Original follow-up draft" : "From the second device")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        activity = waitForMonitorWithTimeout(monitor, 15000);
+        if (activity == null) throw new java.util.concurrent.TimeoutException();
+        awaitSignIn();
+    }
+
+    private void addSharedReply() throws Exception {
+        FutureTask<Boolean> add = new FutureTask<>(() -> {
+            ArrayList<View> matches = new ArrayList<>();
+            activity.getWindow().getDecorView().findViewsWithText(matches, "Add to draft", View.FIND_VIEWS_WITH_TEXT);
+            for (View view : matches) {
+                if (view instanceof Button && view.isShown() && view.isEnabled()) return view.performClick();
+            }
+            return false;
+        });
+        runOnMainSync(add);
+        if (!add.get()) throw new IllegalStateException();
+    }
+
     private void awaitSignIn() throws Exception {
-        long deadline = SystemClock.elapsedRealtime() + 25000;
+        // Allow the app's 15-second engine and 45-second WebView deadlines.
+        long deadline = SystemClock.elapsedRealtime() + 62000;
         // A cold renderer may still be starting after Android displays the
         // activity. Only this read-only probe may use the full launch budget.
-        while (!"true".equals(evaluate("!!document.getElementById('link-new')?.getClientRects().length", deadline))) {
-            if (SystemClock.elapsedRealtime() >= deadline) throw new java.util.concurrent.TimeoutException();
+        // Only an original account has an enabled vault unlock form.
+        String ready = "['link-new', 'gate-unlock-passphrase'].some(id => {"
+            + "const e = document.getElementById(id); return e && !e.disabled && e.getClientRects().length; })";
+        // A new Android user can receive a configuration change during
+        // startup. The destroyed WebView may never call back. Follow its
+        // replacement only for this read-only probe, never replay a step.
+        while (SystemClock.elapsedRealtime() < deadline) {
+            Activity current = resumedMain;
+            if (current != null && !current.isDestroyed()) activity = current;
+            try {
+                if (!activity.isDestroyed() && "true".equals(evaluate(ready,
+                        Math.min(deadline, SystemClock.elapsedRealtime() + 5000)))
+                        && !activity.isDestroyed() && activity == resumedMain) return;
+            } catch (java.util.concurrent.TimeoutException pending) {
+                // Keep the original absolute deadline even across relaunches.
+            }
             SystemClock.sleep(150);
         }
+        throw new java.util.concurrent.TimeoutException();
     }
 
     private static Object read(Object source, String name) throws Exception {
@@ -125,10 +181,10 @@ public final class LinkedInbox extends Instrumentation {
 
     // Android can freeze this process while the shade is open. The host
     // taps the posted notification after the offline check and monitor setup.
-    private void awaitAlertTap(PrintWriter output) throws Exception {
-        ActivityMonitor monitor = addMonitor(getTargetContext().getPackageName() + ".MainActivity", null, false);
+    private void awaitAlertTap(PrintWriter output, boolean beforeDisconnect) throws Exception {
+        ActivityMonitor monitor = addMonitor(MAIN, null, false);
         try {
-            output.println("{\"tap\":true}");
+            output.println(beforeDisconnect ? "{\"ok\":true}" : "{\"tap\":true}");
             activity = monitor.waitForActivityWithTimeout(30000);
             if (activity == null) throw new java.util.concurrent.TimeoutException();
         } finally {
@@ -177,18 +233,63 @@ public final class LinkedInbox extends Instrumentation {
         return count;
     }
 
-    private void authorizeChecks(boolean secondOnly) throws Exception {
+    private void checkReadiness() throws Exception {
+        if (alert() != null || pendingCheck() != null || sealedCopies() != 0) throw new IllegalStateException();
+        awaitWifi(true);
+        tapButton("link-check-alerts");
+        long deadline = SystemClock.elapsedRealtime() + 5000;
+        for (;;) {
+            FutureTask<Boolean> close = new FutureTask<>(() -> {
+                AlertDialog dialog = (AlertDialog)read(read(activity, "mailboxSettings"), "dialog");
+                if (dialog == null || !dialog.isShowing()) return false;
+                android.widget.TextView message = dialog.findViewById(android.R.id.message);
+                String text = message.getText().toString();
+                if (!text.contains("Mailbox notifications are allowed") ||
+                        !text.contains("This Wi-Fi meets the requirements") ||
+                        !text.contains("The battery check passed") || !text.contains("No checks started"))
+                    throw new IllegalStateException();
+                return dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick();
+            });
+            runOnMainSync(close);
+            if (close.get()) break;
+            if (SystemClock.elapsedRealtime() >= deadline) throw new java.util.concurrent.TimeoutException();
+            SystemClock.sleep(120);
+        }
+        if (!"true".equals(evaluate("(() => {const p=document.getElementById('link-password');"
+                + "p.focus(); return p.value==='' && p.getClientRects().length>0 && "
+                + "!document.getElementById('link-account-id').textContent;})()"))
+                || alert() != null || pendingCheck() != null || sealedCopies() != 0)
+            throw new IllegalStateException();
+    }
+
+    private void authorizeChecks(boolean multiple, boolean secondOnly, boolean lowBattery) throws Exception {
         if (alert() != null || pendingCheck() != null || sealedCopies() != 0) throw new IllegalStateException();
         long deadline = SystemClock.elapsedRealtime() + 4000;
         for (;;) {
             FutureTask<Boolean> approve = new FutureTask<>(() -> {
                 AlertDialog dialog = (AlertDialog)read(read(activity, "mailboxSettings"), "dialog");
                 if (dialog == null || !dialog.isShowing()) return false;
+                if (lowBattery) {
+                    Intent battery = activity.registerReceiver(null, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                    if (battery == null || !battery.getBooleanExtra(android.os.BatteryManager.EXTRA_BATTERY_LOW, false))
+                        throw new IllegalStateException();
+                }
                 if (secondOnly) {
                     android.widget.TextView message = dialog.findViewById(android.R.id.message);
                     if (message == null || !message.getText().toString().contains("sealed copies for this inbox "))
                         throw new IllegalStateException();
                 }
+                ArrayList<View> options = new ArrayList<>();
+                dialog.getWindow().getDecorView().findViewsWithText(options,
+                    "If a router response is lost", View.FIND_VIEWS_WITH_TEXT);
+                if (multiple && !secondOnly) {
+                    if (options.size() != 1 || !(options.get(0) instanceof android.widget.CheckBox))
+                        throw new IllegalStateException();
+                    android.widget.CheckBox keep = (android.widget.CheckBox)options.get(0);
+                    if (keep.isChecked() || !keep.isShown() || !keep.isEnabled()) throw new IllegalStateException();
+                    keep.performClick();
+                    if (!keep.isChecked()) throw new IllegalStateException();
+                } else if (!options.isEmpty()) throw new IllegalStateException();
                 android.widget.Button button = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
                 if (!"Close and check".contentEquals(button.getText())) throw new IllegalStateException();
                 return button.performClick();
@@ -206,7 +307,7 @@ public final class LinkedInbox extends Instrumentation {
         JobInfo job = pendingCheck();
         Bundle extras = job.getTransientExtras();
         boolean expedited = android.os.Build.VERSION.SDK_INT >= 31 && job.isExpedited();
-        if (job.isPersisted() || job.isPeriodic()
+        if (job.isPersisted() || job.isPeriodic() || (lowBattery && expedited)
                 || job.getNetworkType() != JobInfo.NETWORK_TYPE_UNMETERED
                 || (!expedited && (!job.isRequireBatteryNotLow()
                     || job.getMinLatencyMillis() != 20_000L || job.getMaxExecutionDelayMillis() != 920_000L))
@@ -232,8 +333,11 @@ public final class LinkedInbox extends Instrumentation {
                     notice.extras.getCharSequence(Notification.EXTRA_TEXT))) throw new IllegalStateException();
     }
 
-    private Object openCamera(String kind) throws Exception {
-        String button = "document.getElementById('link-scan-" + kind + "')";
+    private static final class WindowNotFocusedException extends Exception {}
+    private static final class TapOutsideWebViewException extends Exception {}
+
+    private void tapButton(String id) throws Exception {
+        String button = "document.getElementById(" + JSONObject.quote(id) + ")";
         // The history shortcut focuses the router field. Move focus off the
         // keyboard and wait for a stable hit target before the real tap.
         evaluate(button + ".focus({preventScroll:true})");
@@ -250,39 +354,97 @@ public final class LinkedInbox extends Instrumentation {
             position = next;
         }
         JSONArray pos = new JSONArray(position);
-        int[] view = new int[3];
+        // A system dialog can leave the DOM responsive while taking
+        // input focus. Never send a screen tap to the covering window.
+        int[] view = new int[4];
         runOnMainSync(() -> {
             WebView web = find(activity.getWindow().getDecorView());
-            web.getLocationOnScreen(view);
+            if (web == null || !web.isShown() || !web.hasWindowFocus()) return;
+            int[] origin = new int[2];
+            web.getLocationOnScreen(origin);
+            view[0] = origin[0];
+            view[1] = origin[1];
             view[2] = web.getWidth();
+            view[3] = web.getHeight();
         });
+        if (view[2] <= 0 || view[3] <= 0) throw new WindowNotFocusedException();
         float x = view[0] + (float)pos.getDouble(0) * view[2];
         float y = view[1] + (float)pos.getDouble(1) * view[2];
+        if (!(x >= view[0] && x < view[0] + view[2] && y >= view[1] && y < view[1] + view[3]))
+            throw new TapOutsideWebViewException();
         long start = SystemClock.uptimeMillis();
         for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
             MotionEvent event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, x, y, 0);
             try { sendPointerSync(event); } finally { event.recycle(); }
         }
-        while (SystemClock.uptimeMillis() - start < 10000) {
+    }
+
+    private static final class ScannerNotOpenedException extends Exception {}
+    private static final class CameraFrameTimeoutException extends Exception {}
+
+    private Object openCamera(String kind) throws Exception {
+        tapButton("mesh-router".equals(kind) ? "mesh-scan-router" : "link-scan-" + kind);
+        long start = SystemClock.uptimeMillis();
+        // A cold software camera can need more than ten seconds for
+        // its first frame. Leave time within the app's 45-second scan.
+        boolean opened = false;
+        while (SystemClock.uptimeMillis() - start < 30000) {
             FutureTask<Object> lookup = new FutureTask<>(() -> read(activity, "scanner"));
             runOnMainSync(lookup);
             Object scanner = lookup.get();
-            if (scanner != null && !(boolean)read(scanner, "closed") && (long)read(scanner, "nextFrame") > 0)
-                return scanner;
+            if (scanner != null && !(boolean)read(scanner, "closed")) {
+                opened = true;
+                if ((long)read(scanner, "nextFrame") > 0) return scanner;
+            }
             SystemClock.sleep(120);
         }
-        throw new java.util.concurrent.TimeoutException();
+        if (!opened) throw new ScannerNotOpenedException();
+        throw new CameraFrameTimeoutException();
     }
 
     // The emulator's camera sees a virtual room. Exercise its real preview, then
     // use the desktop's PNG for the same decoder and result handler in the app.
     private void scan(JSONObject data) throws Exception {
+        String ownerScan = null;
+        switch (data.getString("step")) {
+            case "ownerrequest": ownerScan = "device-request"; break;
+            case "ownerdevice": ownerScan = "device-id"; break;
+            case "ownerrecover": ownerScan = "find"; break;
+            case "owneracceptid": ownerScan = "inbox-device"; break;
+            case "ownerupdate": ownerScan = "update-request"; break;
+            case "ownerhistoryqr": ownerScan = "share-request"; break;
+            case "ownerrouter": ownerScan = "mesh-router"; break;
+            case "paircontact":
+            case "pairrecover": ownerScan = "contact"; break;
+            case "pairfound":
+            case "save_pair":
+            case "groups_scan": ownerScan = "search"; break;
+            case "groups_quiet": ownerScan = "router"; break;
+        }
+        if (ownerScan != null) {
+            Object scanner = openCamera(ownerScan);
+            scanFrame(scanner, data.getString("qr"), data.getString("expected"));
+            if (!(boolean)read(scanner, "closed")) throw new IllegalStateException();
+            data.remove("qr");
+            data.put("scanned", true);
+            return;
+        }
         boolean notice = "revoke".equals(data.getString("step"));
         boolean account = "confirm".equals(data.getString("step"));
-        boolean router = "partial_history".equals(data.getString("step"))
+        boolean router = "pairrequest".equals(data.getString("step"))
+                || "pairreceive".equals(data.getString("step"))
+                || "partial_history".equals(data.getString("step"))
+                || "fetch_group".equals(data.getString("step"))
                 || ("schedule".equals(data.getString("step")) && data.optBoolean("afterReply"));
-        boolean copy = "history".equals(data.getString("step")) || "share".equals(data.getString("step"));
-        Object scanner = openCamera(router ? "router" : copy ? "copy" : account ? "account" : notice ? "revocation" : "approval");
+        boolean inbox = "ownerinboxqr".equals(data.getString("step"));
+        boolean grant = "owneraccept".equals(data.getString("step")) || "ownerrenew".equals(data.getString("step"));
+        boolean confirmation = "finish".equals(data.getString("step"));
+        boolean stop = "wrong_stop".equals(data.getString("step")) || "scan_stop".equals(data.getString("step"));
+        boolean copy = confirmation || stop || inbox || grant || "history".equals(data.getString("step")) || "share".equals(data.getString("step"))
+                || "paircopy".equals(data.getString("step"));
+        Object scanner = openCamera(confirmation ? "inbox-confirmation" : stop ? "inbox-stop"
+            : grant ? "inbox-approval" : inbox ? "inbox-request" : router ? "router" : copy ? "copy"
+            : account ? "account" : notice ? "revocation" : "approval");
         JSONArray frames = copy ? data.getJSONArray("qr") : new JSONArray().put(data.getString("qr"));
         data.remove("qr");
         if (frames.length() != 1 && (!copy || (frames.length() != 4 && frames.length() != 16)))
@@ -301,8 +463,12 @@ public final class LinkedInbox extends Instrumentation {
         byte[] png = Base64.decode(image, Base64.DEFAULT);
         Bitmap bitmap = BitmapFactory.decodeByteArray(png, 0, png.length);
         int w = bitmap.getWidth(), h = bitmap.getHeight();
+        // Keep the camera deadline intact. Read the supplied black-and-white
+        // fixture in one call instead of crossing JNI for every pixel.
+        int[] colors = new int[w * h];
+        bitmap.getPixels(colors, 0, w, 0, 0, w, h);
         byte[] pixels = new byte[w * h];
-        for (int i = 0; i < pixels.length; i++) pixels[i] = (byte)bitmap.getPixel(i % w, i / w);
+        for (int i = 0; i < pixels.length; i++) pixels[i] = (byte)colors[i];
         bitmap.recycle();
         Method decode = scanner.getClass().getDeclaredMethod("decode", byte[].class, int.class, int.class);
         decode.setAccessible(true);
@@ -310,7 +476,10 @@ public final class LinkedInbox extends Instrumentation {
         if (code == null || (expected != null && !expected.equals(code))) throw new IllegalArgumentException();
         Method accept = scanner.getClass().getDeclaredMethod("onCode", String.class);
         accept.setAccessible(true);
-        FutureTask<Object> deliver = new FutureTask<>(() -> accept.invoke(scanner, code));
+        FutureTask<Object> deliver = new FutureTask<>(() -> {
+            if ((boolean)read(scanner, "closed")) throw new CameraFrameTimeoutException();
+            return accept.invoke(scanner, code);
+        });
         runOnMainSync(deliver);
         deliver.get();
     }
@@ -371,6 +540,7 @@ public final class LinkedInbox extends Instrumentation {
     @Override public void onStart() {
         Bundle outcome = new Bundle();
         String phase = "launch";
+        String timeoutReason = null;
         try (LocalSocket socket = new LocalSocket();
              BufferedReader script = new BufferedReader(new InputStreamReader(
                  getContext().getAssets().open("steps.js"), StandardCharsets.UTF_8))) {
@@ -380,6 +550,7 @@ public final class LinkedInbox extends Instrumentation {
             BufferedReader input = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
             PrintWriter output = new PrintWriter(socket.getOutputStream(), true);
             boolean collecting = "collect".equals(mode);
+            boolean openedFromAlert = false;
             if ("snapshot".equals(mode) || "restore".equals(mode)
                     || "profile_snapshot".equals(mode) || "profile_restore".equals(mode)) {
                 phase = mode;
@@ -387,15 +558,31 @@ public final class LinkedInbox extends Instrumentation {
                 output.println("{\"database\":\"" + mode + "\"}");
                 phase = "launch";
             }
-            if (!collecting) launch();
+            if ("shared_reply".equals(mode) || "shared_followup".equals(mode)) launchSharedReply();
+            else if (!collecting) launch();
             Object preview = null;
             for (;;) {
                 String line = input.readLine();
                 if (line == null) throw new IllegalStateException();
                 JSONObject data = new JSONObject(line);
                 phase = data.getString("step");
+                timeoutReason = null;
+                if ("interrupted".equals(phase)) {
+                    if (!collecting || alert() != null || sealedCopies() != 0) throw new IllegalStateException();
+                    awaitWifi(true);
+                    launch();
+                    if (pendingCheck() != null || alert() != null || sealedCopies() != 0)
+                        throw new IllegalStateException();
+                    collecting = false;
+                }
                 if (collecting && !"alert".equals(phase)) throw new IllegalStateException();
-                if ("schedule".equals(phase) || "reconnect".equals(phase)) awaitWifi(true);
+                if ("review_history".equals(phase) && data.optBoolean("atSignIn")) {
+                    phase = "readiness";
+                    checkReadiness();
+                    phase = "review_history";
+                }
+                if ("schedule".equals(phase) || "reconnect".equals(phase)
+                        || ("pairreuse".equals(phase) && data.optBoolean("schedule"))) awaitWifi(true);
                 if ("alert".equals(phase)) {
                     if (collecting && alert() == null) throw new IllegalStateException();
                     awaitSealedCopy(data.getInt("copies"), data.optBoolean("fullWindow"));
@@ -414,15 +601,25 @@ public final class LinkedInbox extends Instrumentation {
                                 || grant.getLong("check_at") - grant.getLong("start") < 3_620_000L)
                             throw new IllegalStateException();
                     }
+                    // Android can freeze the detached process before it can
+                    // launch itself. Arm the monitor before the host goes
+                    // offline so the notification tap can wake the process.
+                    if (data.optBoolean("tapAfterAlert")) {
+                        if (!collecting) throw new IllegalStateException();
+                        phase = "alerttap";
+                        awaitAlertTap(output, true);
+                        openedFromAlert = true;
+                    } else output.println("{\"ok\":true}");
                     collecting = false;
-                    output.println("{\"ok\":true}");
                     continue;
                 }
                 if ("saved".equals(phase)) {
                     awaitWifi(false);
-                    if (data.optBoolean("sibling") && data.optBoolean("detached")) {
+                    if (openedFromAlert) {
+                        openedFromAlert = false;
+                    } else if (data.optBoolean("sibling") && data.optBoolean("detached")) {
                         phase = "alerttap";
-                        awaitAlertTap(output);
+                        awaitAlertTap(output, false);
                         phase = "saved";
                     } else launch();
                     if (pendingCheck() != null || alert() != null) throw new IllegalStateException();
@@ -432,9 +629,28 @@ public final class LinkedInbox extends Instrumentation {
                     output.println("{\"ok\":true}");
                     continue;
                 }
-                if (data.has("qr")) scan(data);
+                if (("reply".equals(phase) && "shared_reply".equals(mode))
+                        || ("shared_followup".equals(phase) && "shared_followup".equals(mode))) {
+                    addSharedReply();
+                    data.put("shared", true);
+                }
+                boolean pairPin = data.optBoolean("labPair")
+                        && ("pairrequest".equals(phase) || "pairreceive".equals(phase));
+                if (pairPin && data.has("qr")) throw new IllegalArgumentException();
+                if (data.has("qr")) {
+                    timeoutReason = "ScanWebViewTimeout";
+                    scan(data);
+                    timeoutReason = null;
+                }
+                if ("labrouter".equals(phase) || "privatepin".equals(phase) || pairPin
+                        || ("schedule".equals(phase) && data.optBoolean("draftPin")))
+                    tapButton("device-text-use-lab-router");
+                // A camera handoff opens the form before scanning. Keep the
+                // same WebView for its callback and the subsequent review.
+                boolean reopenRenewal = "prepare_finish".equals(phase)
+                        || ("finish".equals(phase) && !data.optBoolean("scanned"));
                 if ("resume".equals(phase) || "batch".equals(phase) || "revoked".equals(phase)
-                        || "offline".equals(phase) || "codes".equals(phase) || "finish".equals(phase)) {
+                        || "offline".equals(phase) || "codes".equals(phase) || reopenRenewal) {
                     awaitWebViewClosed();
                     if (preview != null) {
                         if (!(boolean)read(preview, "closed")) throw new IllegalStateException();
@@ -445,29 +661,42 @@ public final class LinkedInbox extends Instrumentation {
                     launch();
                 }
                 // JSON is passed as a string. The peer cannot provide executable code.
-                evaluate("(" + steps + ")(JSON.parse(" + JSONObject.quote(data.toString()) + "))");
-                long deadline = SystemClock.elapsedRealtime() + 40000;
+                // The reopened history step includes a cold unlock, a two-chat
+                // sync and a local router removal under one driver deadline.
+                long deadline = SystemClock.elapsedRealtime() + ("review_history".equals(phase) ? 65000 : 40000);
+                // A busy WebView can delay callbacks even after the first
+                // unlock. Submit once and share the step's absolute deadline
+                // with every result poll. A slow callback gets no extra time.
+                String run = "(" + steps + ")(JSON.parse(" + JSONObject.quote(data.toString()) + "))";
+                timeoutReason = "StepSubmissionTimeout";
+                evaluate(run, deadline);
+                timeoutReason = "StepResultTimeout";
                 for (;;) {
                     String value = evaluate("(() => { const r = window.inboxTestResult;"
-                        + "delete window.inboxTestResult; return r || null; })()");
+                        + "delete window.inboxTestResult; return r || null; })()", deadline);
                     if (!"null".equals(value) && !"absent".equals(value)) {
+                        timeoutReason = null;
                         JSONObject result = (JSONObject) new JSONTokener(value).nextValue();
                         if (result.optBoolean("ok") && "schedule".equals(phase))
-                            authorizeChecks(data.optBoolean("secondOnly"));
+                            authorizeChecks(!data.isNull("other"), data.optBoolean("secondOnly"), data.optBoolean("lowBattery"));
+                        if (result.optBoolean("ok") && "pairready".equals(phase) && data.optBoolean("schedule"))
+                            authorizeChecks(false, true, false);
                         if (result.optBoolean("ok") && "saved".equals(phase) && sealedCopies() != 0)
                             throw new IllegalStateException();
                         output.println(result.toString());
                         if (!result.optBoolean("ok")) throw new IllegalStateException();
                         break;
                     }
-                    if (SystemClock.elapsedRealtime() > deadline) throw new IllegalStateException();
+                    if (SystemClock.elapsedRealtime() > deadline) throw new java.util.concurrent.TimeoutException();
                     SystemClock.sleep(120);
                 }
                 if (("schedule".equals(phase) && "detach".equals(mode))
                         || "revoked".equals(phase) || "recovery_done".equals(phase)
                         || "manual_done".equals(phase) || "expiry_done".equals(phase)
                         || "fetch_pair".equals(phase) || "receive_renewed".equals(phase)
-                        || "history_renew".equals(phase)
+                        || "history_renew".equals(phase) || "ownerrevoke".equals(phase)
+                        || "ownerpeerstop".equals(phase)
+                        || ("ownerwithdraw".equals(phase) && data.optBoolean("pairedProfiles"))
                         || "relink_done".equals(phase) || "restored_lock".equals(phase)
                         || "siblings_done".equals(phase) || "sharing_renewed".equals(phase)) break;
             }
@@ -476,7 +705,8 @@ public final class LinkedInbox extends Instrumentation {
         } catch (Exception error) {
             // Only a bounded stage and exception type may reach the instrumentation report.
             outcome.putString("inbox", phase.matches("[a-z]{1,16}") ? phase : "invalid");
-            outcome.putString("reason", error.getClass().getSimpleName());
+            outcome.putString("reason", timeoutReason != null && error instanceof java.util.concurrent.TimeoutException
+                ? timeoutReason : error.getClass().getSimpleName());
             finish(Activity.RESULT_CANCELED, outcome);
         }
     }

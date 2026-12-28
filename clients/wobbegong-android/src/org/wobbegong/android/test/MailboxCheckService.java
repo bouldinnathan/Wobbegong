@@ -16,6 +16,7 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -27,10 +28,19 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.WindowManager;
+import android.widget.CheckBox;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import android.widget.Toast;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.function.BooleanSupplier;
+
+import static android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS;
+import static android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS;
+import static android.provider.Settings.EXTRA_APP_PACKAGE;
+import static android.provider.Settings.EXTRA_CHANNEL_ID;
 
 /** Time-limited checks with separate consent for sealed copies. Only the unlocked client opens mail. */
 public final class MailboxCheckService extends JobService {
@@ -50,28 +60,52 @@ public final class MailboxCheckService extends JobService {
     private static volatile boolean foreground;
     private static MailboxCheckService running;
     private static volatile LinkedGrant linked;
+    // One anonymous, process-local hint. No contact, ticket or job identifier
+    // survives the schedule. A later session must not inherit a stale hint.
+    enum Interruption { STOPPED, RESPONSE_LOST, BATTERY, WIFI, NOTIFICATIONS }
+    private static long interruptedUntil;
+    private static Interruption interruption;
+
+    static Interruption takeInterruption(long elapsed) {
+        long until = interruptedUntil;
+        Interruption reason = interruption;
+        interruptedUntil = 0;
+        interruption = null;
+        return elapsed >= 0 && elapsed < until && until - elapsed <= LIFETIME ? reason : null;
+    }
 
     // No secret in JobScheduler, preferences, saved state or the WebView.
     // Process death loses permission. Reopening the UI ends this schedule.
     static final class LinkedGrant {
         private static final int SIZE = 48;
         final byte[] ticket;
-        final long started, duration, expires;
+        final long started;
+        private final long reviewedAt;
+        private final long[] deadlines;
+        private final long last;
+        long duration, expires;
         private volatile boolean stopped;
+        private boolean keepOthers;
+        private boolean interrupted;
         private volatile long nextAt = Long.MAX_VALUE;
 
         LinkedGrant(byte[] input, long elapsed, long now) {
             if (input.length < SIZE || input.length > 4 * SIZE || input.length % SIZE != 0 || elapsed <= 0)
                 throw new IllegalArgumentException();
             ByteBuffer bytes = ByteBuffer.wrap(input);
+            reviewedAt = now;
+            deadlines = new long[input.length / SIZE];
             long issued = bytes.getLong(0);
             if (issued <= 0 || issued > now || now - issued > 60000) throw new IllegalArgumentException();
             long end = Long.MAX_VALUE;
+            long latest = 0;
             for (int i = 0; i < input.length; i += SIZE) {
                 long until = bytes.getLong(i + 8);
                 if (bytes.getLong(i) != issued || until <= now || until - issued > LIFETIME)
                     throw new IllegalArgumentException();
                 end = Math.min(end, until);
+                deadlines[i / SIZE] = until;
+                latest = Math.max(latest, until);
                 int nonzero = 0;
                 for (int k = 16; k < SIZE; k++) nonzero |= input[i + k];
                 if (nonzero == 0) throw new IllegalArgumentException();
@@ -82,18 +116,56 @@ public final class MailboxCheckService extends JobService {
                 }
             }
             expires = end;
+            last = latest;
             duration = expires - now;
             started = elapsed;
             ticket = input.clone();
-            // Even an in-flight worker must obey the shortest permission.
+            // By default even an in-flight worker obeys the shortest permission.
             ByteBuffer limited = ByteBuffer.wrap(ticket);
             for (int i = 0; i < ticket.length; i += SIZE) limited.putLong(i + 8, expires);
         }
 
         int count() { return ticket.length / SIZE; }
 
-        MailboxProcess worker(int index) {
-            if (stopped || index < 0 || index >= count()) throw new IllegalStateException();
+        boolean mixedDeadlines() { return last > expires; }
+
+        // Jobs can be dispatched late. Recheck both clocks at selection,
+        // before copying a ticket and again when opening the Wi-Fi socket.
+        long remainingUntil(long end, long elapsed, long now) {
+            if (!current(started, elapsed, now) || end <= now) return 0;
+            return Math.max(0, Math.min(end - now, end - reviewedAt - (elapsed - started)));
+        }
+
+        synchronized long deadline(int index) {
+            return ByteBuffer.wrap(ticket).getLong(index * SIZE + 8);
+        }
+
+        synchronized void dropInbox(int index) {
+            interrupted = true;
+            interruptedUntil = started + duration;
+            interruption = Interruption.RESPONSE_LOST;
+            Arrays.fill(ticket, index * SIZE, (index + 1) * SIZE, (byte)0);
+        }
+
+        synchronized long retireExpired(long elapsed, long now) {
+            long next = Long.MAX_VALUE;
+            for (int i = 0; i < count(); i++) {
+                long left = remainingUntil(deadline(i), elapsed, now);
+                if (left == 0) Arrays.fill(ticket, i * SIZE, (i + 1) * SIZE, (byte)0);
+                else next = Math.min(next, left);
+            }
+            return next == Long.MAX_VALUE ? 0 : next;
+        }
+
+        int nextInbox(int from, long elapsed, long now) {
+            retireExpired(elapsed, now);
+            while (from < count() && deadline(from) == 0) from++;
+            return from;
+        }
+
+        synchronized MailboxProcess worker(int index, long elapsed, long now) {
+            if (index < 0 || index >= count() || remainingUntil(deadline(index), elapsed, now) == 0)
+                throw new IllegalStateException();
             byte[] single = Arrays.copyOfRange(ticket, index * SIZE, (index + 1) * SIZE);
             try { return new MailboxProcess(single); }
             finally { Arrays.fill(single, (byte)0); }
@@ -113,9 +185,35 @@ public final class MailboxCheckService extends JobService {
             return remaining(SystemClock.elapsedRealtime(), System.currentTimeMillis());
         }
 
+        // Keep only a one-use warning. An expired, unapproved or replaced
+        // schedule cannot create one or extend the next schedule's lifetime.
+        void recordInterruption(long elapsed, long now, Interruption reason) {
+            long left = remaining(elapsed, now);
+            if (nextAt == Long.MAX_VALUE || left <= 0) return;
+            interruptedUntil = elapsed + left;
+            interruption = interrupted && reason == Interruption.STOPPED ? Interruption.RESPONSE_LOST : reason;
+        }
+
         // Start the grace period at the user's tap, not when the prompt opened.
         boolean authorize(long elapsed, long now) {
+            return authorize(elapsed, now, false);
+        }
+
+        boolean authorize(long elapsed, long now, boolean separate) {
+            return authorize(elapsed, now, separate, false);
+        }
+
+        boolean authorize(long elapsed, long now, boolean separate, boolean continueOthers) {
             if (nextAt != Long.MAX_VALUE || remaining(elapsed, now) <= FIRST_DELAY) return false;
+            keepOthers = continueOthers && count() > 1;
+            // All tickets must still be valid at the tap, including the
+            // shortest one. Never extend a ticket beyond its original end.
+            if (separate && mixedDeadlines()) {
+                expires = last;
+                duration = last - reviewedAt;
+                ByteBuffer bytes = ByteBuffer.wrap(ticket);
+                for (int i = 0; i < count(); i++) bytes.putLong(i * SIZE + 8, deadlines[i]);
+            }
             nextAt = elapsed + FIRST_DELAY;
             return true;
         }
@@ -131,10 +229,15 @@ public final class MailboxCheckService extends JobService {
         }
 
         boolean scheduleNext(long elapsed, long now) {
-            if (delayBeforeCheck(started, elapsed, now) != 0 || remaining(elapsed, now) <= PERIOD)
-                return false;
-            nextAt = elapsed + PERIOD;
-            return true;
+            if (delayBeforeCheck(started, elapsed, now) != 0 || (interrupted && !keepOthers)) return false;
+            // The longest ticket may have been discarded during this pass.
+            for (int i = 0; i < count(); i++) {
+                if (remainingUntil(deadline(i), elapsed, now) > PERIOD) {
+                    nextAt = elapsed + PERIOD;
+                    return true;
+                }
+            }
+            return false;
         }
 
         long delayBeforeCheck(long start, long elapsed, long now) {
@@ -142,11 +245,12 @@ public final class MailboxCheckService extends JobService {
             return Math.max(0, nextAt - elapsed);
         }
 
-        boolean mayCheck(long start, long elapsed, long now, BooleanSupplier batteryNotLow) {
-            return delayBeforeCheck(start, elapsed, now) == 0 && batteryNotLow.getAsBoolean();
+        Interruption blockedAt(long start, long elapsed, long now, BooleanSupplier batteryNotLow) {
+            if (delayBeforeCheck(start, elapsed, now) != 0) return Interruption.STOPPED;
+            return batteryNotLow.getAsBoolean() ? null : Interruption.BATTERY;
         }
 
-        void clear() {
+        synchronized void clear() {
             stopped = true;
             Arrays.fill(ticket, (byte)0);
         }
@@ -157,8 +261,33 @@ public final class MailboxCheckService extends JobService {
         linked = null;
         if (grant != null) grant.clear();
     }
+
+    private static void interruptLinked() {
+        interruptLinked(Interruption.STOPPED);
+    }
+
+    private static void interruptLinked(Interruption reason) {
+        // Opening the app intentionally cancels the schedule.
+        if (!foreground && linked != null)
+            linked.recordInterruption(SystemClock.elapsedRealtime(), System.currentTimeMillis(), reason);
+        forgetLinked();
+    }
+
+    private static void retireLinked(Context app, LinkedGrant grant) {
+        if (linked != grant) return;
+        long delay = grant.retireExpired(SystemClock.elapsedRealtime(), System.currentTimeMillis());
+        if (delay == 0) {
+            disable(app);
+            return;
+        }
+        if (running != null && running.process != null && running.checking >= 0 &&
+                grant.deadline(running.checking) == 0) running.process.cancel();
+        if (!new Handler(Looper.getMainLooper()).postDelayed(() -> retireLinked(app, grant), delay))
+            disable(app);
+    }
     private final Handler main = new Handler(Looper.getMainLooper());
     private MailboxProcess process;
+    private int checking = -1;
     private JobParameters active;
     private Runnable delayedStart;
     private ConnectivityManager.NetworkCallback networkWatch;
@@ -225,26 +354,55 @@ public final class MailboxCheckService extends JobService {
         return "waiting".equals(result) || "copied".equals(result);
     }
 
-    // Main thread only. A lost response is not an empty inbox. Keep any
-    // positive result, but never schedule another pass after a partial one.
+    // Main thread only. Later passes cannot prove a dropped inbox was empty.
     static final class LinkedPass {
+        private final LinkedGrant grant;
         private String activity;
-        private boolean incomplete;
+        private long activityUntil;
+        private boolean confirmed;
+        private boolean failed;
+        private boolean expiredDuringCheck;
 
-        boolean accept(String result) {
-            if (hasActivity(result)) activity = result;
-            else if (!"empty".equals(result)) {
-                incomplete = true;
-                return MailboxProcess.LINKED_RESPONSE_LOST.equals(result);
+        LinkedPass(LinkedGrant grant) { this.grant = grant; }
+
+        boolean completed(int index, String result, long deadline, long elapsed, long now) {
+            // A shorter ticket may expire while the socket is open. The
+            // expiry timer cancels that worker, which can return null or
+            // race with a queued result. Neither describes a live inbox.
+            if (!grant.current(grant.started, elapsed, now)) {
+                failed = true;
+                return false;
             }
+            if (deadline < grant.expires && (grant.deadline(index) == 0 ||
+                    grant.remainingUntil(deadline, elapsed, now) == 0)) {
+                grant.retireExpired(elapsed, now);
+                expiredDuringCheck = true;
+                return true;
+            }
+            return accept(index, result, deadline);
+        }
+
+        boolean accept(int index, String result, long deadline) {
+            if (hasActivity(result)) {
+                activity = result;
+                activityUntil = Math.max(activityUntil, deadline);
+            } else if (MailboxProcess.LINKED_RESPONSE_LOST.equals(result)) {
+                grant.dropInbox(index);
+                return true;
+            } else if (!"empty".equals(result)) {
+                failed = true;
+                return false;
+            }
+            confirmed = true;
             return true;
         }
 
         String outcome() {
-            return activity != null || incomplete ? activity : "empty";
+            return activity != null || failed || !confirmed || grant.interrupted || expiredDuringCheck ? activity : "empty";
         }
 
-        boolean canRepeat() { return !incomplete; }
+        boolean canRepeat() { return confirmed && !failed && (!grant.interrupted || grant.keepOthers); }
+        long alertDeadline() { return activityUntil; }
     }
 
     private static void disable(Context context) {
@@ -276,6 +434,12 @@ public final class MailboxCheckService extends JobService {
         return scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS;
     }
 
+    static boolean expediteLinkedCheck(int sdk, long delay, BooleanSupplier batteryNotLow) {
+        // An expedited job cannot wait for the battery constraint. If it
+        // runs while power is low, the worker must stop the whole schedule.
+        return sdk >= 31 && delay == FIRST_DELAY && batteryNotLow.getAsBoolean();
+    }
+
     private static boolean enqueueLinked(Context context, LinkedGrant grant, long network, long delay) {
         if (grant != linked || grant.remaining() <= delay || !enabled(context)
                 || network == 0 || network != wifi(context)) return false;
@@ -288,10 +452,9 @@ public final class MailboxCheckService extends JobService {
         JobInfo.Builder job = new JobInfo.Builder(ID, new ComponentName(context, MailboxCheckService.class))
             .setTransientExtras(consent)
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED);
-        // Only the first explicit request gets expedited priority. Android
-        // forbids battery and timing constraints on that job, so enforce
-        // both locally even if the system later downgrades the request.
-        if (delay == FIRST_DELAY && Build.VERSION.SDK_INT >= 31) {
+        // Recheck at confirmation. The prompt may have been open while
+        // the phone started charging or crossed the low battery threshold.
+        if (expediteLinkedCheck(Build.VERSION.SDK_INT, delay, () -> batteryNotLow(context))) {
             if (scheduler.schedule(job.setExpedited(true).build()) == JobScheduler.RESULT_SUCCESS)
                 return true;
             job.setExpedited(false);
@@ -304,27 +467,46 @@ public final class MailboxCheckService extends JobService {
         return scheduler.schedule(job.build()) == JobScheduler.RESULT_SUCCESS;
     }
 
-    private boolean batteryNotLow() {
-        Intent state = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+    private static boolean batteryNotLow(Context context) {
+        Intent state = context.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         return state != null && !state.getBooleanExtra(BatteryManager.EXTRA_BATTERY_LOW, true);
     }
 
+    static String readiness(boolean connected, boolean charged) {
+        String network = connected ? "This Wi-Fi meets the requirements for background checks."
+            : "Connect to unmetered Wi-Fi without a VPN before scheduling checks.";
+        String battery = charged ? "The battery check passed."
+            : "Android could not confirm enough battery. Charge your phone and check again.";
+        return "Mailbox notifications are allowed. " + network + " " + battery + " No checks started."
+            + (connected && charged ? " Reopen the link and choose Receive only to set up background delivery." : "");
+    }
+
     // Android can relax job constraints. Recheck actual conditions independently.
-    private Network approvedNetwork(JobParameters params) {
-        if (Build.VERSION.SDK_INT < 28 || foreground || !enabled(this)) return null;
+    private Interruption blocked(JobParameters params, Network selected) {
+        if (Build.VERSION.SDK_INT < 28 || foreground) return Interruption.STOPPED;
+        if (!enabled(this)) return Interruption.NOTIFICATIONS;
         Bundle consent = params.getTransientExtras();
         long network = consent.getLong("network");
-        Network selected = params.getNetwork();
-        LinkedGrant grant = linked;
-        boolean authorized = consent.getBoolean(LINKED)
-            ? grant != null && grant.matches(consent)
-                && grant.mayCheck(consent.getLong("start"), SystemClock.elapsedRealtime(),
-                    System.currentTimeMillis(), this::batteryNotLow)
-            : MailboxProcess.validTarget(consent.getString("target"));
-        return selected != null && selected.getNetworkHandle() == network
-            && authorized
-            && current(consent.getLong("start"), SystemClock.elapsedRealtime(), network, wifi(this))
-            ? selected : null;
+        if (consent.getBoolean(LINKED)) {
+            LinkedGrant grant = linked;
+            if (grant == null || !grant.matches(consent)) return Interruption.STOPPED;
+            Interruption denied = grant.blockedAt(consent.getLong("start"), SystemClock.elapsedRealtime(),
+                System.currentTimeMillis(), () -> batteryNotLow(this));
+            if (denied != null) return denied;
+        } else if (!MailboxProcess.validTarget(consent.getString("target"))) return Interruption.STOPPED;
+        if (selected == null || selected.getNetworkHandle() != network) return Interruption.WIFI;
+        long activeNetwork = wifi(this);
+        return current(consent.getLong("start"), SystemClock.elapsedRealtime(), network, activeNetwork)
+            ? null : Interruption.WIFI;
+    }
+
+    private Interruption blocked(JobParameters params) {
+        return blocked(params, Build.VERSION.SDK_INT >= 28 ? params.getNetwork() : null);
+    }
+
+    private Network approvedNetwork(JobParameters params) {
+        Network selected = Build.VERSION.SDK_INT >= 28 ? params.getNetwork() : null;
+        return blocked(params, selected) == null ? selected : null;
     }
 
     @Override
@@ -338,7 +520,7 @@ public final class MailboxCheckService extends JobService {
                 SystemClock.elapsedRealtime(), System.currentTimeMillis());
             if (delay < 0 || delay > FIRST_DELAY) {
                 // Never hold a service open for a full repeat interval.
-                forgetLinked();
+                interruptLinked();
                 return false;
             }
             if (delay > 0) {
@@ -356,7 +538,7 @@ public final class MailboxCheckService extends JobService {
                 };
                 if (main.postDelayed(delayedStart, delay)) return true;
                 stop();
-                forgetLinked();
+                interruptLinked();
                 return false;
             }
         }
@@ -366,8 +548,9 @@ public final class MailboxCheckService extends JobService {
     private boolean beginCheck(JobParameters params) {
         boolean linkedJob = params.getTransientExtras().getBoolean(LINKED);
         try {
-            if (foreground || approvedNetwork(params) == null) {
-                if (linkedJob) forgetLinked();
+            Interruption denied = blocked(params);
+            if (denied != null) {
+                if (linkedJob) interruptLinked(denied);
                 else if (!foreground) disable(this);
                 return false;
             }
@@ -386,31 +569,44 @@ public final class MailboxCheckService extends JobService {
                 @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) { recheck(); }
             };
             getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(networkWatch, main);
-            startCheck(params, 0, linkedJob ? new LinkedPass() : null);
+            startCheck(params, 0, linkedJob ? new LinkedPass(linked) : null);
             return true;
         } catch (RuntimeException unavailable) {
             stop();
-            if (linkedJob) forgetLinked();
+            if (linkedJob) interruptLinked();
             return false;
         }
     }
 
     // Start just one worker at a time. The Activity and network callbacks
     // can cancel it on the main thread before any further ticket is copied.
-    private void startCheck(JobParameters params, int index, LinkedPass pass) {
+    private void startCheck(JobParameters params, int from, LinkedPass pass) {
         Bundle consent = params.getTransientExtras();
         String target = consent.getString("target");
         LinkedGrant grant = consent.getBoolean(LINKED) ? linked : null;
         if (consent.getBoolean(LINKED) && grant == null) throw new IllegalStateException();
-        MailboxProcess request = grant == null
-            ? new MailboxProcess(consent.getBoolean(SAVE_SEALED, false)) : grant.worker(index);
+        // Select and copy against the same clock sample. The socket
+        // factory checks both clocks again before opening the connection.
+        long elapsed = SystemClock.elapsedRealtime();
+        long now = System.currentTimeMillis();
+        int index = grant == null ? -1 : grant.nextInbox(from, elapsed, now);
+        if (grant != null && index == grant.count()) {
+            finish(pass.outcome(), pass.canRepeat(), pass.alertDeadline());
+            return;
+        }
+        long deadline = grant == null ? 0 : grant.deadline(index);
+        MailboxProcess request = grant == null ? new MailboxProcess(consent.getBoolean(SAVE_SEALED, false))
+            : grant.worker(index, elapsed, now);
+        checking = index;
         process = request;
         new Thread(() -> {
             String result = null;
             try {
                 result = request.check(this, target, () -> {
                     Network selected = approvedNetwork(params);
-                    if (selected == null) throw new java.io.IOException();
+                    if (selected == null || (grant != null && (linked != grant ||
+                            grant.remainingUntil(grant.deadline(index), SystemClock.elapsedRealtime(),
+                                System.currentTimeMillis()) == 0))) throw new java.io.IOException();
                     return selected.getSocketFactory().createSocket();
                 });
             } catch (RuntimeException unavailable) { /* Unknown, never empty. */ }
@@ -422,7 +618,8 @@ public final class MailboxCheckService extends JobService {
                     finish(outcome);
                     return;
                 }
-                if (pass.accept(outcome) && index + 1 < grant.count()) {
+                if (pass.completed(index, outcome, deadline, SystemClock.elapsedRealtime(),
+                        System.currentTimeMillis()) && index + 1 < grant.count()) {
                     try {
                         if (linked == grant && approvedNetwork(params) != null) {
                             startCheck(params, index + 1, pass);
@@ -432,27 +629,34 @@ public final class MailboxCheckService extends JobService {
                     finish(null);
                     return;
                 }
-                finish(pass.outcome(), pass.canRepeat());
+                finish(pass.outcome(), pass.canRepeat(), pass.alertDeadline());
             });
         }, "wbg-mailbox-check").start();
     }
 
     private void finish(String outcome) {
-        finish(outcome, outcome != null);
+        finish(outcome, outcome != null, 0);
     }
 
-    private void finish(String outcome, boolean repeat) {
+    private void finish(String outcome, boolean repeat, long alertDeadline) {
         JobParameters params = active;
         if (params == null) return;
         stop();
         boolean completed = false;
+        Interruption denied = null;
         try {
-            if (approvedNetwork(params) == null) return;
+            denied = blocked(params);
+            if (denied != null) return;
             // A failed worker says nothing about the router's queue. Cancellation
             // on foreground entry or a network change fails the check above.
             if (!params.getTransientExtras().getBoolean(LINKED))
                 remember(this, outcome == null ? "unavailable" : outcome);
-            if (outcome == null) return;
+            if (outcome == null) {
+                // Confirmed empty siblings can continue without clearing a
+                // previous alert. Cancellation and unknown errors never repeat.
+                completed = repeat;
+                return;
+            }
             NotificationManager manager = getSystemService(NotificationManager.class);
             if ("empty".equals(outcome)) {
                 manager.cancel(ID);
@@ -464,8 +668,14 @@ public final class MailboxCheckService extends JobService {
                 long left = LIFETIME - (SystemClock.elapsedRealtime()
                     - params.getTransientExtras().getLong("start"));
                 if (params.getTransientExtras().getBoolean(LINKED))
-                    left = Math.min(left, linked.remaining());
-                if (left <= 0) return;
+                    left = Math.min(left, linked.remainingUntil(alertDeadline, SystemClock.elapsedRealtime(),
+                        System.currentTimeMillis()));
+                if (left <= 0) {
+                    // A short-lived result must not borrow another inbox's
+                    // deadline. A completed pass may still have live siblings.
+                    completed = true;
+                    return;
+                }
                 manager.notify(ID, new Notification.Builder(this, CHANNEL)
                     .setSmallIcon(android.R.drawable.stat_notify_chat)
                     .setContentTitle("Wobbegong")
@@ -482,11 +692,17 @@ public final class MailboxCheckService extends JobService {
             LinkedGrant grant = linked;
             if (grant != null && grant.matches(consent)) {
                 try {
-                    if (foreground || !completed || !repeat
-                            || !grant.scheduleNext(SystemClock.elapsedRealtime(), System.currentTimeMillis())
-                            || !enqueueLinked(this, grant, consent.getLong("network"), PERIOD))
+                    if (foreground) {
                         forgetLinked();
-                } catch (RuntimeException unavailable) { forgetLinked(); }
+                    } else if (!completed || !repeat) {
+                        interruptLinked(denied == null ? Interruption.STOPPED : denied);
+                    } else if (!grant.scheduleNext(SystemClock.elapsedRealtime(), System.currentTimeMillis())) {
+                        // Normal completion. No live inbox has another full interval.
+                        forgetLinked();
+                    } else if (!enqueueLinked(this, grant, consent.getLong("network"), PERIOD)) {
+                        interruptLinked();
+                    }
+                } catch (RuntimeException unavailable) { interruptLinked(); }
             }
         }
     }
@@ -498,6 +714,7 @@ public final class MailboxCheckService extends JobService {
             delayedStart = null;
         }
         active = null;
+        checking = -1;
         if (process != null) process.cancel();
         process = null;
         if (networkWatch != null) {
@@ -508,6 +725,12 @@ public final class MailboxCheckService extends JobService {
         }
     }
 
+    static Interruption systemInterruption(int reason) {
+        if (reason == JobParameters.STOP_REASON_CONSTRAINT_BATTERY_NOT_LOW) return Interruption.BATTERY;
+        if (reason == JobParameters.STOP_REASON_CONSTRAINT_CONNECTIVITY) return Interruption.WIFI;
+        return Interruption.STOPPED;
+    }
+
     @Override public boolean onStopJob(JobParameters params) {
         if (active == null || active.getJobId() != params.getJobId()) return false;
         Bundle consent = params.getTransientExtras();
@@ -515,13 +738,15 @@ public final class MailboxCheckService extends JobService {
         if (consent.getBoolean(LINKED)) {
             LinkedGrant grant = linked;
             if (grant == null || !grant.matches(consent)) return false;
-            forgetLinked();
+            interruptLinked(Build.VERSION.SDK_INT >= 31
+                ? systemInterruption(params.getStopReason()) : Interruption.STOPPED);
         }
         stop();
         return false;
     }
 
     @Override public void onDestroy() {
+        if (active != null && linked != null && linked.matches(active.getTransientExtras())) interruptLinked();
         stop();
         super.onDestroy();
     }
@@ -545,7 +770,7 @@ public final class MailboxCheckService extends JobService {
         }
 
         private void show(String message, String action, Runnable choice) {
-            show(message, action, choice, null);
+            show(message, action, choice, null, null);
         }
 
         private DialogInterface.OnClickListener guarded(Runnable choice) {
@@ -556,12 +781,41 @@ public final class MailboxCheckService extends JobService {
             };
         }
 
-        private void show(String message, String action, Runnable choice, Runnable reviewCopies) {
+        private void show(String message, String action, Runnable choice, String other, Runnable alternative) {
+            show(message, action, choice, other, alternative, null, null);
+        }
+
+        private CheckBox option(String label) {
+            CheckBox box = new CheckBox(activity);
+            box.setText(label);
+            box.setChecked(false);
+            box.setSaveEnabled(false);
+            return box;
+        }
+
+        private void show(String message, String action, Runnable choice, String other, Runnable alternative,
+                          CheckBox separate, CheckBox keepOthers) {
             AlertDialog.Builder builder = new AlertDialog.Builder(activity)
-                .setTitle("Mailbox notifications").setMessage(message)
+                .setTitle("Mailbox notifications")
                 .setNegativeButton(choice == null ? "Close" : "Cancel", null);
             if (choice != null) builder.setPositiveButton(action, guarded(choice));
-            if (reviewCopies != null) builder.setNeutralButton("Review copies", guarded(reviewCopies));
+            if (alternative != null) builder.setNeutralButton(other, guarded(alternative));
+            if (keepOthers == null && separate == null) {
+                builder.setMessage(message);
+            } else {
+                ScrollView scroll = new ScrollView(activity);
+                LinearLayout content = new LinearLayout(activity);
+                content.setOrientation(LinearLayout.VERTICAL);
+                int pad = Math.round(20 * activity.getResources().getDisplayMetrics().density);
+                content.setPadding(pad, pad / 2, pad, pad / 2);
+                TextView explanation = new TextView(activity);
+                explanation.setText(message);
+                content.addView(explanation);
+                if (separate != null) content.addView(separate);
+                if (keepOthers != null) content.addView(keepOthers);
+                scroll.addView(content);
+                builder.setView(scroll);
+            }
             dialog = builder.create();
             dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
             dialog.setOnDismissListener(d -> { if (dialog == d) dialog = null; });
@@ -578,28 +832,73 @@ public final class MailboxCheckService extends JobService {
                 : "Mailbox checks scheduled. Return here to turn them off.");
         }
 
-        void reviewLinked(byte[] ticket) {
-            if (dialog != null || review != null || !foreground || Build.VERSION.SDK_INT < 28) return;
+        // Only a native tap can leave the app. Use the installed package
+        // (Test, Lab or Trial), never an address supplied by the WebView.
+        private void openNotificationSettings(BooleanSupplier currentPage, boolean channel) {
+            if (!currentPage.getAsBoolean()) return;
+            Intent intent = new Intent(channel ? ACTION_CHANNEL_NOTIFICATION_SETTINGS : ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(EXTRA_APP_PACKAGE, activity.getPackageName());
+            if (channel) intent.putExtra(EXTRA_CHANNEL_ID, CHANNEL);
             try {
-                if (Build.VERSION.SDK_INT >= 33 && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                        != PackageManager.PERMISSION_GRANTED) {
-                    show("Allow notifications, then reopen the link and request another check. Permission alone starts no checks.",
-                        "Request permission", () -> activity.requestPermissions(
-                            new String[]{Manifest.permission.POST_NOTIFICATIONS}, ID));
+                ActivityInfo target = intent.resolveActivityInfo(activity.getPackageManager(),
+                    PackageManager.MATCH_DEFAULT_ONLY | PackageManager.MATCH_SYSTEM_ONLY);
+                if (target != null && target.exported) {
+                    activity.startActivity(intent.setClassName(target.packageName, target.name));
                     return;
                 }
-                NotificationManager manager = activity.getSystemService(NotificationManager.class);
-                manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Mailbox activity",
-                    NotificationManager.IMPORTANCE_LOW));
+            } catch (RuntimeException unavailable) { /* Some devices only expose app settings. */ }
+            if (channel) openNotificationSettings(currentPage, false);
+            else notice("Open Android Settings → Apps → Wobbegong → Notifications.");
+        }
+
+        private boolean alertsEnabled(BooleanSupplier currentPage, String next) {
+            if (Build.VERSION.SDK_INT >= 33 && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                show("Allow notifications for inbox activity. If Android no longer asks, tap Settings. "
+                    + "Leaving the app may lock it. " + next + " Permission alone starts no checks.", "Request permission", () -> {
+                        if (currentPage.getAsBoolean()) activity.requestPermissions(
+                            new String[]{Manifest.permission.POST_NOTIFICATIONS}, ID);
+                    }, "Settings", () -> openNotificationSettings(currentPage, false));
+                return false;
+            }
+            NotificationManager manager = activity.getSystemService(NotificationManager.class);
+            manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Mailbox activity",
+                NotificationManager.IMPORTANCE_LOW));
+            if (enabled(activity)) return true;
+            boolean channel = manager.areNotificationsEnabled() && manager.getNotificationChannel(CHANNEL) != null;
+            show((channel ? "Turn on Mailbox activity." : "Allow notifications for this app.")
+                + " Opening Settings may lock the app. " + next + " No checks started.",
+                "Open settings", () -> openNotificationSettings(currentPage, channel));
+            return false;
+        }
+
+        // A locked phone can check local settings without a grant, a router or a scheduled job.
+        void prepareLinkedAlerts(BooleanSupplier currentPage) {
+            if (dialog != null || review != null || !foreground || Build.VERSION.SDK_INT < 28 ||
+                    !currentPage.getAsBoolean()) return;
+            try {
+                if (!alertsEnabled(currentPage, "Return here before entering your passphrase.")) return;
+                show(readiness(wifi(activity) != 0, batteryNotLow(activity)), null, null);
+            } catch (RuntimeException unavailable) {
+                notice("Could not check notifications, Wi-Fi and battery.");
+            }
+        }
+
+        void reviewLinked(byte[] ticket, BooleanSupplier currentPage) {
+            if (dialog != null || review != null || !foreground || Build.VERSION.SDK_INT < 28 ||
+                    !currentPage.getAsBoolean()) return;
+            try {
+                if (!alertsEnabled(currentPage, "Reopen the link and request another check.")) return;
                 long network = wifi(activity);
-                if (!enabled(activity) || network == 0) {
-                    notice("Allow notifications and connect to unmetered Wi-Fi without a VPN first.");
+                if (network == 0) {
+                    notice("Connect to unmetered Wi-Fi without a VPN first.");
                     return;
                 }
                 if (activity.getSystemService(JobScheduler.class).getPendingJob(ID) != null) {
                     notice("Turn off existing mailbox checks first.");
                     return;
                 }
+                boolean charged = batteryNotLow(activity);
                 LinkedGrant grant = new LinkedGrant(ticket, SystemClock.elapsedRealtime(), System.currentTimeMillis());
                 if (grant.remaining() <= FIRST_DELAY) {
                     grant.clear();
@@ -610,28 +909,41 @@ public final class MailboxCheckService extends JobService {
                 String timing = grant.remaining() <= FIRST_DELAY + CHECK_WINDOW
                     ? "Access may end before Android runs the first check. To listen now, cancel and choose Receive only."
                     : "Android may delay or skip checks.";
+                if (!charged)
+                    timing += " Charge your phone now. Android can wait for more power. "
+                        + "If the battery check still fails when the job starts, checks stop.";
+                CheckBox separate = grant.mixedDeadlines()
+                    ? option("Keep checking remaining inboxes until their own deadlines") : null;
+                CheckBox keepOthers = grant.count() > 1
+                    ? option("If a router response is lost, skip that inbox and keep checking the others") : null;
                 show("Close the app and save sealed copies for " + selection + " on this Wi-Fi? The pinned test router sees "
-                    + "inbox keys and check times. Checks stop when you return, the app process ends, any inbox expires "
-                    + "or eight hours pass. Unlock the link to read messages. " + timing,
+                    + "inbox keys and check times. Checks stop when you return, the app process ends or eight hours pass. "
+                    + (separate == null ? "Checks stop at inbox expiry. " : "By default all checks stop at the first expiry. ")
+                    + "Unlock the link to read messages. " + timing,
                     "Close and check", () -> {
-                        linked = grant;
+                        if (!currentPage.getAsBoolean()) return;
                         try {
-                            if (!grant.authorize(SystemClock.elapsedRealtime(), System.currentTimeMillis())
-                                    || !enqueueLinked(activity, grant, network, FIRST_DELAY)) {
+                            if (!grant.authorize(SystemClock.elapsedRealtime(), System.currentTimeMillis(),
+                                    separate != null && separate.isChecked(),
+                                    keepOthers != null && keepOthers.isChecked())) {
+                                notice("Inbox access ends too soon. Review the remaining inboxes.");
+                                return;
+                            }
+                            interruptedUntil = 0;
+                            interruption = null;
+                            linked = grant;
+                            if (!enqueueLinked(activity, grant, network, FIRST_DELAY)) {
                                 forgetLinked();
                                 notice("Checks could not start. Check the inbox expiry and Wi-Fi.");
                                 return;
                             }
-                            Context app = activity.getApplicationContext();
-                            new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                                if (linked == grant) disable(app);
-                            }, grant.remaining());
+                            retireLinked(activity.getApplicationContext(), grant);
                             activity.finish();
                         } catch (RuntimeException unavailable) {
                             forgetLinked();
                             notice("Linked checks could not start.");
                         }
-                    });
+                    }, null, null, separate, keepOthers);
                 AlertDialog prompt = dialog;
                 Handler timer = new Handler(Looper.getMainLooper());
                 Runnable closeExpired = () -> {
@@ -677,20 +989,7 @@ public final class MailboxCheckService extends JobService {
                 } else {
                     remember(activity, null);
                 }
-                if (Build.VERSION.SDK_INT >= 33 && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                        != PackageManager.PERMISSION_GRANTED) {
-                    show("Android notification permission is needed. The permission prompt may lock your vault. Return here afterward to choose whether to start checks.",
-                        "Request permission", () -> activity.requestPermissions(
-                            new String[]{Manifest.permission.POST_NOTIFICATIONS}, ID));
-                    return;
-                }
-                NotificationManager manager = activity.getSystemService(NotificationManager.class);
-                manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Mailbox activity",
-                    NotificationManager.IMPORTANCE_LOW));
-                if (!enabled(activity)) {
-                    show("Allow mailbox notifications in Android settings first.", null, null);
-                    return;
-                }
+                if (!alertsEnabled(currentPage, "Return here afterward to choose whether to start checks.")) return;
                 long network = wifi(activity);
                 if (network == 0) {
                     show("Connect to a trusted, unmetered Wi-Fi network without a VPN first.", null, null);
@@ -711,7 +1010,7 @@ public final class MailboxCheckService extends JobService {
                         show("Check your saved router about every 30 minutes while you’re away, for up to eight hours on this Wi-Fi? "
                             + "Use only a trusted network. The router sees your IP address, device key and timing. Alerts may be delayed or missed.\n\n"
                             + "Choose “Enable checks” for notifications only. Saving sealed copies is off by default.",
-                            "Enable checks", () -> enable(currentPage, target, network, false), () -> {
+                            "Enable checks", () -> enable(currentPage, target, network, false), "Review copies", () -> {
                                 if (!currentPage.getAsBoolean()) return;
                                 show("Also save up to 120 KiB of sealed mail on this phone during checks? "
                                     + "Wobbegong cannot read or acknowledge messages while locked. Copies expire after eight hours. "

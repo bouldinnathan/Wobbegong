@@ -484,6 +484,69 @@ pub(super) struct PageMarkers {
     pub first_linked_reply: Option<usize>,
 }
 
+// Merge the small recent copy with the ordered live/catch-up rows. Skip
+// matches, not raw rows. Keep only a page, one lookahead and the snapshot
+// in memory. Neither the query nor a plaintext index is written to storage.
+pub(super) fn search(
+    conn: &Connection,
+    history: &mut History,
+    query: &str,
+    mut skip: u64,
+) -> Result<PageMarkers> {
+    let needle = Zeroizing::new(query.to_lowercase());
+    let matches = |body: &str| Zeroizing::new(body.to_lowercase()).contains(needle.as_str());
+    let mut recent = std::mem::take(&mut history.messages);
+    recent.retain(|message| matches(&message.body));
+    super::sort_messages(&mut recent);
+    let mut push = |text| {
+        if skip != 0 {
+            skip -= 1;
+        } else if history.messages.len() <= MAX_MESSAGES {
+            history.messages.push(text);
+        }
+        history.messages.len() > MAX_MESSAGES
+    };
+    if has_table(conn, "device_history_texts")? {
+        let mut stmt = conn.prepare(
+            "SELECT outgoing,created,body,tag FROM device_history_texts
+             WHERE contact=?1 ORDER BY created DESC,tag DESC",
+        )?;
+        let mut rows = stmt.query([&history.contact])?;
+        'scan: while let Some(row) = rows.next()? {
+            let body = row.get_ref(2)?.as_str().map_err(|_| invalid())?;
+            if !matches(body) {
+                continue;
+            }
+            let created_at_ms = u64::try_from(row.get::<_, i64>(1)?).map_err(|_| invalid())?;
+            let tag = hex::encode(row.get::<_, [u8; 32]>(3)?);
+            while recent.last().is_some_and(|m| {
+                (m.created_at_ms, m.tag.as_deref()) > (created_at_ms, Some(tag.as_str()))
+            }) {
+                if push(recent.pop().ok_or_else(invalid)?) {
+                    break 'scan;
+                }
+            }
+            if push(HistoryText {
+                tag: Some(tag),
+                outgoing: row.get(0)?,
+                created_at_ms,
+                body: body.to_owned(),
+            }) {
+                break;
+            }
+        }
+    }
+    for text in recent.into_iter().rev() {
+        if push(text) {
+            break;
+        }
+    }
+    history.older = history.messages.len() > MAX_MESSAGES;
+    history.messages.truncate(MAX_MESSAGES);
+    history.messages.reverse();
+    page_origins(conn, history, false, vec![])
+}
+
 pub(super) fn read(
     conn: &Connection,
     history: &mut History,
@@ -541,10 +604,24 @@ pub(super) fn read(
             }
         }
     }
+    if !opening {
+        super::hide_tags(&mut history.messages);
+        validate(history)?;
+        return Ok(PageMarkers::default());
+    }
+    page_origins(conn, history, true, new_positions)
+}
+
+fn page_origins(
+    conn: &Connection,
+    history: &mut History,
+    opening: bool,
+    new_positions: Vec<usize>,
+) -> Result<PageMarkers> {
     let mut other_device_positions = Vec::new();
     let mut first_linked_reply = None;
-    if opening && super::has_reply_origins(conn, &history.contact)? {
-        let mut clear = has_table(conn, "device_history_unseen_replies")?
+    if super::has_reply_origins(conn, &history.contact)? {
+        let mut clear = (opening && has_table(conn, "device_history_unseen_replies")?)
             .then(|| {
                 conn.prepare(
                     "DELETE FROM device_history_unseen_replies WHERE contact=?1 AND tag=?2",

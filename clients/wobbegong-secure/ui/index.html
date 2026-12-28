@@ -160,8 +160,10 @@
             <button type="button" class="gate-tab" data-gate-tab="create" aria-pressed="false" aria-controls="gate-create-form">New account</button>
           </div>
 
-          <p id="gate-vault-discovery" class="gate-vault-discovery" role="status">Checking for a vault…</p>
-          <button type="button" id="gate-recheck-vault" class="btn btn-secondary btn-sm gate-recheck-vault">Check vault files again</button>
+          <div class="gate-vault-check">
+            <p id="gate-vault-discovery" class="gate-vault-discovery" role="status">Checking for a vault…</p>
+            <button type="button" id="gate-recheck-vault" class="btn btn-secondary btn-sm gate-recheck-vault">Check vault files again</button>
+          </div>
           <details id="gate-vault-help" class="gate-vault-help muted-note hidden">
             <summary>Find an existing vault</summary>
             <p>On the machine running the desktop or headless app, run <code>wbg vault list</code>
@@ -177,24 +179,36 @@
           </details>
 
           <details id="link-new" class="device-link hidden">
-            <summary>Use an existing account on this device · Preview</summary>
-            <p>Reopen a saved link or request approval from your original device. Use a disposable test profile. Creating a new account here hides this preview.</p>
+            <summary><span class="link-enroll-title">Use an existing account on this device</span><span class="link-saved-title">Saved link</span> · Preview</summary>
+            <p class="link-enroll-help">Reopen a saved link or request approval from your original device. Use a disposable test profile. Creating a new account here hides this preview.</p>
+            <p id="link-new-status" role="status"></p>
             <form id="link-start" class="gate-form" autocomplete="off">
-              <label for="link-password">Separate passphrase for this device</label>
-              <input id="link-password" type="password" class="field-input" required minlength="8" placeholder="At least 8 characters" enterkeyhint="go">
-              <button type="submit" class="btn btn-primary" id="link-resume">Reopen saved link or renew expired request</button>
-              <p class="muted-note">Press Enter to list contacts with messages hidden.</p>
+              <div class="gate-form hidden" id="link-camera-setup">
+                <button type="button" class="btn btn-secondary btn-sm" id="link-prepare-camera" aria-describedby="link-camera-help">Set up QR scanning</button>
+                <p class="muted-note" id="link-camera-help">Optional. Allow camera access before entering a passphrase. If Android closes this form, reopen the link.</p>
+              </div>
+              <label for="link-password" id="link-password-label">Separate passphrase for this device</label>
+              <input id="link-password" type="password" class="field-input" required minlength="8" placeholder="At least 8 characters" enterkeyhint="go" aria-describedby="link-new-status">
+              <button type="submit" class="btn btn-primary" id="link-resume" aria-describedby="link-resume-help">Reopen saved link</button>
+              <p class="muted-note" id="link-resume-help">Press Enter to list contacts with messages hidden. Expired requests are renewed.</p>
               <div id="link-first-time" class="gate-form">
                 <label for="link-confirm">First time linking? Repeat your new device passphrase</label>
                 <input id="link-confirm" type="password" class="field-input" enterkeyhint="go" aria-describedby="link-enrollment-help">
                 <button type="submit" class="btn btn-secondary" id="link-request">Create device request</button>
-                <p class="muted-note" id="link-enrollment-help">Use the same new passphrase in both fields. Approve this device on your original desktop. Set up an inbox separately to receive and reply while the desktop is off.</p>
+                <p class="muted-note" id="link-enrollment-help">Enter a new passphrase twice. Approve this link on your original phone or computer. Set up an inbox for each chat you want to use while that device is off.</p>
               </div>
+              <button type="button" class="btn btn-secondary hidden" id="link-switch-mode" aria-controls="link-first-time link-resume link-read-option">Already linked? Reopen saved link</button>
               <div id="link-read-option" class="gate-form hidden">
-                <button type="submit" class="btn btn-secondary" id="link-resume-activity" aria-describedby="link-activity-help link-offline-help">Read saved activity</button>
-                <p id="link-activity-help" class="muted-note">Open the oldest new text or unseen reply from another device. If several chats have updates, choose one first.</p>
-                <button type="submit" class="btn btn-secondary" id="link-resume-last" aria-describedby="link-last-help link-offline-help">Reopen last chat</button>
-                <p id="link-last-help" class="muted-note">Show the latest saved page of the last chat you opened here.</p>
+                <div class="link-action-pair">
+                  <button type="submit" class="btn btn-secondary" id="link-resume-receive" aria-describedby="link-receive-help">Review inboxes for new texts</button>
+                  <button type="submit" class="btn btn-secondary" id="link-resume-write" aria-describedby="link-receive-help">Write a message</button>
+                </div>
+                <p id="link-receive-help" class="muted-note">Choose chats or set up an inbox. You’ll confirm before connecting.</p>
+                <div class="link-action-pair">
+                  <button type="submit" class="btn btn-secondary" id="link-resume-activity" aria-describedby="link-activity-help link-offline-help">Read saved activity</button>
+                  <button type="submit" class="btn btn-secondary" id="link-resume-last" aria-describedby="link-last-help link-offline-help">Reopen last chat</button>
+                </div>
+                <p class="muted-note"><span id="link-activity-help">Read the oldest unread update</span> or <span id="link-last-help">open the latest page of your last chat</span>. <span id="link-offline-help">Only that page is marked read here. No connection or read receipt.</span></p>
                 <details id="link-read-kind">
                   <summary>Choose which kind of update to read</summary>
                   <div class="gate-form">
@@ -204,21 +218,83 @@
                     <p id="link-replies-help" class="muted-note">Open the oldest unseen reply from your other devices if just one chat has such replies.</p>
                   </div>
                 </details>
-                <p id="link-offline-help" class="muted-note">Reading clears reminders for the displayed page on this device. No network check or read receipt.</p>
+                <div class="link-action-pair">
+                  <button type="submit" class="btn btn-secondary" id="link-resume-queue" aria-describedby="link-queue-help">Review queued replies</button>
+                  <button type="submit" class="btn btn-secondary" id="link-resume-sync" aria-describedby="link-sync-help">Review shared history</button>
+                </div>
+                <p class="muted-note"><span id="link-queue-help">If only one chat has queued replies, you’ll see them offline.</span> <span id="link-sync-help">Unlock your original device to sync history.</span></p>
+                <button type="submit" class="btn btn-secondary" id="link-resume-update" aria-describedby="link-update-help">Reopen update QR</button>
+                <p id="link-update-help" class="muted-note">Show the pending request again without changing its deadline.</p>
+                <div id="link-background-option" class="gate-form hidden">
+                  <button type="submit" class="btn btn-secondary" id="link-resume-background" aria-describedby="link-background-help">Review background checks</button>
+                  <p id="link-background-help" class="muted-note">Choose chats to check while the app is closed. Android asks before scheduling.</p>
+                </div>
+                <div id="link-alert-setup" class="gate-form hidden">
+                  <button type="button" id="link-check-alerts" class="btn btn-secondary btn-sm" aria-describedby="link-alert-help">Check notifications, Wi-Fi and battery</button>
+                  <p id="link-alert-help" class="muted-note">Leave the passphrase blank for this optional phone check. Android may ask for permission. Inboxes stay closed.</p>
+                </div>
               </div>
             </form>
-            <p id="link-new-status" role="status"></p>
-            <div id="link-saved-chats" class="gate-form hidden"></div>
-            <section id="link-waiting" class="hidden" aria-label="Finish inbox setup">
+            <section id="link-pick-inboxes" class="gate-form hidden" aria-label="Select individual inboxes"></section>
+            <section id="link-receive-choices" class="gate-form hidden" aria-label="Choose chats to review"></section>
+            <div id="link-copy-review" class="gate-form hidden"></div>
+            <section id="link-draft-warning" class="hidden" aria-label="Expiring drafts">
+              <strong role="status">Unsent drafts expire within five minutes</strong>
+              <p class="muted-note">Send before access ends or finish renewing the inbox to keep your drafts. Selecting a chat sends nothing.</p>
+              <div id="link-draft-warnings" class="gate-form"></div>
+            </section>
+            <details id="link-access-warning" class="hidden">
+              <summary><span id="link-access-count" role="status"></span></summary>
+              <p class="muted-note">Renew to keep receiving new texts. Your original device and contact must approve. Reviewing an inbox sends nothing.</p>
+              <div id="link-access-groups" class="gate-form hidden"></div>
+              <div id="link-access-warnings" class="gate-form"></div>
+            </details>
+            <button id="link-find-unread" type="button" class="btn btn-secondary hidden" aria-controls="link-directory">Find unread chats</button>
+            <div id="link-saved-chats" class="gate-form hidden" role="group" aria-label="Saved chat reminders" tabindex="-1"></div>
+            <section id="link-waiting" class="hidden" tabindex="-1" aria-label="Finish inbox setup">
               <strong>Finish inbox setup</strong>
               <p class="muted-note">After approval, check while your contact is online. Review the IDs and router before confirming. Receive only keeps queued replies on this device.</p>
+              <button id="link-choose-waiting" type="button" class="btn btn-secondary hidden" aria-controls="link-search-wait">Choose pending inboxes</button>
               <div id="link-waiting-inboxes" class="gate-form"></div>
             </section>
+            <details id="link-new-inboxes" class="hidden"></details>
+            <details id="link-more-inboxes" class="hidden"></details>
             <details id="link-directory" class="hidden">
               <summary>Find a saved conversation</summary>
               <label for="link-search">Contact name or account ID</label>
               <input id="link-search" type="search" class="field-input" autocomplete="off" autocapitalize="off" spellcheck="false">
+              <a id="link-scan-search" class="btn btn-secondary hidden" href="/android/scan-contact">Scan one or more contact IDs</a>
+              <span id="link-search-hint" class="muted-note" role="status"></span>
+              <label id="link-write-filter" class="hidden">
+                <input id="link-write-only" type="checkbox" autocomplete="off"> Ready to message only
+              </label>
+              <label id="link-unread-filter" class="hidden">
+                <input id="link-unread-only" type="checkbox" autocomplete="off"> Unread only
+                <span id="link-unread-count" role="status"></span>
+              </label>
+              <section id="link-paused-renewals" class="gate-form hidden" aria-label="Renew paused inboxes"></section>
+              <div id="link-add-chat" class="gate-form hidden"></div>
+              <details id="link-search-receive" class="hidden"></details>
+              <details id="link-search-wait" class="hidden"></details>
+              <details id="link-search-private" class="hidden"></details>
+              <details id="link-search-setup" class="hidden"></details>
+              <details id="link-search-sync" class="hidden"></details>
+              <details id="link-search-renew-routed" class="hidden"></details>
+              <details id="link-search-renew" class="hidden"></details>
+              <details id="link-search-confirm" class="hidden"></details>
               <p class="muted-note">Check the full ID and local access deadline before continuing. Selecting a chat stays on this device. Checking an inbox can retry pending replies.</p>
+              <form id="link-inbox-name" class="gate-form hidden" autocomplete="off">
+                <strong>Name this inbox</strong>
+                <code id="link-inbox-name-id" class="code-break"></code>
+                <p class="muted-note">Check the full ID. This saves the contact and name only on this device. It won’t send or read messages.</p>
+                <label for="link-inbox-name-input">Private name</label>
+                <input id="link-inbox-name-input" class="field-input" required spellcheck="false" enterkeyhint="next">
+                <label for="link-inbox-name-pass">Linked device passphrase</label>
+                <input id="link-inbox-name-pass" class="field-input" type="password" required enterkeyhint="go">
+                <button type="submit" id="link-inbox-name-save" class="btn btn-primary">Save private name</button>
+                <button type="button" id="link-inbox-name-cancel" class="btn btn-secondary">Cancel</button>
+                <span id="link-inbox-name-status" role="status"></span>
+              </form>
               <div id="link-matches" class="gate-form"></div>
             </details>
             <section id="link-delivery-unknown" class="hidden" aria-label="Delivery unknown">
@@ -228,7 +304,7 @@
             </section>
             <section id="link-unfinished" class="hidden" aria-label="Unfinished history transfers">
               <strong>Unfinished history transfers</strong>
-              <p class="muted-note">Review a sync with your desktop online. For a private transfer, choose Read or continue, check the contact ID and choose Continue catch-up.</p>
+              <p class="muted-note">Review a sync with your original device online. For a private transfer, choose Read or continue, check the contact ID and choose Continue catch-up.</p>
               <div id="link-unfinished-chats" class="gate-form"></div>
             </section>
             <section id="link-saved-inboxes" class="hidden" aria-label="Saved inboxes">
@@ -238,22 +314,29 @@
             </section>
             <section id="link-saved-histories" class="hidden" aria-label="Shared history">
               <strong>Shared history</strong>
-              <p class="muted-note">Review chats with a saved history router. Confirm when your original desktop is online to catch up without retrying inbox replies.</p>
+              <p class="muted-note">Review up to four shared chats together. Choose a router if needed. Keep the original device unlocked and online. Queued replies stay here.</p>
               <div id="link-history-groups" class="gate-form"></div>
             </section>
             <div id="link-new-result" class="hidden">
-              <p>Device ID</p>
+              <details id="link-previous-review" class="hidden">
+                <summary>Check the expired device ID</summary>
+                <p>Expired ID for review only. Never use it to approve the new request.</p>
+                <code id="link-previous-id" dir="ltr"></code>
+                <p>If you approved the expired request, compare all eight groups with the device list in your original vault. Revoke an entry only if you are sure it is unused. An expired request does not revoke a linked device.</p>
+                <p>This ID appears only on this screen. Close this section to continue with your new request.</p>
+              </details>
+              <p id="link-device-label">Device ID</p>
               <code id="link-device-id"></code>
               <p id="link-account-id"></p>
               <div id="link-deadline" role="status" aria-atomic="true"></div>
+              <details id="link-device-source" class="hidden">
+                <summary>Show device ID separately</summary>
+                <p>Show this code in person and compare all eight groups. Use it only to link this device or confirm its inbox with a verified contact.</p>
+                <code id="link-device-groups" dir="ltr"></code>
+                <canvas id="link-device-source-qr" aria-label="Device ID QR code"></canvas>
+              </details>
               <div id="link-pending" class="hidden">
                 <p>On your original device, open Account and Vault → Approve a device or revoke a link. Transfer the request and compare the full device ID separately.</p>
-                <details id="link-device-source" class="hidden">
-                  <summary>Show device ID separately</summary>
-                  <p>Scan this code into the original device’s ID field with a trusted reader or enter all eight groups by hand.</p>
-                  <code id="link-device-groups" dir="ltr"></code>
-                  <canvas id="link-device-source-qr" aria-label="New device ID QR code"></canvas>
-                </details>
                 <canvas id="link-new-qr" aria-label="Device request QR code"></canvas>
                 <label for="link-request-code">Device request</label>
                 <textarea id="link-request-code" class="field-input" rows="3" readonly></textarea>
@@ -266,7 +349,7 @@
                   <input id="link-original-id" class="field-input" required autocapitalize="off" spellcheck="false">
                   <div id="link-id-review" class="hidden">
                     <code id="link-id-scanned" class="code-break" dir="ltr"></code>
-                    <label><input type="checkbox" id="link-id-checked"> I compared the full ID with Show account ID on the desktop I unlocked.</label>
+                    <label><input type="checkbox" id="link-id-checked"> I compared the full ID with the one under Show account ID on my original device.</label>
                     <button id="link-id-clear" type="button" class="btn btn-secondary btn-sm">Clear scanned ID</button>
                   </div>
                   <label for="link-finish-password">This device’s separate passphrase</label>
@@ -276,7 +359,7 @@
                   <p class="muted-note">A copy request lasts 15 minutes. Give it privately to your original device to choose contacts or recent texts. Ongoing sync and inbox access need separate approval.</p>
                   <details id="link-sync-options" class="hidden">
                     <summary>Request ongoing history sync</summary>
-                    <p>Ask your desktop for earlier and future texts, edits and deletions. It chooses the chats and must approve sharing. Messages can sync while your desktop is unlocked. Offline replies need separate setup.</p>
+                    <p>Ask your original device for earlier and future texts, edits and deletions. Choose the chats and approve sharing there. Messages can sync while the original device is unlocked. Offline replies need separate setup.</p>
                     <button type="submit" class="btn btn-secondary" id="link-finish-single">Confirm and request sync for one chat</button>
                     <button type="submit" class="btn btn-secondary" id="link-finish-group">Confirm and request sync for 2–4 chats</button>
                   </details>
@@ -286,20 +369,50 @@
               <details id="history-target" class="hidden">
                 <summary>Update devices or read a conversation</summary>
                 <p>Request the device list and up to 16 verified contacts. Ask the original device for names and IDs only to leave texts unchanged. A conversation update replaces recent texts in each selected chat, even if none remain. Each request lasts 15 minutes and replaces the previous request.</p>
+                <div id="history-library" class="gate-form hidden">
+                  <button type="button" class="btn btn-secondary btn-sm" id="history-back">Back to conversations</button>
+                  <label for="history-saved">Saved conversations</label>
+                  <select id="history-saved" class="field-input"></select>
+                  <code id="history-saved-id"></code>
+                  <details id="history-name" class="hidden">
+                    <summary>Name this chat on this device</summary>
+                    <form id="history-name-form" class="gate-form" autocomplete="off">
+                      <p class="muted-note">Check the full contact ID above. Only this device uses this name. Updates from the original device won’t replace it.</p>
+                      <label for="history-name-input">Private name (up to 64 characters)</label>
+                      <input id="history-name-input" class="field-input" maxlength="128" autocomplete="off" autocorrect="off" spellcheck="false">
+                      <label for="history-name-pass">This device’s separate passphrase</label>
+                      <input id="history-name-pass" type="password" class="field-input" required>
+                      <button type="submit" value="history_name" class="btn btn-primary">Save private name</button>
+                      <button type="submit" value="history_name_clear" id="history-name-clear" class="btn btn-secondary hidden">Use original name or ID</button>
+                    </form>
+                  </details>
+                  <details id="history-find">
+                    <summary>Search messages in this chat</summary>
+                    <form id="history-search-form" class="gate-form" autocomplete="off">
+                      <p class="muted-note">Search the copy on this device. Unread reminders stay in place. Close search to clear the results.</p>
+                      <label for="history-query">Word or phrase</label>
+                      <input type="search" id="history-query" class="field-input" maxlength="256" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+                      <label for="history-search-pass">This device’s separate passphrase</label>
+                      <input id="history-search-pass" type="password" class="field-input" required>
+                      <button type="submit" value="history_search" class="btn btn-primary">Search saved messages</button>
+                      <button type="submit" value="history_search_newer" id="history-search-newer" class="btn btn-secondary hidden">Newer matches</button>
+                      <button type="submit" value="history_search_older" id="history-search-older" class="btn btn-secondary hidden">Older matches</button>
+                    </form>
+                    <p id="history-search-status" role="status"></p>
+                    <div id="history-search-results" tabindex="-1"></div>
+                  </details>
+                </div>
                 <form id="history-receive" autocomplete="off" class="gate-form">
-                  <div id="history-library" class="hidden">
-                    <label for="history-saved">Saved conversations</label>
-                    <select id="history-saved" class="field-input"></select>
-                    <code id="history-saved-id"></code>
-                  </div>
                   <label for="history-target-pass">This device’s separate passphrase
                     <span id="history-enter-hint" class="muted-note"></span>
                   </label>
                   <input id="history-target-pass" type="password" class="field-input" required>
-                  <button type="submit" value="history_show" class="btn btn-secondary">Read saved copy</button>
-                  <button type="submit" id="history-activity" value="history_activity" class="btn btn-primary hidden">Read oldest activity</button>
-                  <button type="submit" id="history-unopened" value="history_unopened" class="btn btn-primary hidden">Read new texts</button>
-                  <button type="submit" id="history-linked-replies" value="history_linked_replies" class="btn btn-secondary hidden">Read linked replies</button>
+                  <div id="history-read-actions" class="gate-form">
+                    <button type="submit" id="history-latest" value="history_show" class="btn btn-secondary">Read saved copy</button>
+                    <button type="submit" id="history-activity" value="history_activity" class="btn btn-primary hidden">Read oldest activity</button>
+                    <button type="submit" id="history-unopened" value="history_unopened" class="btn btn-primary hidden">Read new texts</button>
+                    <button type="submit" id="history-linked-replies" value="history_linked_replies" class="btn btn-secondary hidden">Read linked replies</button>
+                  </div>
                   <div id="history-pages" class="hidden">
                     <p id="history-page-label"></p>
                     <button type="submit" id="history-older" value="history_older" class="btn btn-secondary">Older saved texts</button>
@@ -307,9 +420,10 @@
                     <button type="submit" id="history-continue" value="history_continue" class="btn btn-primary hidden">Continue catch-up</button>
                   </div>
                   <button type="button" id="history-sync" class="btn btn-secondary hidden">Sync this conversation</button>
+                  <div id="history-group-sync" class="hidden"></div>
                   <details id="history-remove" class="hidden">
                     <summary>Remove a saved copy</summary>
-                    <p>This removes the selected chat from this device and cancels any pending update. The original conversation stays on the desktop.</p>
+                    <p>This removes the selected chat from this device and cancels any pending update. The chat stays on the original device.</p>
                     <label><input type="checkbox" id="history-confirm-remove"> Remove this local copy</label>
                     <button type="submit" value="history_forget" class="btn btn-secondary">Confirm removal</button>
                   </details>
@@ -318,10 +432,10 @@
                   <p class="muted-note">Reopen to show the same code after closing the app. Creating a new request invalidates any copy prepared for the previous one.</p>
                   <button type="submit" value="history_request" class="btn btn-primary">Request an update</button>
                   <details id="history-start-sharing">
-                    <summary>Catch up on a full conversation</summary>
-                    <p>Ask for one verified chat, including older eligible texts. The original desktop can approve one transfer or choose Share history updates in Linked inbox. To resume an unfinished chat, select it above and choose Continue catch-up.</p>
+                    <summary id="history-sharing-title">Catch up on a full conversation</summary>
+                    <p>Ask for one verified chat, including older eligible texts. The original device can approve one transfer or choose Share history updates for ongoing sync. To resume an unfinished chat, select it above and choose Continue catch-up.</p>
                     <button type="submit" value="history_catchup" class="btn btn-secondary">Request full text history</button>
-                    <p>To start ongoing updates for two to four new chats, ask the original desktop to choose the verified conversations and share them together.</p>
+                    <p>To start ongoing updates for two to four new chats, select the verified conversations on your original device and share them together.</p>
                     <button type="submit" value="history_shared_request" class="btn btn-secondary">Request several shared chats</button>
                   </details>
                   <div id="history-request-result" class="hidden">
@@ -336,6 +450,7 @@
                   <button type="submit" value="history_import" class="btn btn-secondary">Import update</button>
                 </form>
                 <p id="history-target-status" role="status"></p>
+                <div id="history-imported-inboxes" class="gate-form hidden" role="group" aria-label="Set up inboxes for copied contacts"></div>
                 <div id="history-roster"></div>
                 <div id="history-view" tabindex="-1"></div>
                 <div id="history-inbox" class="gate-form hidden" aria-label="Inbox for this conversation" role="group"></div>
@@ -347,7 +462,12 @@
                 <form id="device-text-form" class="gate-form" autocomplete="off">
                   <div id="device-text-retries" class="hidden">
                     <strong>Pending replies</strong>
+                    <label id="device-text-queue-filter" class="hidden">Find queued replies by name or account ID
+                      <input id="device-text-queue-search" class="field-input" type="search" form="" autocomplete="off" autocapitalize="none" spellcheck="false">
+                      <span id="device-text-queue-count" role="status"></span>
+                    </label>
                     <p class="muted-note">Check inbox sends drafts in order and retries any reply awaiting a receipt. View queued replies lets you review them without sending.</p>
+                    <section id="device-text-receipt-choices" class="gate-form hidden" aria-label="Check for receipts without resending"></section>
                     <div id="device-text-unconfirmed"></div>
                   </div>
                   <div id="device-text-renewals" class="hidden">
@@ -361,6 +481,7 @@
                     <label for="device-text-select">Verified conversation</label>
                     <select class="field-input" id="device-text-select"></select>
                     <code id="device-text-contact-id"></code>
+                    <div id="device-text-chat-picker"></div>
                   </div>
                   <div id="device-text-contact-row" class="hidden">
                     <div id="device-text-saved-row" class="hidden">
@@ -368,7 +489,10 @@
                       <select class="field-input" id="device-text-saved"></select>
                     </div>
                     <label for="device-text-contact">Contact’s full account ID</label>
+                    <a id="link-scan-contact" class="btn btn-secondary hidden" href="/android/scan-contact">Scan contact ID</a>
                     <input class="field-input" id="device-text-contact" dir="ltr" autocapitalize="off" spellcheck="false" maxlength="80">
+                    <code id="device-text-review-contact" class="code-break" dir="ltr"></code>
+                    <div id="device-text-entered-ids" class="gate-form hidden"></div>
                   </div>
                   <div id="device-text-key-row" class="hidden">
                     <details id="device-text-approved" class="hidden">
@@ -378,6 +502,7 @@
                     </details>
                     <label id="device-text-key-label" for="device-text-key">Full device ID from the linked screen</label>
                     <input class="field-input" id="device-text-key" autocapitalize="off" spellcheck="false" pattern="[a-fA-F0-9]{64}">
+                    <a id="link-scan-inbox-device" class="btn btn-secondary hidden" href="/android/scan-device-id">Scan linked device ID</a>
                   </div>
                   <p class="muted-note" id="device-text-help"></p>
                   <div id="device-text-router-row" class="hidden">
@@ -387,12 +512,15 @@
                       <div id="device-text-router-options" class="stack-form"></div>
                     </details>
                     <label for="device-text-router">Test router address and public key</label>
-                    <textarea class="field-input" id="device-text-router" dir="ltr" rows="3" wrap="soft" placeholder="127.0.0.1:port#key" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="128"></textarea>
+                    <textarea class="field-input" id="device-text-router" dir="ltr" rows="3" wrap="soft" placeholder="127.0.0.1:port#key" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="128" aria-describedby="device-text-router-help device-text-router-warning"></textarea>
+                    <p id="device-text-router-warning" role="status"></p>
+                    <button type="button" class="btn btn-secondary hidden" id="device-text-use-lab-router">Use lab router</button>
                     <div id="device-text-scan-row" class="hidden">
                       <a id="link-scan-router" class="btn btn-secondary hidden" href="/android/scan-router">Scan router QR code</a>
                     </div>
                     <p class="muted-note" id="device-text-router-help">Use the loopback address from your test setup. The router can see connection timing.</p>
                     <div id="device-text-remembered" class="hidden">
+                      <p id="device-text-setup-source" class="muted-note hidden">Another confirmed inbox saved this address with the same router key. Compare the full address and key before using it.</p>
                       <button type="button" class="btn btn-secondary" id="device-text-use-router">Use saved router</button>
                       <code dir="ltr" id="device-text-router-saved"></code>
                     </div>
@@ -405,7 +533,7 @@
                   </div>
                   <div id="device-text-duration-row" class="hidden">
                     <label for="device-text-duration">Inbox access from request time</label>
-                    <select id="device-text-duration" class="field-input">
+                    <select id="device-text-duration" class="field-input" aria-describedby="device-text-delivery-limit">
                       <option value="preview">15 minutes</option>
                       <option value="preview_with_replies">15 minutes + share linked replies</option>
                       <option value="one_day">24 hours</option>
@@ -413,16 +541,28 @@
                       <option value="day_with_setup">24 hours + 15 minutes</option>
                       <option value="day_with_setup_and_replies">24 hours + 15 minutes + share linked replies</option>
                     </select>
+                    <p id="device-text-delivery-limit" class="muted-note hidden" aria-live="polite"></p>
                     <p class="muted-note">All three profiles must agree within 15 minutes. Access starts at the request. Choose 24 hours + 15 minutes for a full day after setup. A missed revocation can leave access active until expiry.</p>
                   </div>
                   <section id="device-text-thread" class="hidden" aria-label="Conversation or queued reply">
                     <strong id="device-text-thread-contact"></strong>
                     <div id="device-text-thread-messages" tabindex="0"></div>
+                    <button type="button" class="btn btn-secondary btn-sm hidden" id="device-text-draft-older">Older saved messages</button>
+                    <button type="button" class="btn btn-secondary btn-sm hidden" id="device-text-draft-newer">Newer saved messages</button>
                   </section>
                   <div id="device-text-input-row" class="hidden">
                     <p id="device-text-delivery-warning" class="muted-note hidden" role="status"></p>
                     <label for="device-text-input" id="device-text-input-label"></label>
+                    <a id="link-scan-share-request" class="btn btn-secondary hidden" href="/android/scan-share-request">Scan history sync request</a>
+                    <a id="link-scan-inbox-request" class="btn btn-secondary hidden" href="/android/scan-inbox-request">Scan inbox request</a>
+                    <a id="link-scan-inbox-approval" class="btn btn-secondary hidden" href="/android/scan-inbox-approval">Scan inbox approval</a>
+                    <a id="link-scan-inbox-confirmation" class="btn btn-secondary hidden" href="/android/scan-inbox-confirmation">Scan renewal confirmation</a>
+                    <a id="link-scan-inbox-stop" class="btn btn-secondary hidden" href="/android/scan-inbox-stop">Scan stop notice</a>
+                    <a id="device-text-scan-offline" class="btn btn-secondary hidden">Scan offline code</a>
                     <textarea class="field-input" id="device-text-input" rows="3" aria-describedby="device-text-delivery-warning" spellcheck="false" autocapitalize="off" autocorrect="off"></textarea>
+                    <button type="button" class="btn btn-secondary hidden" id="device-text-draft-latest">Read latest saved messages</button>
+                    <button type="button" id="device-text-check-draft" class="btn btn-secondary hidden">Check for new messages</button>
+                    <div id="device-text-draft-address" class="hidden"></div>
                   </div>
                   <label id="device-text-later-row" class="hidden">
                     <input type="checkbox" id="device-text-later"> Queue for next check. Save on this device without connecting now. You can edit or remove the reply until a check connects.
@@ -438,6 +578,9 @@
                     <p class="muted-note" id="device-text-others-help">Choose up to three more on the same router. Each check retries pending replies. You’ll see a summary for each contact.</p>
                     <div id="device-text-choices"></div>
                   </fieldset>
+                  <label id="device-text-wait-for-setup-row" class="hidden">
+                    <input type="checkbox" id="device-text-wait-for-setup"> Wait up to 30 seconds for setup. Keep the app open. Each inbox stops shortly after setup arrives. Queued replies stay on this device.
+                  </label>
                   <label id="device-text-wait-for-text-row" class="hidden">
                     <input type="checkbox" id="device-text-wait-for-text"> Wait up to 30 seconds for new texts this time. Keep the app open. Each inbox can reconnect to the same router and stops shortly after new texts arrive. Queued replies stay on this device.
                   </label>
@@ -460,23 +603,32 @@
                     <p class="muted-note">Reading opens the oldest matching page and clears all reminders on that page on this device, including incoming texts.</p>
                   </fieldset>
                   <label id="device-text-sync-row" class="hidden">
-                    <input type="checkbox" id="device-text-sync"> Also catch up on the selected chats from my original desktop. Requires shared history. The desktop can see when I check. A signed revocation locks this link.
+                    <input type="checkbox" id="device-text-sync"> Also catch up on the selected chats from my original device. Requires shared history. The original device can see when I check. A signed revocation locks this link.
                   </label>
                   <div id="device-text-extended-row" class="hidden">
                     <label><input type="checkbox" id="device-text-extended"> Keep syncing for up to 30 seconds this time. This applies to shared history only. Normally each chat stops when caught up or after seven seconds without a page.</label>
                     <label id="device-text-wait-row" class="hidden">
-                      <input type="checkbox" id="device-text-wait"> Wait for changes. Recheck each selected chat until a text arrives, changes or is deleted, even if my desktop is still unlocking. The same 30-second limit applies.
+                      <input type="checkbox" id="device-text-wait"> Wait for changes. Recheck each selected chat until a text arrives, changes or is deleted, even if my original device is still unlocking. The same 30-second limit applies.
                     </label>
                   </div>
                   <label id="device-text-background-row" class="hidden">
-                    <input type="checkbox" id="device-text-background"> After this check, ask to save sealed copies while the app is closed. Choose Receive only to keep replies queued during this check. Background checks use this Wi-Fi without sending replies or syncing history. They stop when you return, the first background permission expires or eight hours pass.
+                    <input type="checkbox" id="device-text-background"> After this check, ask to save sealed copies while the app is closed. If you wait for setup, every inbox selected for background checks must finish setup first. Choose Receive only to keep replies queued during this check. Background checks use this Wi-Fi without sending replies or syncing history. They stop when you return or after eight hours at most.
                   </label>
                   <fieldset id="device-text-background-group" class="hidden">
                     <legend>Keep checking while the app is closed</legend>
-                    <p class="muted-note">All selected chats will be checked now. Uncheck a chat here to leave it out of background checks. The earliest remaining deadline applies to the whole group.</p>
+                    <p id="device-text-background-selection-help" class="muted-note">All selected chats will be checked now. Uncheck a chat here to leave it out of background checks. Checks stop at the first deadline unless you choose separate deadlines in the Android prompt.</p>
                     <div id="device-text-background-choices"></div>
                     <p class="muted-note" id="device-text-background-summary" role="status"></p>
+                    <div id="device-text-background-short"></div>
                   </fieldset>
+                  <div id="device-text-renewal-sharing" class="gate-form hidden" aria-live="polite" aria-atomic="true"></div>
+                  <button type="button" id="device-text-review-devices" class="btn btn-secondary hidden" aria-haspopup="dialog">Check devices before sharing replies</button>
+                  <section id="device-text-outbox" class="gate-form hidden" aria-label="Replies affected by this check"></section>
+                  <section id="device-text-activity" class="gate-form hidden" aria-label="Saved updates before sending">
+                    <strong>Unread updates</strong>
+                    <div id="device-text-activity-chats" class="gate-form"></div>
+                    <p class="muted-note">Check what arrived or what you sent from another device. Reading requires your passphrase and leaves queued replies unsent.</p>
+                  </section>
                   <label for="device-text-pass" id="device-text-pass-label">Device passphrase</label>
                   <input class="field-input" id="device-text-pass" type="password" required>
                   <label id="device-text-consent-row" class="hidden">
@@ -509,7 +661,7 @@
               <details id="link-replace-review" class="hidden">
                 <summary>Link this device again</summary>
                 <form id="link-replace" class="gate-form" autocomplete="off">
-                  <p>Only continue if you trust this device and its passphrase. The old ID stays revoked. You’ll keep this passphrase and get a new ID for your desktop to approve.</p>
+                  <p>Only continue if you trust this device and its passphrase. The old ID stays revoked. You’ll keep this passphrase and get a new ID for your original device to approve.</p>
                   <label><input id="link-replace-confirm" type="checkbox" required>
                     Clear this link’s saved chats, drafts and inbox settings on this device. I understand this cannot be undone.</label>
                   <label for="link-replace-password">This device’s passphrase</label>
@@ -525,10 +677,15 @@
             <label class="field-label" for="gate-unlock-passphrase">Vault passphrase</label>
             <input type="password" id="gate-unlock-passphrase" class="field-input" required disabled>
             <button type="submit" id="gate-unlock-button" class="btn btn-primary btn-block" disabled>Unlock vault</button>
+            <div class="gate-form hidden" id="gate-camera-setup">
+              <button type="button" class="btn btn-secondary btn-sm" id="gate-prepare-camera" aria-describedby="gate-camera-help">Set up QR scanning</button>
+              <p class="muted-note" id="gate-camera-help">Linking another device? Allow camera access before unlocking to avoid interrupting setup. You can also enter codes by hand.</p>
+            </div>
           </form>
 
           <!-- Gate Tab: Create Account -->
           <form id="gate-create-form" class="gate-form hidden" autocomplete="off">
+            <p id="gate-create-link-warning" class="muted-note hidden">Creating a separate account here will hide your saved link and its chats. Choose <strong>Saved link</strong> to keep using the account on your other devices.</p>
             <label class="field-label" for="gate-create-alias">Account name</label>
             <input type="text" id="gate-create-alias" class="field-input" maxlength="64">
             <label class="field-label" id="gate-create-domain-label" for="gate-create-domain">Relay host (optional)</label>
@@ -539,6 +696,10 @@
             <p id="android-account-network" class="muted-note hidden">Start on this phone. To chat with someone on another device, tap Set up a router in Chats after creating your account.</p>
             <label class="field-label" for="gate-create-passphrase">New vault passphrase</label>
             <input type="password" id="gate-create-passphrase" class="field-input" placeholder="At least 8 characters" minlength="8" required aria-describedby="gate-recovery-note">
+            <label id="gate-create-separate-choice" class="checkbox-row hidden">
+              <input type="checkbox" id="gate-create-separate" aria-describedby="gate-create-link-warning" required disabled>
+              I want a separate account on this device.
+            </label>
             <button type="submit" id="gate-create-button" class="btn btn-emerald btn-block" disabled>Create account</button>
           </form>
           <p id="gate-recovery-note" class="muted-note">Keep the original vault and save your passphrase privately. There is no passphrase reset. A paired browser or a new account cannot restore a lost vault.</p>
@@ -1173,6 +1334,17 @@
             <p>Use a fresh test installation on a device you control. On that device, choose <strong>Use an existing account on this device</strong>, set a separate passphrase and choose <strong>Create device request</strong>. Keep your original vault here.</p>
             <p>Approval links the device. You choose which chats to share and set up inboxes separately. Recovery keys stay here.</p>
             <p id="link-roster-label" role="status"></p>
+            <details id="link-find" class="hidden">
+              <summary>Find a device</summary>
+              <div class="gate-form">
+                <label for="link-find-input">Private name or device ID</label>
+                <input id="link-find-input" type="search" class="field-input" maxlength="128" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" dir="auto" aria-describedby="link-find-help">
+                <p id="link-find-help">Enter a name, an eight-digit group or the full ID. Compare all eight groups before choosing a device. Close this search to approve a new device.</p>
+                <a id="link-scan-find" class="btn btn-secondary hidden" href="/android/scan-device-id">Scan ID to find a device</a>
+                <button type="button" id="link-find-clear" class="btn btn-secondary btn-sm hidden">Show all devices</button>
+                <p id="link-find-status" role="status"></p>
+              </div>
+            </details>
             <ul id="link-roster"></ul>
             <div id="link-recent" class="hidden">
               <p>Recently revoked</p>
@@ -1184,6 +1356,18 @@
             <div id="link-management" class="hidden">
               <p>Selected device <bdi id="link-current-name"></bdi></p>
               <code id="link-revoke-id"></code>
+              <details id="link-reopen-review" class="hidden">
+                <summary>Show approval again</summary>
+                <form id="link-reopen" class="gate-form" autocomplete="off">
+                  <p id="link-reopen-help"></p>
+                  <code id="link-reopen-id" class="code-break" dir="ltr"></code>
+                  <label><input type="checkbox" id="link-reopen-checked" required> I compared all eight groups with Show device ID separately on the new device.</label>
+                  <label for="link-reopen-password">Original vault passphrase</label>
+                  <input id="link-reopen-password" class="field-input" type="password" required>
+                  <button class="btn btn-secondary" type="submit">Show approval QR code</button>
+                </form>
+              </details>
+              <div id="link-device-setup"></div>
               <button id="link-update-list" class="btn btn-secondary hidden" type="button">Prepare device list update</button>
               <button id="link-shared-chats" class="btn btn-secondary hidden" type="button">Review shared chats</button>
               <button id="link-inbox-requests" class="btn btn-secondary hidden" type="button">Review inbox requests</button>
@@ -1207,9 +1391,11 @@
             </div>
             <form id="link-approve" class="gate-form" autocomplete="off">
               <label for="link-owner-request">Request from the new device</label>
+              <a id="link-scan-device-request" class="btn btn-secondary hidden" href="/android/scan-device-request">Scan device request</a>
               <textarea id="link-owner-request" class="field-input" rows="3" required spellcheck="false"></textarea>
               <label for="link-owner-device">Full device ID directly from its screen</label>
               <p id="link-device-help">On the new device, open Show device ID separately. Enter all eight groups or scan its ID code here with a trusted QR reader.</p>
+              <a id="link-scan-device-id" class="btn btn-secondary hidden" href="/android/scan-device-id">Scan device ID separately</a>
               <input id="link-owner-device" class="field-input" required aria-describedby="link-device-help" autocapitalize="off" spellcheck="false" dir="ltr">
               <code id="link-owner-groups" dir="ltr"></code>
               <label for="link-owner-name">Private device name (optional)</label>
@@ -1249,11 +1435,18 @@
                 <code id="history-contact-id"></code>
                 <fieldset id="history-more" class="hidden">
                   <legend id="history-choices-title">Other contacts in this recent copy</legend>
+                  <div id="history-names-filter" class="gate-form hidden">
+                    <label for="history-names-search">Find by name or account ID</label>
+                    <input type="search" id="history-names-search" class="field-input" autocomplete="off" spellcheck="false" autocapitalize="off" enterkeyhint="search">
+                    <span id="history-names-count" class="muted-note" role="status"></span>
+                    <button type="button" id="history-names-review" class="btn btn-secondary btn-sm">Review selected contacts</button>
+                  </div>
                   <div id="history-choices"></div>
                 </fieldset>
                 <label for="history-device">Full device ID from the linked device</label>
                 <input id="history-device" class="field-input" required pattern="[0-9a-fA-F]{64}" autocapitalize="off" spellcheck="false">
                 <label for="history-request">Update request from that device</label>
+                <a id="link-scan-update-request" class="btn btn-secondary hidden" href="/android/scan-update-request">Scan update request</a>
                 <textarea id="history-request" class="field-input" rows="3" required maxlength="300" autocapitalize="off" spellcheck="false"></textarea>
                 <label id="history-full-row" class="hidden">
                   <input id="history-full" type="checkbox"> Share a page of full text history for the selected contact. This can include older texts beyond the 50 most recent messages.
@@ -1533,7 +1726,8 @@
         <button type="button" id="recovery-android-check" class="btn btn-secondary hidden">Check passphrase</button>
         <div id="recovery-android" class="hidden">
           <p><strong>Keep Wobbegong installed.</strong> Uninstalling or clearing app storage can erase this phone’s vault. There is no passphrase reset.</p>
-          <p>Your phone account is separate. Your desktop cannot restore this vault or revoke access on this phone. If you create a new account, verify its new identity with your contacts.</p>
+          <p><strong>If this phone is a linked device,</strong> reopen the saved link with the passphrase you chose for this phone. If the phone is lost, use <strong>Account and Vault → Approve a device or revoke a link</strong> on the original phone or computer. Check the device ID before revoking. An offline phone may still show saved messages.</p>
+          <p><strong>If you created a separate account here,</strong> another account cannot restore this vault or revoke it. If you start over, verify the new account with your contacts.</p>
         </div>
         <details id="recovery-browser">
           <summary>I have the original computer and need a new browser</summary>
@@ -1690,6 +1884,8 @@
           <h4>Connect another router<span id="mesh-peer-option"> or peer</span></h4>
           <p id="mesh-backup-help" class="muted-note">Your first router becomes primary. Additional routers stay on standby while your primary is connected. Home stays the same. Before choosing <strong>Make primary</strong>, check that your contacts can reach the new router so replies and receipts can get back to you.</p>
           <form id="mesh-connect-form" class="stack-form" autocomplete="off">
+            <a id="mesh-scan-router" class="btn btn-secondary btn-sm hidden" href="/android/scan-router">Scan router QR code</a>
+            <button type="button" id="mesh-use-lab-router" class="btn btn-secondary btn-sm hidden">Use lab router</button>
             <label class="field-label" for="mesh-peer-addr">Host or IP address</label>
             <input type="text" id="mesh-peer-addr" class="field-input" placeholder="Host, host:port or router invitation"
                    aria-describedby="mesh-backup-help mesh-peer-pin-note" autocapitalize="none" spellcheck="false" required>
@@ -1705,6 +1901,7 @@
         <div class="modal-section">
           <h4>Relay and peer connections</h4>
           <p id="mesh-relay-reconnect-note" class="muted-note hidden" role="status"></p>
+          <div id="mesh-router-codes" class="device-link hidden"></div>
           <ul id="mesh-peers-list" class="peer-pill-list">
             <li class="muted-note">No peers connected in this session yet.</li>
           </ul>
@@ -2372,6 +2569,48 @@
       </div>
     </div>
   </div>
+
+  <dialog id="reply-activity" aria-labelledby="reply-activity-title" aria-describedby="reply-activity-help">
+    <form id="reply-activity-form" class="gate-form" autocomplete="off">
+      <h3 id="reply-activity-title">Read beside your draft</h3>
+      <strong id="reply-activity-name" dir="auto"></strong>
+      <code id="reply-activity-contact"></code>
+      <div class="gate-form hidden" id="reply-activity-network">
+        <strong>Check this chat for seven seconds</strong>
+        <code id="reply-activity-router" dir="ltr"></code>
+        <label><input type="checkbox" id="reply-activity-consent"> I checked the contact and router key. Receive messages and send delivery receipts only. Leave my draft unsent.</label>
+      </div>
+      <p id="reply-activity-help">Open the oldest unread update saved on this device. This marks the page as read and leaves your draft unsent and unsaved.</p>
+      <label for="reply-activity-pass">Device passphrase</label>
+      <input id="reply-activity-pass" class="field-input" type="password" required autofocus>
+      <button type="submit" class="btn btn-primary" id="reply-activity-read">Read saved activity</button>
+      <button type="button" class="btn btn-secondary" id="reply-activity-cancel">Keep writing</button>
+      <span role="status" id="reply-activity-status"></span>
+    </form>
+  </dialog>
+
+  <dialog id="reply-devices" aria-labelledby="reply-devices-title" aria-describedby="reply-devices-help">
+    <h3 id="reply-devices-title">Devices on this account</h3>
+    <p id="reply-devices-help">Compare the last saved list with your original device. It may be out of date. Only devices with matching approvals can receive copies of your replies.</p>
+    <form id="reply-devices-form" class="gate-form" autocomplete="off">
+      <label for="reply-devices-pass">This device’s passphrase</label>
+      <input id="reply-devices-pass" type="password" class="field-input" required enterkeyhint="go" autofocus>
+      <button class="btn btn-primary" id="reply-devices-show" type="submit">View saved device list</button>
+    </form>
+    <p id="reply-devices-status" role="status"></p>
+    <div id="reply-devices-list" tabindex="-1"></div>
+    <button id="reply-devices-close" class="btn btn-secondary" type="button">Back to inbox review</button>
+  </dialog>
+
+  <dialog id="reply-exit" aria-labelledby="reply-exit-title" aria-describedby="reply-exit-help">
+    <h3 id="reply-exit-title">Leave this reply?</h3>
+    <p id="reply-exit-help"></p>
+    <div class="gate-form">
+      <button type="button" class="btn btn-primary" id="reply-exit-keep" autofocus>Keep writing</button>
+      <button type="button" class="btn btn-secondary hidden" id="reply-exit-queue">Queue for next check…</button>
+      <button type="button" class="btn btn-danger-outline" id="reply-exit-discard">Discard draft</button>
+    </div>
+  </dialog>
 
   <!-- Non-blocking Toast Notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite">

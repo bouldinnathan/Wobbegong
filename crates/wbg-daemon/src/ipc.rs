@@ -1460,6 +1460,14 @@ async fn serve_ui_gateway_request(
         (true, "POST", ["api", "v1", "android", "resume-inboxes"]) => {
             core.resume_inboxes(&body.bytes, None).await
         }
+        #[cfg(feature = "android-inbox-lab")]
+        (true, "POST", ["api", "v1", "android", "lab-router"]) if &body.bytes[..] == b"{}" => {
+            core.android_lab_invitation().await
+        }
+        #[cfg(feature = "android-inbox-lab")]
+        (true, "POST", ["api", "v1", "android", "finish-link"]) => {
+            core.mobile_finish_link(&body.bytes).await
+        }
         #[cfg(target_os = "linux")]
         (false, "POST", ["api", "v1", "desktop", "device-inbox"]) => match desktop {
             Some(generation) => core.desktop_inbox(&body.bytes, generation).await,

@@ -4456,6 +4456,8 @@ fn usage_text() -> &'static str {
         "  device chat|peer show DIR  Show the active exchange in a private terminal\n",
         "  device peer revoke VAULT_DIR  Apply the original account's signed notice\n",
         "  device to-code DIRECTORY --consent >code.txt  Convert a sealed folder for Android\n",
+        "  device to-code DIRECTORY --consent --offline-qr request|approval|text >private.html\n",
+        "                          Show a sealed offline packet to a nearby Android phone\n",
         "  device from-code NEW_DIRECTORY --consent <code.txt  Convert an Android text code\n",
         "    Device links do not enable live messaging or account recovery.\n",
         "  doctor                  Check the selected client locally without printing private identifiers\n",

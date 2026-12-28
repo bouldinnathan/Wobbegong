@@ -194,9 +194,13 @@ public final class MainActivity extends Activity {
         Session session = new Session();
         active = session;
         nativeWorker.execute(session::run);
-        startupTimeout = () -> failClient(session,
-            "Wobbegong took too long to start.");
-        mainHandler.postDelayed(startupTimeout, 15_000);
+        watchStartup(session, 15_000, "Wobbegong took too long to start.");
+    }
+
+    private void watchStartup(Session session, long timeoutMs, String message) {
+        cancelStartupTimeout();
+        startupTimeout = () -> failClient(session, message);
+        mainHandler.postDelayed(startupTimeout, timeoutMs);
     }
 
     private void failClient(Session session, String message) {
@@ -403,7 +407,7 @@ public final class MainActivity extends Activity {
         shareBar = new LinearLayout(this);
         shareBar.setOrientation(LinearLayout.VERTICAL);
         TextView help = new TextView(this);
-        help.setText("Shared text · Unlock and open a DM with no draft. Review before sending.");
+        help.setText("Shared text · Open an empty DM draft or linked inbox reply. Review before sending.");
         help.setPadding(16, 8, 16, 0);
         shareBar.addView(help);
         LinearLayout actions = new LinearLayout(this);
@@ -479,11 +483,24 @@ public final class MainActivity extends Activity {
         }
         draft.declined(request);
         add.setEnabled(true);
-        Toast.makeText(this, "Open an unlocked DM you can send to with no draft, then try again.",
+        Toast.makeText(this, "Check the text length and open an empty DM or active linked reply.",
             Toast.LENGTH_SHORT).show();
     }
 
     enum NativeRequest {
+        PREPARE_CAMERA("/android/prepare-camera"),
+        DEVICE_REQUEST("/android/scan-device-request"),
+        DEVICE_ID("/android/scan-device-id"),
+        UPDATE_REQUEST("/android/scan-update-request"),
+        SHARE_REQUEST("/android/scan-share-request"),
+        INBOX_REQUEST("/android/scan-inbox-request"),
+        INBOX_APPROVAL("/android/scan-inbox-approval"),
+        INBOX_CONFIRMATION("/android/scan-inbox-confirmation"),
+        INBOX_STOP("/android/scan-inbox-stop"),
+        CONTACT("/android/scan-contact"),
+        OFFLINE_REQUEST("/android/scan-offline-request"),
+        OFFLINE_APPROVAL("/android/scan-offline-approval"),
+        OFFLINE_TEXT("/android/scan-offline-text"),
         APPROVAL("/android/scan-approval"),
         ACCOUNT("/android/scan-account"),
         REVOCATION("/android/scan-revocation"),
@@ -491,12 +508,17 @@ public final class MainActivity extends Activity {
         ROUTER("/android/scan-router"),
         RESTART("/android/restart-network"),
         MAILBOX("/android/mailbox-notifications"),
+        LINKED_ALERTS("/android/linked-alerts"),
         TRANSFERS("/android/transfer-status");
 
         final String path;
 
         NativeRequest(String path) {
             this.path = path;
+        }
+
+        boolean supportsSession(boolean linkedMail, int sdk) {
+            return this != LINKED_ALERTS || (linkedMail && sdk >= 28);
         }
 
         boolean allowed(boolean current, boolean mainFrame, boolean gesture, boolean redirect,
@@ -506,15 +528,53 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private static final int PREPARE_CAMERA_PERMISSION = 19416;
+
+    private boolean cameraGranted() {
+        return checkSelfPermission(android.Manifest.permission.CAMERA)
+            == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void prepareCamera(WebView view, Session session) {
+        if (!currentPage(view, session) || isFinishing() || isDestroyed()
+                || (scanner != null && scanner.active())) return;
+        if (cameraGranted()) {
+            Toast.makeText(this, "Camera permission is already on.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            requestPermissions(new String[]{android.Manifest.permission.CAMERA}, PREPARE_CAMERA_PERMISSION);
+        } catch (SecurityException denied) {
+            cameraPermissionAdvice();
+        }
+    }
+
+    private void cameraPermissionAdvice() {
+        Toast.makeText(this, "To scan QR codes, allow Camera in this app’s Android permissions. You can also enter codes by hand.",
+            Toast.LENGTH_LONG).show();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        // A permission prompt can replace the entire WebView. Never retain
+        // a session or start a scanner from the permission result.
+        if (code != PREPARE_CAMERA_PERMISSION || isFinishing() || isDestroyed()) return;
+        if (cameraGranted()) {
+            Toast.makeText(this, "Camera permission is on. Choose Scan when you’re ready.", Toast.LENGTH_SHORT).show();
+        } else {
+            cameraPermissionAdvice();
+        }
+    }
+
     private void scanLink(WebView view, Session session, NativeRequest action) {
         if (!currentPage(view, session) || isFinishing() || isDestroyed()
                 || (scanner != null && scanner.active())) return;
-        String permission = android.Manifest.permission.CAMERA;
-        if (checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+        if (!cameraGranted()) {
             // Permission UI can lock the vault. Never resume a scan on a new page.
-            Toast.makeText(this, "After granting camera access, reopen the link and tap Scan again.",
+            Toast.makeText(this, "After granting camera access, return to the form and tap Scan again.",
                 Toast.LENGTH_LONG).show();
-            requestPermissions(new String[]{permission}, 19415);
+            requestPermissions(new String[]{android.Manifest.permission.CAMERA}, 19415);
             return;
         }
         scanner = new LinkScanner(this, action, code -> {
@@ -628,6 +688,9 @@ public final class MainActivity extends Activity {
 
     private void openClient(Session session, String url, String token) {
         if (!foreground.active() || active != session || session.stopped || isFinishing() || isDestroyed()) return;
+        // The engine has supplied its loopback URL. A cold WebView may
+        // still need to start its renderer and bind the sign-in controls.
+        watchStartup(session, 45_000, "Wobbegong took too long to open its screen.");
         try {
             // Keep the reference for stopClient even if provider setup fails partway through.
             webView = new WebView(this);
@@ -642,6 +705,9 @@ public final class MainActivity extends Activity {
         session.uiPort = port;
         WebSettings settings = view.getSettings();
         settings.setUserAgentString(settings.getUserAgentString() + " WobbegongAndroidTest WobbegongLinkScanner"
+            + " WobbegongOwnerScanner WobbegongInboxScanner WobbegongContactScanner"
+            + " WobbegongInboxApprovalScanner WobbegongInboxConfirmationScanner WobbegongInboxStopScanner"
+            + " WobbegongOfflineScanner"
             + (session.linkedMail && Build.VERSION.SDK_INT >= 28 ? " WobbegongLinkedMail" : "")
             + (Build.VERSION.SDK_INT >= 28 ? " WobbegongMailboxTrial" : "")
             + (updatesAvailable ? " WobbegongTrialUpdates" : ""));
@@ -693,6 +759,19 @@ public final class MainActivity extends Activity {
                         return;
                     }
                     cancelStartupTimeout();
+                    if (!cameraGranted() && getPackageManager().hasSystemFeature(
+                            android.content.pm.PackageManager.FEATURE_CAMERA_ANY)) {
+                        v.evaluateJavascript("document.dispatchEvent(new Event('wbg-android-camera-setup'))", null);
+                    }
+                    if (session.linkedMail) {
+                        MailboxCheckService.Interruption reason =
+                            MailboxCheckService.takeInterruption(SystemClock.elapsedRealtime());
+                        if (reason != null) {
+                            // Only a fixed enum name crosses into the local page.
+                            v.evaluateJavascript("document.dispatchEvent(new CustomEvent(" +
+                                "'wbg-android-inbox-interrupted',{detail:'" + reason.name() + "'}))", null);
+                        }
+                    }
                     if (showLinkForm) {
                         showLinkForm = false;
                         v.evaluateJavascript("document.dispatchEvent(new Event('wbg-android-open-link'))", null);
@@ -706,16 +785,28 @@ public final class MainActivity extends Activity {
                 if (!isEngineOrigin(uri, port)) return true;
                 for (NativeRequest action : NativeRequest.values()) {
                     if (!action.path.equals(uri.getEncodedPath())) continue;
-                    if (action.allowed(currentPage(v, session), request.isForMainFrame(),
+                    if (action.supportsSession(session.linkedMail, Build.VERSION.SDK_INT) &&
+                            action.allowed(currentPage(v, session), request.isForMainFrame(),
                             request.hasGesture(), request.isRedirect(), request.getMethod(),
                             uri.getEncodedPath(), uri.getEncodedQuery(), uri.getEncodedFragment())) {
-                        if (action == NativeRequest.TRANSFERS) {
+                        if (action == NativeRequest.PREPARE_CAMERA) {
+                            v.post(() -> prepareCamera(v, session));
+                        } else if (action == NativeRequest.TRANSFERS) {
                             v.post(() -> showTransferStatus(v, session));
                         } else if (action == NativeRequest.MAILBOX) {
                             v.post(() -> mailboxSettings.open(() -> currentPage(v, session)));
+                        } else if (action == NativeRequest.LINKED_ALERTS) {
+                            v.post(() -> mailboxSettings.prepareLinkedAlerts(() -> currentPage(v, session)));
                         } else if (action == NativeRequest.RESTART) {
                             v.post(() -> confirmNetworkRestart(v, session));
-                        } else if (action == NativeRequest.APPROVAL || action == NativeRequest.REVOCATION
+                        } else if (action == NativeRequest.DEVICE_REQUEST || action == NativeRequest.DEVICE_ID
+                                || action == NativeRequest.UPDATE_REQUEST || action == NativeRequest.SHARE_REQUEST
+                                || action == NativeRequest.INBOX_REQUEST || action == NativeRequest.INBOX_APPROVAL
+                                || action == NativeRequest.INBOX_CONFIRMATION || action == NativeRequest.INBOX_STOP
+                                || action == NativeRequest.CONTACT
+                                || action == NativeRequest.OFFLINE_REQUEST || action == NativeRequest.OFFLINE_APPROVAL
+                                || action == NativeRequest.OFFLINE_TEXT
+                                || action == NativeRequest.APPROVAL || action == NativeRequest.REVOCATION
                                 || action == NativeRequest.COPY || action == NativeRequest.ACCOUNT
                                 || action == NativeRequest.ROUTER) {
                             v.post(() -> scanLink(v, session, action));
@@ -982,8 +1073,8 @@ public final class MainActivity extends Activity {
                     pipe.readFully(grant);
                     if (mainHandler.post(() -> {
                         try {
-                            if (!stopped && active == this && webView != null && currentPage(webView, this))
-                                mailboxSettings.reviewLinked(grant);
+                            WebView page = webView;
+                            if (page != null) mailboxSettings.reviewLinked(grant, () -> currentPage(page, this));
                         } finally { Arrays.fill(grant, (byte)0); }
                     })) continue;
                 } catch (IOException failure) {

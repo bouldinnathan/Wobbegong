@@ -15,35 +15,39 @@ import build
 
 
 class TrialTests(unittest.TestCase):
-    def test_direct_router_is_limited_to_disposable_emulator_builds(self):
+    def test_direct_router_requires_explicit_lab_abis_and_a_private_pin(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "router.pin"
             address = "192.168.1.8:19410#"
             key = "B" * 42 + "A"
             pin = address + key
             path.write_text(pin + "\n")
-            self.assertEqual(build.lab_router(path, ["x86_64"], False), pin)
-            for abis, trial in [(None, False), (["arm64-v8a"], False),
-                                (list(build.ABIS), False), (["x86_64"], True)]:
+            for abis in (["x86_64"], ["arm64-v8a"], list(build.ABIS), list(reversed(build.ABIS))):
+                self.assertEqual(build.lab_router(path, abis, False), pin)
+            for abis, trial in [(None, False), ([], False), (["arm64-v8a"], True), (["arm64-v8a"] * 2, False),
+                                (list(build.ABIS), True), (["x86_64"], True), (["other"], False),
+                                (["x86_64", "other"], False), (["x86_64", []], False)]:
                 with self.subTest(abis=abis, trial=trial), self.assertRaises(ValueError):
                     build.lab_router(path, abis, trial)
             for invalid in ("localhost:1#" + key, "127.0.0.1:1#" + key, "203.0.113.7:1#" + key,
                             "10.0.0.1:0#" + key, "10.0.0.1:65536#" + key, pin + "\n" + pin,
                             address + "A" * 43, pin[:-1], pin[:-1] + "B"):
                 path.write_text(invalid)
-                with self.assertRaises(ValueError):
-                    build.lab_router(path, ["x86_64"], False)
+                for abis in (["x86_64"], ["arm64-v8a"], list(build.ABIS)):
+                    with self.assertRaises(ValueError):
+                        build.lab_router(path, abis, False)
 
     @patch.object(build, "need", side_effect=lambda path: path)
     @patch.object(build, "cargo_build_packages", return_value=[])
     @patch.dict(os.environ, {build.LAB_ROUTER_ENV: "ambient"})
     def test_regular_build_ignores_ambient_lab_configuration(self, cargo, _need):
-        for pin in ("explicit", None):
-            build.build_engine("x86_64", Path(), Path(), 1, "digest", None, pin)
-            args, kwargs = cargo.call_args
-            self.assertEqual(kwargs["env"].get(build.LAB_ROUTER_ENV), pin)
-            self.assertIn("android-inbox-lab" if pin else "android-app", args[0])
-            self.assertNotIn("experimental-remote", args[0])
+        for abi in ("x86_64", "arm64-v8a"):
+            for pin in ("explicit", None):
+                build.build_engine(abi, Path(), Path(), 1, "digest", None, pin)
+                args, kwargs = cargo.call_args
+                self.assertEqual(kwargs["env"].get(build.LAB_ROUTER_ENV), pin)
+                self.assertIn("android-inbox-lab" if pin else "android-app", args[0])
+                self.assertNotIn("experimental-remote", args[0])
 
     def test_explicit_trial_only(self):
         args = Namespace(trial_version=None, version_code=None, keystore=None,
@@ -120,15 +124,32 @@ class TrialTests(unittest.TestCase):
 
     def test_trial_isolates_debug_vault_and_scopes_install_permission(self):
         ns = build.ANDROID
-        debug = ET.parse(build.APP / "AndroidManifest.xml").getroot()
         with tempfile.TemporaryDirectory() as directory:
+            def development(revision, lab=False):
+                path = Path(directory) / "development.xml"
+                root = ET.parse(build.development_manifest(path, revision, lab=lab)).getroot()
+                self.assertEqual(root.get(ns + "versionName"), ("lab-" if lab else "test-") + revision)
+                self.assertEqual(root.get(ns + "versionCode"), "1")
+                return root
+
+            debug = development("123456789abc")
+            emulator = development("123456789abc-dirty", lab=True)
+            lab = development("123456789abc", lab=True)
             trial = ET.parse(build.trial_manifest(
                 Path(directory) / "AndroidManifest.xml", "0.1.3", 2)).getroot()
         self.assertEqual(debug.get("package"), "org.wobbegong.android.test")
+        self.assertEqual(emulator.get("package"), lab.get("package"))
+        self.assertEqual(debug.find("application").get(ns + "label"), "Wobbegong Test")
+        self.assertEqual(lab.get("package"), "org.wobbegong.android.lab")
+        self.assertEqual(lab.find("application").get(ns + "label"), "Wobbegong Lab")
+        self.assertEqual(lab.find("application/activity").get(ns + "name"),
+                         "org.wobbegong.android.test.MainActivity")
+        self.assertEqual(lab.find("application").get(ns + "allowBackup"), "false")
+        self.assertIsNone(lab.find("application/receiver"))
         self.assertEqual(trial.get("package"), "org.wobbegong.android.trial")
         self.assertEqual(trial.find("application/activity").get(ns + "name"),
                          "org.wobbegong.android.test.MainActivity")
-        for manifest in (debug, trial):
+        for manifest in (debug, trial, lab):
             share, = [activity for activity in manifest.findall("application/activity")
                       if activity.get(ns + "name") == "org.wobbegong.android.test.ShareTextActivity"]
             self.assertEqual(share.get(ns + "noHistory"), "true")
@@ -142,10 +163,10 @@ class TrialTests(unittest.TestCase):
                          "org.wobbegong.android.test.MailboxCheckService")
         self.assertEqual(trial.get(ns + "versionCode"), "2")
         self.assertEqual(trial.get(ns + "versionName"), "0.1.3")
-        self.assertEqual(debug.get(ns + "versionCode"), "1")
         permission = "android.permission.REQUEST_INSTALL_PACKAGES"
         self.assertIn(permission, [p.get(ns + "name") for p in trial.findall("uses-permission")])
         self.assertNotIn(permission, [p.get(ns + "name") for p in debug.findall("uses-permission")])
+        self.assertNotIn(permission, [p.get(ns + "name") for p in lab.findall("uses-permission")])
         receiver = trial.find("application/receiver")
         self.assertEqual(receiver.get(ns + "exported"), "false")
 
@@ -187,6 +208,7 @@ class TrialTests(unittest.TestCase):
 
 JVM_CHECK = r"""
 package org.wobbegong.android.test;
+import org.wobbegong.android.test.MailboxCheckService.Interruption;
 import android.content.pm.PackageInstaller;
 import java.io.*;
 import java.net.HttpURLConnection;
@@ -198,6 +220,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.wobbegong.android.test.AppUpdates.Policy;
@@ -511,6 +534,22 @@ public class Check {
     }
 
     private static void mailboxPipe(String target) throws Exception {
+        // Low or unknown battery must use the constrained first window.
+        // A later check cannot claim first-job priority even after charging.
+        for (int sdk : new int[]{28, 30, 31, 35}) {
+            assert !MailboxCheckService.expediteLinkedCheck(sdk, 20_000, () -> false);
+            assert MailboxCheckService.expediteLinkedCheck(sdk, 20_000, () -> true) == (sdk >= 31);
+            assert !MailboxCheckService.expediteLinkedCheck(sdk, 1_800_000, () -> true);
+        }
+        for (boolean wifi : new boolean[]{true, false}) {
+            for (boolean charged : new boolean[]{true, false}) {
+                String status = MailboxCheckService.readiness(wifi, charged);
+                assert status.contains("No checks started.");
+                assert status.contains("Charge your phone") == !charged;
+                assert status.contains("Connect to unmetered Wi-Fi") == !wifi;
+                assert status.contains("Receive only") == (wifi && charged);
+            }
+        }
         assert "--mailbox-pipe".equals(new MailboxProcess().childMode(false));
         assert "--mailbox-pipe".equals(new MailboxProcess(false).childMode(false));
         assert "--mailbox-target".equals(new MailboxProcess(true).childMode(true));
@@ -540,17 +579,17 @@ public class Check {
         assert !scheduled.authorize(60_051, 60_151);
         assert scheduled.delayBeforeCheck(50, 60_050, 60_150) == 20_000;
         assert scheduled.delayBeforeCheck(49, 60_050, 60_150) == -1;
-        assert !scheduled.mayCheck(50, 80_049, 80_149, () -> {throw new AssertionError();});
-        assert !scheduled.mayCheck(50, 80_050, 80_150, () -> false);
-        assert scheduled.mayCheck(50, 80_050, 80_150, () -> true);
-        assert scheduled.mayCheck(50, 920_050, 920_150, () -> true);
-        assert !scheduled.mayCheck(50, 920_050, 920_150, () -> false);
-        assert !scheduled.mayCheck(50, 920_050, 1_000_150, () -> true);
-        assert !scheduled.mayCheck(50, 1_000_050, 920_150, () -> true);
+        assert scheduled.blockedAt(50, 80_049, 80_149, () -> {throw new AssertionError();}) == Interruption.STOPPED;
+        assert scheduled.blockedAt(50, 80_050, 80_150, () -> false) == Interruption.BATTERY;
+        assert scheduled.blockedAt(50, 80_050, 80_150, () -> true) == null;
+        assert scheduled.blockedAt(50, 920_050, 920_150, () -> true) == null;
+        assert scheduled.blockedAt(50, 920_050, 920_150, () -> false) == Interruption.BATTERY;
+        assert scheduled.blockedAt(50, 920_050, 1_000_150, () -> true) == Interruption.STOPPED;
+        assert scheduled.blockedAt(50, 1_000_050, 920_150, () -> true) == Interruption.STOPPED;
         assert !scheduled.scheduleNext(80_050, 80_150);
         scheduled.clear();
         assert scheduled.remaining(920_050, 920_150) == 0;
-        assert !scheduled.mayCheck(50, 920_050, 920_150, () -> true);
+        assert scheduled.blockedAt(50, 920_050, 920_150, () -> true) == Interruption.STOPPED;
         // The same JobScheduler ID is reused for later checks. A callback
         // from the first check must lose authority after it finishes.
         byte[] repeatTicket = ticket.clone();
@@ -564,14 +603,14 @@ public class Check {
         assert !repeat.matches(50, 20_050);
         assert !repeat.matches(49, 1_830_050);
         assert repeat.matches(50, 1_830_050);
-        assert !repeat.mayCheck(50, 1_830_049, 1_830_149, () -> {throw new AssertionError();});
-        assert !repeat.mayCheck(50, 1_830_050, 1_830_150, () -> false);
-        assert repeat.mayCheck(50, 1_830_050, 1_830_150, () -> true);
+        assert repeat.blockedAt(50, 1_830_049, 1_830_149, () -> {throw new AssertionError();}) == Interruption.STOPPED;
+        assert repeat.blockedAt(50, 1_830_050, 1_830_150, () -> false) == Interruption.BATTERY;
+        assert repeat.blockedAt(50, 1_830_050, 1_830_150, () -> true) == null;
         // At the repeat job's deadline, Android may relax constraints.
         // The app still checks the battery and counts from actual completion.
-        assert !repeat.mayCheck(50, 2_730_050, 2_730_150, () -> false);
-        assert !repeat.mayCheck(50, 2_730_050, 5_000_150, () -> true);
-        assert repeat.mayCheck(50, 2_730_050, 2_730_150, () -> true);
+        assert repeat.blockedAt(50, 2_730_050, 2_730_150, () -> false) == Interruption.BATTERY;
+        assert repeat.blockedAt(50, 2_730_050, 5_000_150, () -> true) == Interruption.STOPPED;
+        assert repeat.blockedAt(50, 2_730_050, 2_730_150, () -> true) == null;
         assert repeat.scheduleNext(2_730_051, 2_730_151);
         assert repeat.matches(50, 4_530_051);
         assert !repeat.scheduleNext(4_530_051, 4_530_151);
@@ -600,16 +639,17 @@ public class Check {
             java.nio.ByteBuffer.wrap(expected).putLong(8, 700);
             ByteArrayOutputStream workerPipe = new ByteArrayOutputStream();
             JobSocket socket = new JobSocket(frames(4096, 131072));
-            assert batch.worker(i).exchange(null, () -> {
+            assert batch.worker(i, 51, 151).exchange(null, () -> {
                 assert Arrays.equals(workerPipe.toByteArray(), expected);
                 return socket;
             }, pipe(new byte[]{10, 0, 0, 1}, 3000, requests), workerPipe);
             assert socket.isClosed();
         }
         linkedResponseLoss(batch, requests, target);
+        separateDeadlines(requests);
         batch.clear();
         assert Arrays.equals(batch.ticket, new byte[96]);
-        try { batch.worker(0); throw new AssertionError(); } catch (IllegalStateException expected) {}
+        try { batch.worker(0, 51, 151); throw new AssertionError(); } catch (IllegalStateException expected) {}
         for (byte[] invalid : new byte[][] {new byte[0], Arrays.copyOf(group, 95), Arrays.copyOf(group, 240),
                 java.nio.ByteBuffer.wrap(group.clone()).putLong(48, 101).array(),
                 java.nio.ByteBuffer.wrap(group.clone()).putLong(56, 150).array(),
@@ -700,12 +740,105 @@ public class Check {
         assert socket.sent.size() == 0;
     }
 
+    private static void separateDeadlines(byte[] requests) throws Exception {
+        // The first and third grants expire before the next scheduled pass.
+        long[] ends = {60_150, 4_000_150, 90_150, 6_000_150};
+        byte[] group = new byte[48 * ends.length];
+        for (int i = 0; i < ends.length; i++)
+            java.nio.ByteBuffer.wrap(group, 48 * i, 48).putLong(100).putLong(ends[i]).putLong(i + 1);
+        MailboxCheckService.LinkedGrant together = new MailboxCheckService.LinkedGrant(group, 50, 150);
+        assert together.mixedDeadlines() && together.authorize(50, 150);
+        assert !together.authorize(51, 151, true);
+        assert !together.scheduleNext(20_050, 20_150);
+        assert together.nextInbox(0, 60_050, 60_150) == 4;
+        assert Arrays.equals(together.ticket, new byte[group.length]);
+        MailboxCheckService.LinkedGrant late = new MailboxCheckService.LinkedGrant(group, 50, 150);
+        assert !late.authorize(40_050, 40_150, true);
+        assert late.deadline(1) == ends[0];
+        late.clear();
+        MailboxCheckService.LinkedGrant split = new MailboxCheckService.LinkedGrant(group, 50, 150);
+        assert split.authorize(50, 150, true);
+        assert Arrays.equals(split.ticket, group);
+        assert !split.authorize(51, 151, true);
+        assert split.remaining(50, 150) == 6_000_000;
+        assert split.scheduleNext(20_050, 20_150);
+        // Elapsed time alone can retire an inbox, as can wall time.
+        assert split.retireExpired(60_050, 20_150) == 30_000;
+        assert split.deadline(0) == 0 && split.deadline(2) == ends[2];
+        assert split.nextInbox(0, 60_051, 90_150) == 1;
+        assert split.nextInbox(2, 60_051, 90_150) == 3;
+        for (int i : new int[]{0, 2}) {
+            assert Arrays.equals(Arrays.copyOfRange(split.ticket, 48*i, 48*i+48), new byte[48]);
+            try { split.worker(i, 51, 151); throw new AssertionError("Expired ticket returned"); }
+            catch (IllegalStateException expired) {}
+        }
+        assert split.blockedAt(50, 1_820_050, 1_820_150, () -> true) == null;
+        assert split.blockedAt(50, 1_820_050, 1_820_150, () -> false) == Interruption.BATTERY;
+        ByteArrayOutputStream pipe = new ByteArrayOutputStream();
+        assert split.worker(1, 1_820_050, 1_820_150).exchange(null, () -> {
+            // At socket creation only the ticket has crossed the pipe.
+            assert Arrays.equals(pipe.toByteArray(), Arrays.copyOfRange(group, 48, 96));
+            return new JobSocket(frames(4096, 131072));
+        }, pipe(new byte[]{10, 0, 0, 1}, 3000, requests), pipe);
+        MailboxCheckService.LinkedPass alerts = new MailboxCheckService.LinkedPass(split);
+        assert alerts.accept(1, "copied", ends[1]) && alerts.accept(3, "empty", ends[3]);
+        assert alerts.alertDeadline() == ends[1];
+        assert split.remainingUntil(alerts.alertDeadline(), 4_000_050, 4_000_150) == 0;
+        assert split.nextInbox(0, 4_000_050, 4_000_150) == 3;
+        assert split.retireExpired(6_000_050, 6_000_150) == 0;
+        assert Arrays.equals(split.ticket, new byte[group.length]);
+        assert !split.scheduleNext(6_000_050, 6_000_150);
+        split.clear();
+
+        // The timer may cancel an in-flight worker before its callback,
+        // or the callback can see the deadline first after a device sleep.
+        for (boolean timerFirst : new boolean[]{false, true}) {
+            MailboxCheckService.LinkedGrant live = new MailboxCheckService.LinkedGrant(group, 50, 150);
+            assert live.authorize(50, 150, true);
+            MailboxCheckService.LinkedPass pass = new MailboxCheckService.LinkedPass(live);
+            long deadline = live.deadline(0);
+            // Moving the wall clock back cannot revive a retired ticket.
+            if (timerFirst) live.retireExpired(20_050, 60_150);
+            assert pass.completed(0, timerFirst ? null : "copied", deadline,
+                timerFirst ? 20_051 : 60_050, 20_151);
+            assert !pass.canRepeat() && pass.outcome() == null && pass.alertDeadline() == 0;
+            assert live.deadline(0) == 0 && live.nextInbox(1, 60_051, 60_151) == 1;
+            assert pass.completed(1, "empty", ends[1], 60_052, 60_152);
+            assert pass.canRepeat() && pass.outcome() == null;
+            assert pass.completed(2, "copied", ends[2], 60_053, 60_153);
+            assert "copied".equals(pass.outcome()) && pass.alertDeadline() == ends[2];
+            assert live.scheduleNext(60_054, 60_154);
+            assert live.nextInbox(0, 1_860_054, 1_860_154) == 1;
+            assert live.nextInbox(2, 1_860_054, 1_860_154) == 3;
+            live.clear();
+            assert !pass.completed(3, "copied", ends[3], 1_860_055, 1_860_155) && !pass.canRepeat();
+        }
+        MailboxCheckService.LinkedGrant active = new MailboxCheckService.LinkedGrant(group, 50, 150);
+        assert active.authorize(50, 150, true);
+        MailboxCheckService.LinkedPass failure = new MailboxCheckService.LinkedPass(active);
+        assert !failure.completed(0, null, ends[0], 60_049, 60_149) && !failure.canRepeat();
+        active.clear();
+        MailboxCheckService.LinkedGrant lost = new MailboxCheckService.LinkedGrant(group, 50, 150);
+        assert lost.authorize(50, 150, true);
+        MailboxCheckService.LinkedPass loss = new MailboxCheckService.LinkedPass(lost);
+        assert loss.completed(0, MailboxProcess.LINKED_RESPONSE_LOST, ends[0], 60_049, 60_149);
+        assert loss.completed(1, "copied", ends[1], 60_051, 60_151);
+        assert !loss.canRepeat() && !lost.scheduleNext(60_051, 60_151);
+        assert MailboxCheckService.takeInterruption(60_052) == Interruption.RESPONSE_LOST;
+        lost.clear();
+        MailboxCheckService.LinkedGrant common = new MailboxCheckService.LinkedGrant(group, 50, 150);
+        assert common.authorize(50, 150);
+        MailboxCheckService.LinkedPass ended = new MailboxCheckService.LinkedPass(common);
+        assert !ended.completed(0, null, ends[0], 60_050, 60_150) && !ended.canRepeat();
+        common.clear();
+    }
+
     private static void linkedResponseLoss(MailboxCheckService.LinkedGrant batch, byte[] requests,
                                            String target) throws Exception {
         byte[] ip = {10, 0, 0, 1};
         byte[] handshake = frames(4096);
         String lost = MailboxProcess.LINKED_RESPONSE_LOST;
-        assert batch.worker(0).parseResult(false, (lost + "\n").getBytes(StandardCharsets.US_ASCII)) == null;
+        assert batch.worker(0, 51, 151).parseResult(false, (lost + "\n").getBytes(StandardCharsets.US_ASCII)) == null;
         for (IOException error : new IOException[] {new EOFException(), new java.net.SocketException(),
                 new java.net.SocketTimeoutException()}) {
             JobSocket broken = new JobSocket(handshake) {
@@ -716,16 +849,16 @@ public class Check {
                 }
             };
             ByteArrayOutputStream input = new ByteArrayOutputStream();
-            assert !batch.worker(0).exchange(null, () -> broken, pipe(ip, 3000, requests), input);
+            assert !batch.worker(0, 51, 151).exchange(null, () -> broken, pipe(ip, 3000, requests), input);
             assert broken.isClosed() && Arrays.equals(broken.sent.toByteArray(), requests);
             assert input.size() == 48 + handshake.length;
         }
         byte[] truncated = Arrays.copyOf(frames(4096, 1024), handshake.length + 8);
         ByteArrayOutputStream partialPipe = new ByteArrayOutputStream();
-        assert !batch.worker(0).exchange(null, () -> new JobSocket(truncated),
+        assert !batch.worker(0, 51, 151).exchange(null, () -> new JobSocket(truncated),
             pipe(ip, 3000, requests), partialPipe);
         assert partialPipe.size() == 48 + handshake.length; // Never hand off a partial frame.
-        MailboxProcess cancelled = batch.worker(0);
+        MailboxProcess cancelled = batch.worker(0, 51, 151);
         JobSocket stopped = new JobSocket(handshake) {
             @Override public InputStream getInputStream() {
                 return new SequenceInputStream(replies, new InputStream() {
@@ -744,13 +877,13 @@ public class Check {
         // mailbox error must still abort rather than advancing to a sibling.
         for (byte[] replies : new byte[][] {new byte[0], frames(4096, 2048)}) {
             try {
-                batch.worker(0).exchange(null, () -> new JobSocket(replies),
+                batch.worker(0, 51, 151).exchange(null, () -> new JobSocket(replies),
                     pipe(ip, 3000, requests), new ByteArrayOutputStream());
                 throw new AssertionError("Invalid router exchange continued");
             } catch (IOException refused) {}
         }
         try {
-            batch.worker(0).exchange(null, () -> new JobSocket(handshake),
+            batch.worker(0, 51, 151).exchange(null, () -> new JobSocket(handshake),
                 pipe(ip, 3000, frames(1024)), new ByteArrayOutputStream());
             throw new AssertionError("Missing child request continued");
         } catch (IOException refused) {}
@@ -761,18 +894,116 @@ public class Check {
         } catch (EOFException refused) {}
         for (String result : new String[] {"copied", "waiting", "empty"}) {
             for (boolean first : new boolean[] {true, false}) {
-                MailboxCheckService.LinkedPass partial = new MailboxCheckService.LinkedPass();
-                assert partial.accept(first ? lost : result) && partial.accept(first ? result : lost);
+                MailboxCheckService.LinkedGrant original = new MailboxCheckService.LinkedGrant(batch.ticket, 50, 150);
+                MailboxCheckService.LinkedPass partial = new MailboxCheckService.LinkedPass(original);
+                assert partial.accept(0, first ? lost : result, 700) && partial.accept(1, first ? result : lost, 700);
                 assert !partial.canRepeat();
                 if ("empty".equals(result)) assert partial.outcome() == null;
                 else assert result.equals(partial.outcome());
             }
         }
-        MailboxCheckService.LinkedPass pass = new MailboxCheckService.LinkedPass();
-        assert pass.accept("empty") && pass.accept("empty") && pass.canRepeat();
+        MailboxCheckService.LinkedPass pass = new MailboxCheckService.LinkedPass(batch);
+        assert pass.accept(0, "empty", 700) && pass.accept(1, "empty", 700) && pass.canRepeat();
         assert "empty".equals(pass.outcome());
-        assert pass.accept("copied") && pass.canRepeat();
-        assert !pass.accept(null) && !pass.canRepeat() && "copied".equals(pass.outcome());
+        assert pass.accept(0, "copied", 700) && pass.canRepeat();
+        assert !pass.accept(1, null, 700) && !pass.canRepeat() && "copied".equals(pass.outcome());
+        continueOtherInboxes(lost);
+    }
+
+    private static void continueOtherInboxes(String lost) {
+        byte[] group = new byte[96];
+        java.nio.ByteBuffer.wrap(group).putLong(100).putLong(4_000_150).putLong(1);
+        java.nio.ByteBuffer.wrap(group, 48, 48).putLong(100).putLong(6_000_150).putLong(2);
+        MailboxCheckService.LinkedGrant defaults = new MailboxCheckService.LinkedGrant(group, 50, 150);
+        assert defaults.authorize(50, 150, true);
+        assert !defaults.authorize(51, 151, true, true);
+        MailboxCheckService.LinkedPass stopped = new MailboxCheckService.LinkedPass(defaults);
+        assert stopped.accept(0, lost, defaults.deadline(0));
+        assert stopped.accept(1, "copied", defaults.deadline(1));
+        assert "copied".equals(stopped.outcome()) && !stopped.canRepeat();
+        assert !defaults.scheduleNext(20_050, 20_150);
+        defaults.clear();
+        assert MailboxCheckService.takeInterruption(20_050) == Interruption.RESPONSE_LOST;
+        assert MailboxCheckService.takeInterruption(20_051) == null;
+        for (int dropped : new int[]{0, 1}) {
+            int other = 1 - dropped;
+            MailboxCheckService.LinkedGrant grant = new MailboxCheckService.LinkedGrant(group, 50, 150);
+            assert grant.authorize(50, 150, true, true);
+            MailboxCheckService.LinkedPass first = new MailboxCheckService.LinkedPass(grant);
+            for (int i = 0; i < 2; i++)
+                assert first.accept(i, i == dropped ? lost : "empty", grant.deadline(i));
+            assert first.outcome() == null && first.canRepeat();
+            assert Arrays.equals(Arrays.copyOfRange(grant.ticket, 48*dropped, 48*dropped+48), new byte[48]);
+            try { grant.worker(dropped, 51, 151); throw new AssertionError("Dropped inbox returned"); }
+            catch (IllegalStateException droppedKey) {}
+            assert grant.scheduleNext(20_050, 20_150);
+            assert grant.nextInbox(0, 1_820_050, 1_820_150) == other;
+            assert grant.nextInbox(other + 1, 1_820_050, 1_820_150) == 2;
+            MailboxCheckService.LinkedPass later = new MailboxCheckService.LinkedPass(grant);
+            assert later.accept(other, "empty", grant.deadline(other));
+            assert later.outcome() == null && later.canRepeat();
+            assert grant.scheduleNext(1_820_050, 1_820_150);
+            MailboxCheckService.LinkedPass alert = new MailboxCheckService.LinkedPass(grant);
+            assert alert.accept(other, "copied", grant.deadline(other));
+            assert "copied".equals(alert.outcome()) && alert.alertDeadline() == grant.deadline(other);
+            assert grant.scheduleNext(3_620_050, 3_620_150) == (other == 1);
+            grant.clear();
+        }
+        MailboxCheckService.LinkedGrant aborted = new MailboxCheckService.LinkedGrant(group, 50, 150);
+        assert aborted.authorize(50, 150, true, true);
+        MailboxCheckService.LinkedPass fatal = new MailboxCheckService.LinkedPass(aborted);
+        assert fatal.accept(0, "copied", aborted.deadline(0));
+        assert !fatal.accept(1, null, aborted.deadline(1)) && !fatal.canRepeat();
+        assert "copied".equals(fatal.outcome()) && fatal.alertDeadline() == aborted.deadline(0);
+        aborted.clear();
+        MailboxCheckService.LinkedGrant grant = new MailboxCheckService.LinkedGrant(group, 50, 150);
+        assert grant.authorize(50, 150, false, true);
+        assert grant.deadline(1) == 4_000_150;
+        MailboxCheckService.LinkedPass none = new MailboxCheckService.LinkedPass(grant);
+        assert none.accept(0, lost, grant.deadline(0)) && none.accept(1, lost, grant.deadline(1));
+        assert !none.canRepeat() && !grant.scheduleNext(20_050, 20_150);
+        assert Arrays.equals(grant.ticket, new byte[96]);
+        assert MailboxCheckService.takeInterruption(4_000_050) == null;
+
+        // Job cancellation leaves a short-lived anonymous warning, never
+        // a valid worker key. Both elapsed and wall-clock bounds apply.
+        MailboxCheckService.LinkedGrant cancelled = new MailboxCheckService.LinkedGrant(group, 50, 150);
+        cancelled.recordInterruption(51, 151, Interruption.STOPPED);
+        assert MailboxCheckService.takeInterruption(52) == null;
+        assert cancelled.authorize(52, 152);
+        cancelled.recordInterruption(20_052, 20_152, Interruption.STOPPED);
+        cancelled.clear();
+        assert Arrays.equals(cancelled.ticket, new byte[96]);
+        assert MailboxCheckService.takeInterruption(20_053) == Interruption.STOPPED;
+        cancelled.recordInterruption(20_054, 20_154, Interruption.STOPPED);
+        assert MailboxCheckService.takeInterruption(20_055) == null;
+        MailboxCheckService.LinkedGrant ending = new MailboxCheckService.LinkedGrant(group, 50, 150);
+        assert ending.authorize(52, 152);
+        ending.recordInterruption(20_052, 4_000_148, Interruption.STOPPED);
+        assert MailboxCheckService.takeInterruption(20_054) == null;
+        ending.recordInterruption(4_000_050, 20_152, Interruption.STOPPED);
+        assert MailboxCheckService.takeInterruption(4_000_051) == null;
+        ending.clear();
+        assert MailboxCheckService.systemInterruption(
+            android.app.job.JobParameters.STOP_REASON_CONSTRAINT_CONNECTIVITY) == Interruption.WIFI;
+        assert MailboxCheckService.systemInterruption(
+            android.app.job.JobParameters.STOP_REASON_CONSTRAINT_BATTERY_NOT_LOW) == Interruption.BATTERY;
+        assert MailboxCheckService.systemInterruption(
+            android.app.job.JobParameters.STOP_REASON_TIMEOUT) == Interruption.STOPPED;
+        // A stopped repeat check gives one local explanation, never an
+        // extension of the grant, even after an earlier response was lost.
+        for (Interruption cause : new Interruption[]{Interruption.WIFI, Interruption.BATTERY,
+                Interruption.NOTIFICATIONS}) {
+            MailboxCheckService.LinkedGrant denied = new MailboxCheckService.LinkedGrant(group, 50, 150);
+            assert denied.authorize(50, 150, true, true);
+            denied.dropInbox(0);
+            assert denied.scheduleNext(20_050, 20_150);
+            denied.recordInterruption(1_820_050, 1_820_150, cause);
+            denied.clear();
+            assert MailboxCheckService.takeInterruption(1_820_051) == cause;
+            assert MailboxCheckService.takeInterruption(1_820_052) == null;
+            assert !denied.scheduleNext(1_820_053, 1_820_153);
+        }
     }
 
     private static void pickerDrafts() {
@@ -837,6 +1068,24 @@ public class Check {
         String body = String.join("", java.util.Collections.nCopies(171, "a"));
         String account = "WBG0:" + body.substring(0, 42) + "A";
         assert !LinkScanner.matches(account, NativeRequest.ACCOUNT);
+        String contactCode = "WBG-INBOX-CONTACT-1:" + account;
+        String group = "WBG-INBOX-CONTACTS-1:" + account;
+        String pair = group + "," + account.replace('a', 'b');
+        String four = pair + "," + account.replace('a', 'c') + "," + account.replace('a', 'd');
+        String find = "WBG-FIND-CONTACTS-1:" + account;
+        String findFour = four.replace("WBG-INBOX-CONTACTS-1:", "WBG-FIND-CONTACTS-1:");
+        for (String code : new String[]{decodeTestQr(pair), decodeTestQr(four), decodeTestQr(find), decodeTestQr(findFour)})
+            for (NativeRequest action : NativeRequest.values())
+                assert LinkScanner.matches(code, action) == (action == NativeRequest.CONTACT);
+        for (String bad : new String[]{find + "," + account, find + "\n", findFour + "," + account.replace('a', 'e'),
+                group, pair + "," + account, pair + "\n", pair + ",10.0.2.2:123",
+                four + "," + account.replace('a', 'e'), pair.substring(0, pair.length() - 1) + "B"})
+            assert !LinkScanner.matches(bad, NativeRequest.CONTACT);
+        for (NativeRequest action : NativeRequest.values())
+            assert LinkScanner.matches(contactCode, action) == (action == NativeRequest.CONTACT);
+        assert !LinkScanner.matches(account, NativeRequest.CONTACT);
+        assert !LinkScanner.matches(contactCode + "\n", NativeRequest.CONTACT);
+        assert !LinkScanner.matches(contactCode.substring(0, contactCode.length() - 1) + "B", NativeRequest.CONTACT);
         assert !LinkScanner.matches("WBG-LINK-ACCOUNT-1:" + account.replace('A', 'B'), NativeRequest.ACCOUNT);
         String pin = "#" + body.substring(0, 42) + "A";
         for (String address : new String[]{"192.168.1.8:65535", "10.0.2.2:123", "172.31.0.1:1", "127.0.0.1:123"}) {
@@ -849,11 +1098,31 @@ public class Check {
             assert !LinkScanner.matches(address + pin, NativeRequest.ROUTER);
         for (String malformed : new String[]{pin + "\n", pin + "?key", pin.replace('A', 'B'), pin.replace('a', 'A')})
             assert !LinkScanner.matches("10.0.2.2:123" + malformed, NativeRequest.ROUTER);
-        for (NativeRequest kind : new NativeRequest[]{NativeRequest.APPROVAL, NativeRequest.REVOCATION, NativeRequest.ACCOUNT}) {
-            String code = kind == NativeRequest.ACCOUNT ? "WBG-LINK-ACCOUNT-1:" + account :
+        String request = "WBG-REQUEST-1:" + body + "0123456789Q";
+        assert !LinkScanner.matches(request.replace('Q', 'B'), NativeRequest.DEVICE_REQUEST);
+        assert !LinkScanner.matches(body.substring(0, 64), NativeRequest.DEVICE_ID);
+        String update = (body + body).substring(0, 224);
+        String continuation = (body + body).substring(0, 266);
+        assert !LinkScanner.matches("WBG-SHARED-CHATS-1:" + update, NativeRequest.UPDATE_REQUEST);
+        assert !LinkScanner.matches("WBG-CATCHUP-1:" + continuation + "B", NativeRequest.UPDATE_REQUEST);
+        for (String code : new String[]{"WBG-HISTORY-2:" + update, "WBG-CATCHUP-1:" + continuation + "0",
+                "WBG-SHARED-CHATS-1:" + update}) {
+            String result = decodeTestQr(code);
+            for (NativeRequest action : NativeRequest.values())
+                assert LinkScanner.matches(result, action) ==
+                    ((action == NativeRequest.UPDATE_REQUEST && !code.startsWith("WBG-SHARED-CHATS-1:"))
+                    || (action == NativeRequest.SHARE_REQUEST && !code.startsWith("WBG-HISTORY-2:")));
+            assert !LinkScanner.matches(result + "a", NativeRequest.UPDATE_REQUEST);
+            assert !LinkScanner.matches(result + "a", NativeRequest.SHARE_REQUEST);
+        }
+        for (NativeRequest kind : new NativeRequest[]{NativeRequest.APPROVAL, NativeRequest.REVOCATION,
+                NativeRequest.ACCOUNT, NativeRequest.DEVICE_REQUEST, NativeRequest.DEVICE_ID}) {
+            String code = kind == NativeRequest.DEVICE_REQUEST ? request :
+                kind == NativeRequest.DEVICE_ID ? "WBG-LINK-DEVICE-1:" + body.substring(0, 64) :
+                kind == NativeRequest.ACCOUNT ? "WBG-LINK-ACCOUNT-1:" + account :
                 kind == NativeRequest.REVOCATION ? "WBG-REVOKED-1:" + body : "WBG-APPROVAL-2:" + body + "." + body.substring(0, 43);
             String result = decodeTestQr(code);
-            rejectCopy(new LinkScanner.CopyScan(), result);
+            rejectCopy(LinkScanner.CopyScan.forRequest(NativeRequest.COPY), result);
             for (NativeRequest action : NativeRequest.values())
                 assert LinkScanner.matches(result, action) == (action == kind);
             assert !LinkScanner.matches(result + "\n", kind);
@@ -868,7 +1137,7 @@ public class Check {
         new java.util.Random(327).nextBytes(wire);
         java.util.Base64.Encoder encoder = java.util.Base64.getUrlEncoder().withoutPadding();
         String single = prefix + encoder.encodeToString(Arrays.copyOf(wire, 1024));
-        LinkScanner.CopyScan scan = new LinkScanner.CopyScan();
+        LinkScanner.CopyScan scan = LinkScanner.CopyScan.forRequest(NativeRequest.COPY);
         assert single.equals(scan.accept(decodeTestQr(single)));
         for (NativeRequest action : NativeRequest.values()) assert !LinkScanner.matches(single, action);
         rejectCopy(scan, single + "a");
@@ -887,6 +1156,119 @@ public class Check {
         assert scan.accept(parts[3]) == null && scan.accept(parts[1]) == null && scan.missing() == 3;
         assert full.equals(scan.accept(parts[2]));
         scan.clear();
+        LinkScanner.CopyScan inbox = LinkScanner.CopyScan.forRequest(NativeRequest.INBOX_REQUEST);
+        String inboxPrefix = "WBG-INBOX-REQUEST-1:";
+        String small = inboxPrefix + encoder.encodeToString(Arrays.copyOf(wire, 1024));
+        assert small.equals(inbox.accept(decodeTestQr(small)));
+        rejectCopy(inbox, single);
+        rejectCopy(scan, small);
+        rejectCopy(inbox, parts[0]);
+        String requestCode = inboxPrefix + payload;
+        byte[] requestHash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(requestCode.getBytes(StandardCharsets.US_ASCII));
+        String digest = String.format(Locale.ROOT, "%064x", new java.math.BigInteger(1, requestHash));
+        String[] requestParts = new String[4];
+        for (int i = 0; i < 4; i++) {
+            requestParts[i] = decodeTestQr("WBG-INBOX-PART-1:" + digest + ":" + (i+1) + ":" +
+                payload.substring(1366*i, Math.min(1366*(i+1), payload.length())));
+        }
+        rejectCopy(scan, requestParts[0]);
+        assert inbox.accept(requestParts[2]) == null;
+        rejectCopy(inbox, requestParts[1].replace(digest, id));
+        inbox.clear();
+        for (int index : new int[]{3, 1, 1, 2}) assert inbox.accept(requestParts[index]) == null;
+        assert requestCode.equals(inbox.accept(requestParts[0]));
+        inbox.clear();
+        LinkScanner.CopyScan grant = LinkScanner.CopyScan.forRequest(NativeRequest.INBOX_APPROVAL);
+        String grantPrefix = "WBG-INBOX-APPROVAL-1:";
+        String shortGrant = grantPrefix + encoder.encodeToString(Arrays.copyOf(wire, 1024));
+        assert shortGrant.equals(grant.accept(decodeTestQr(shortGrant)));
+        rejectCopy(inbox, shortGrant);
+        rejectCopy(grant, small);
+        rejectCopy(grant, requestParts[0]);
+        String grantCode = grantPrefix + payload;
+        byte[] grantHash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(grantCode.getBytes(StandardCharsets.US_ASCII));
+        String grantId = String.format(Locale.ROOT, "%064x", new java.math.BigInteger(1, grantHash));
+        String[] grantParts = new String[4];
+        for (int i = 0; i < 4; i++) {
+            grantParts[i] = decodeTestQr("WBG-INBOX-APPROVAL-PART-1:" + grantId + ":" + (i+1) + ":" +
+                payload.substring(1366*i, Math.min(1366*(i+1), payload.length())));
+        }
+        rejectCopy(inbox, grantParts[0]);
+        rejectCopy(grant, grantParts[0].replace("PART-1:", "PART-2:"));
+        assert grant.accept(grantParts[2]) == null;
+        rejectCopy(grant, grantParts[0].replace(grantId, digest));
+        grant.clear();
+        for (int index : new int[]{2, 2, 3, 0}) assert grant.accept(grantParts[index]) == null;
+        assert grantCode.equals(grant.accept(grantParts[1]));
+        grant.clear();
+        LinkScanner.CopyScan confirmation = LinkScanner.CopyScan.forRequest(NativeRequest.INBOX_CONFIRMATION);
+        String confirmationPrefix = "WBG-INBOX-CONFIRMATION-1:";
+        String shortConfirmation = confirmationPrefix + encoder.encodeToString(Arrays.copyOf(wire, 1024));
+        assert shortConfirmation.equals(confirmation.accept(decodeTestQr(shortConfirmation)));
+        rejectCopy(grant, shortConfirmation);
+        rejectCopy(confirmation, shortGrant);
+        rejectCopy(confirmation, requestParts[0]);
+        String confirmationCode = confirmationPrefix + payload;
+        byte[] confirmationHash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(confirmationCode.getBytes(StandardCharsets.US_ASCII));
+        String confirmationId = String.format(Locale.ROOT, "%064x", new java.math.BigInteger(1, confirmationHash));
+        String[] confirmationParts = new String[4];
+        for (int i = 0; i < 4; i++) {
+            confirmationParts[i] = decodeTestQr("WBG-INBOX-CONFIRMATION-PART-1:" + confirmationId + ":" + (i+1) + ":" +
+                payload.substring(1366*i, Math.min(1366*(i+1), payload.length())));
+        }
+        assert confirmation.accept(confirmationParts[2]) == null;
+        rejectCopy(confirmation, grantParts[0]);
+        confirmation.clear();
+        for (int index : new int[]{3, 1, 3, 0}) assert confirmation.accept(confirmationParts[index]) == null;
+        assert confirmationCode.equals(confirmation.accept(confirmationParts[2]));
+        confirmation.clear();
+        LinkScanner.CopyScan stop = LinkScanner.CopyScan.forRequest(NativeRequest.INBOX_STOP);
+        String stopPrefix = "WBG-INBOX-STOP-1:";
+        String shortStop = stopPrefix + encoder.encodeToString(Arrays.copyOf(wire, 1024));
+        assert shortStop.equals(stop.accept(decodeTestQr(shortStop)));
+        rejectCopy(confirmation, shortStop);
+        rejectCopy(stop, shortConfirmation);
+        rejectCopy(stop, grantParts[0]);
+        String stopCode = stopPrefix + payload;
+        byte[] stopHash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(stopCode.getBytes(StandardCharsets.US_ASCII));
+        String stopId = String.format(Locale.ROOT, "%064x", new java.math.BigInteger(1, stopHash));
+        for (int index : new int[]{3, 0, 3, 2, 1}) {
+            String part = decodeTestQr("WBG-INBOX-STOP-PART-1:" + stopId + ":" + (index+1) + ":" +
+                payload.substring(1366*index, Math.min(1366*(index+1), payload.length())));
+            rejectCopy(confirmation, part);
+            assert Objects.equals(stop.accept(part), index == 1 ? stopCode : null);
+        }
+        stop.clear();
+        NativeRequest[] offline = {NativeRequest.OFFLINE_REQUEST, NativeRequest.OFFLINE_APPROVAL, NativeRequest.OFFLINE_TEXT};
+        for (NativeRequest action : offline) {
+            String label = "WBG-" + action.name().replace('_', '-') + "-";
+            LinkScanner.CopyScan camera = LinkScanner.CopyScan.forRequest(action);
+            String shortCode = label + "1:" + encoder.encodeToString(Arrays.copyOf(wire, 1024));
+            assert shortCode.equals(camera.accept(decodeTestQr(shortCode)));
+            for (NativeRequest other : offline) if (action != other)
+                rejectCopy(LinkScanner.CopyScan.forRequest(other), shortCode);
+            rejectCopy(camera, single);
+            rejectCopy(camera, small);
+            rejectCopy(camera, requestParts[0]);
+            rejectCopy(inbox, shortCode);
+            rejectCopy(scan, shortCode);
+            String sealed = label + "1:" + payload;
+            String tag = String.format(Locale.ROOT, "%064x", new java.math.BigInteger(1,
+                java.security.MessageDigest.getInstance("SHA-256").digest(sealed.getBytes(StandardCharsets.US_ASCII))));
+            String[] frames = new String[4];
+            for (int i = 0; i < 4; i++)
+                frames[i] = decodeTestQr(label + "PART-1:" + tag + ":" + (i+1) + ":" +
+                    payload.substring(1366*i, Math.min(1366*(i+1), payload.length())));
+            assert camera.accept(frames[2]) == null;
+            rejectCopy(camera, frames[1].replace(tag, digest));
+            camera.clear();
+            for (int part : new int[]{2, 0, 2, 3}) assert camera.accept(frames[part]) == null;
+            assert sealed.equals(camera.accept(frames[1]));
+        }
         assert scan.accept(parts[0]) == null;
         rejectCopy(scan, single);
         rejectCopy(scan, parts[1].replace(id, new StringBuilder(id).reverse().toString()));
@@ -1004,6 +1386,14 @@ public class Check {
         assert !MailboxCheckService.current(10, 11, 0, 0);
         assert !MailboxCheckService.current(10, 9, 23, 23);
         assert !MailboxCheckService.current(10, 10 + MailboxCheckService.LIFETIME, 23, 23);
+        assert !NativeRequest.LINKED_ALERTS.supportsSession(false, 35);
+        assert !NativeRequest.LINKED_ALERTS.supportsSession(true, 27);
+        assert NativeRequest.LINKED_ALERTS.supportsSession(true, 28);
+        assert NativeRequest.PREPARE_CAMERA.supportsSession(false, 26);
+        assert NativeRequest.PREPARE_CAMERA.allowed(true, true, true, false, "GET", "/android/prepare-camera", null, null);
+        assert !NativeRequest.PREPARE_CAMERA.allowed(true, true, true, false, "GET", NativeRequest.APPROVAL.path, null, null);
+        assert !NativeRequest.APPROVAL.allowed(true, true, true, false, "GET", NativeRequest.PREPARE_CAMERA.path, null, null);
+        assert !NativeRequest.LINKED_ALERTS.allowed(true, true, true, false, "GET", NativeRequest.MAILBOX.path, null, null);
         for (NativeRequest request : NativeRequest.values()) {
             String path = request.path;
             assert request.allowed(true, true, true, false, "GET", path, null, null);

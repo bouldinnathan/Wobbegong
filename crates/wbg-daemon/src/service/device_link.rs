@@ -8,10 +8,16 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use wbg_crypto::AccountId;
 use wbg_overlay::SealedEnvelope;
-use wbg_vault::vault::device_link::{LinkRequest, LinkState, history::History};
+use wbg_vault::vault::device_link::{
+    LinkRequest, LinkState,
+    chat::inbox::{PendingRenewal, SavedInbox},
+    history::{History, PendingUpdate},
+};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 type RouterPolicy = fn(&std::path::Path, &str) -> Result<wbg_overlay::RouteHop>;
+#[cfg(feature = "android-inbox-lab")]
+type LabRouter = fn(&std::path::Path) -> Result<wbg_overlay::RouteHop>;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ResumePage {
@@ -20,7 +26,9 @@ pub(crate) enum ResumePage {
     OnlyUnread,
     OnlyLinkedReplies,
     OnlyActivity,
+    OnlyQueue,
     LastChat,
+    PendingUpdate,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -59,6 +67,10 @@ pub(crate) enum DeviceLink {
         request_sync: Option<InitialHistory>,
         #[serde(default)]
         history_consent: bool,
+        #[cfg(feature = "android-inbox-lab")]
+        #[serde(skip)]
+        #[zeroize(skip)]
+        lab_router: Option<LabRouter>,
     },
     Approve {
         passphrase: String,
@@ -67,6 +79,12 @@ pub(crate) enum DeviceLink {
         account: String,
         #[serde(default)]
         name: String,
+    },
+    ReopenApproval {
+        passphrase: String,
+        device: String,
+        account: String,
+        expires_at: u64,
     },
     Rename {
         passphrase: String,
@@ -133,6 +151,13 @@ pub(crate) enum DeviceLink {
         #[serde(default)]
         include_inbox: bool,
     },
+    HistorySearch {
+        passphrase: String,
+        contact: String,
+        query: String,
+        #[serde(default)]
+        offset: u64,
+    },
     HistoryShow {
         passphrase: String,
         contact: Option<String>,
@@ -147,6 +172,23 @@ pub(crate) enum DeviceLink {
         #[serde(default)]
         first_activity: bool,
     },
+    NameInbox {
+        passphrase: String,
+        account: String,
+        device: String,
+        contact: String,
+        expires_at: u64,
+        name: String,
+    },
+    HistoryName {
+        passphrase: String,
+        account: String,
+        device: String,
+        contact: String,
+        expected: String,
+        was_local: bool,
+        name: String,
+    },
     HistoryForget {
         passphrase: String,
         contact: String,
@@ -154,6 +196,16 @@ pub(crate) enum DeviceLink {
     },
     RosterShow {
         passphrase: String,
+    },
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    RouterInvitation {
+        account: String,
+        router: String,
+    },
+    PendingNotices {
+        account: String,
+        device: String,
+        after: Option<String>,
     },
     List {},
 }
@@ -164,25 +216,62 @@ pub(super) fn history_code(wire: &[u8]) -> String {
     format!("{HISTORY_PREFIX}{}", URL_SAFE_NO_PAD.encode(wire))
 }
 
+pub(super) fn inbox_request_qrs(code: &str) -> Option<Vec<Vec<String>>> {
+    inbox_qrs(code, "INBOX-REQUEST", "INBOX")
+}
+
+pub(super) fn inbox_approval_qrs(code: &str) -> Option<Vec<Vec<String>>> {
+    inbox_qrs(code, "INBOX-APPROVAL", "INBOX-APPROVAL")
+}
+
+pub(super) fn inbox_confirmation_qrs(code: &str) -> Option<Vec<Vec<String>>> {
+    inbox_qrs(code, "INBOX-CONFIRMATION", "INBOX-CONFIRMATION")
+}
+
+pub(super) fn inbox_stop_qrs(code: &str) -> Option<Vec<Vec<String>>> {
+    inbox_qrs(code, "INBOX-STOP", "INBOX-STOP")
+}
+
+// Requests predate the qualified frame labels. Keep their existing format.
+fn inbox_qrs(code: &str, kind: &str, frames: &str) -> Option<Vec<Vec<String>>> {
+    let body = code.strip_prefix("WBG-DEVICE-TEXT-1:")?;
+    if !matches!(body.len(), 1366 | 5462) {
+        return None;
+    }
+    transfer_qrs(&format!("WBG-{kind}-1:{body}"), body, frames)
+}
+
+// The camera label selects a form. It conveys no authority and never
+// replaces the vault's checks on the original sealed device packet.
+pub(crate) fn offline_qrs(code: &str, kind: &str) -> Option<Vec<Vec<String>>> {
+    let body = code.strip_prefix("WBG-DEVICE-TEXT-1:")?;
+    let label = format!("OFFLINE-{kind}");
+    transfer_qrs(&format!("WBG-{label}-1:{body}"), body, &label)
+}
+
 // Limit a camera exchange to 16 frames. Preserve the original 4-part
 // format so an older scanner can never mistake a larger copy for it.
 // Keep the ordinary encrypted copy usable even if rendering a QR fails.
 pub(super) fn history_qrs(code: &str) -> Option<Vec<Vec<String>>> {
-    use sha2::{Digest, Sha256};
     let body = code.strip_prefix(HISTORY_PREFIX)?;
+    transfer_qrs(code, body, "HISTORY")
+}
+
+fn transfer_qrs(code: &str, body: &str, kind: &str) -> Option<Vec<Vec<String>>> {
+    use sha2::{Digest, Sha256};
     match body.len() {
         1366 => Some(vec![qr(code).ok()?]),
         5462 | 21846 => {
             let version = if body.len() == 5462 { 1 } else { 2 };
-            // Group frames by the complete encrypted code. The vault still
-            // authenticates the copy against the requesting device on import.
+            // Group frames by the complete, purpose-specific transfer code.
+            // Only the vault can authenticate the underlying envelope.
             let id = hex::encode(Sha256::digest(code.as_bytes()));
             body.as_bytes()
                 .chunks(1366)
                 .enumerate()
                 .map(|(i, part)| {
                     let text = std::str::from_utf8(part).ok()?;
-                    qr(&format!("WBG-HISTORY-PART-{version}:{id}:{}:{text}", i + 1)).ok()
+                    qr(&format!("WBG-{kind}-PART-{version}:{id}:{}:{text}", i + 1)).ok()
                 })
                 .collect()
         }
@@ -277,7 +366,25 @@ fn owner_action(rt: &super::UnlockedRuntime, action: &DeviceLink, key: &[u8; 32]
                 unix_ms() / 1000,
                 name,
             )?;
-            Ok(json!({"approval": proof, "account": rt.account_id_str, "qr": qr(&proof)?}))
+            Ok(
+                json!({"approval": proof, "account": rt.account_id_str, "qr": qr(&proof)?,
+                "expires_at": req.expires_at()?}),
+            )
+        }
+        DeviceLink::ReopenApproval { expires_at, .. } => {
+            if rt.roster().managed() {
+                return Err(invalid());
+            }
+            let proof = rt.vault.reopen_device_approval(
+                &rt.identity,
+                key,
+                *expires_at,
+                unix_ms() / 1000,
+            )?;
+            Ok(
+                json!({"approval": proof, "account": rt.account_id_str, "qr": qr(&proof)?,
+                "expires_at": expires_at}),
+            )
         }
         DeviceLink::Rename { expected, name, .. } => {
             rt.vault.set_device_name(key, expected, name)?;
@@ -295,7 +402,30 @@ fn owner_action(rt: &super::UnlockedRuntime, action: &DeviceLink, key: &[u8; 32]
     }
 }
 
+#[cfg(feature = "android-inbox-lab")]
+fn phone_confirmation(body: &[u8], lookup: LabRouter) -> Result<DeviceLink> {
+    if body.len() > 24 * 1024 {
+        return Err(DaemonError::PayloadTooLarge);
+    }
+    let mut action: DeviceLink = serde_json::from_slice(body).map_err(|_| invalid())?;
+    let DeviceLink::Finish { lab_router, .. } = &mut action else {
+        return Err(invalid());
+    };
+    *lab_router = Some(lookup);
+    Ok(action)
+}
+
 impl DaemonCore {
+    #[cfg(feature = "android-inbox-lab")]
+    pub(crate) async fn mobile_finish_link(&self, body: &[u8]) -> Result<Value> {
+        let generation = *self.vault_lock_generation.borrow();
+        if self.mobile_device_text_mode().await != Some("setup") {
+            return Err(invalid());
+        }
+        let action = phone_confirmation(body, super::network::linked_mail_router)?;
+        self.device_link(action, Some(generation)).await
+    }
+
     pub(crate) async fn device_link(
         &self,
         mut action: DeviceLink,
@@ -306,7 +436,60 @@ impl DaemonCore {
             return Err(DaemonError::VaultLocked);
         }
         match &mut action {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            DeviceLink::RouterInvitation { account, router } => {
+                // Read only. Never dial or save an address supplied by the UI.
+                let phone = self.config.mobile_media_controls;
+                if phone {
+                    if !self.network.relay_only()
+                        || self.mobile_device_text_mode().await != Some("phone_owner")
+                    {
+                        return Err(invalid());
+                    }
+                } else {
+                    #[cfg(target_os = "linux")]
+                    if paired.is_none()
+                        || self.desktop_inbox_mode(generation).await != Some("desktop_account")
+                    {
+                        return Err(invalid());
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    return Err(invalid());
+                }
+                let _pins = self.relay_pins.read().await;
+                let dir = &self.config.data_dir;
+                let hop = if phone {
+                    self.network.phone_owner_router(dir, router)?
+                } else {
+                    #[cfg(target_os = "linux")]
+                    {
+                        self.network.desktop_invitation_router(dir, router)?
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    return Err(invalid());
+                };
+                if self.overlay.live_relay_recommendation(&hop).await != Some(false) {
+                    return Err(DaemonError::RelayKeyMismatch);
+                }
+                let guard = self.unlocked.lock().await;
+                let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+                if generation != *self.vault_lock_generation.borrow()
+                    || rt.account_id_str != *account
+                    || rt.roster().managed()
+                    || *self.shutdown_tx.borrow()
+                {
+                    return Err(DaemonError::VaultLocked);
+                }
+                // Keep the address separate from account and contact transfers.
+                Ok(json!({"router_qr":qr(&hop.to_peer_spec())?}))
+            }
             DeviceLink::Approve {
+                passphrase,
+                device,
+                account,
+                ..
+            }
+            | DeviceLink::ReopenApproval {
                 passphrase,
                 device,
                 account,
@@ -352,6 +535,24 @@ impl DaemonCore {
                     self.outbox_notify.notify_one();
                 }
                 Ok(result)
+            }
+            DeviceLink::PendingNotices {
+                account,
+                device,
+                after,
+            } => {
+                let guard = self.unlocked.lock().await;
+                let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+                if generation != *self.vault_lock_generation.borrow()
+                    || rt.account_id_str != *account
+                {
+                    return Err(DaemonError::VaultLocked);
+                }
+                let mut key = [0; 32];
+                hex::decode_to_slice(device.as_bytes(), &mut key).map_err(|_| invalid())?;
+                let (contacts, more) =
+                    rt.vault.pending_notice_recipients(&key, after.as_deref())?;
+                Ok(json!({"account":account, "device":device, "contacts":contacts, "more":more}))
             }
             DeviceLink::List {} => {
                 let guard = self.unlocked.lock().await;
@@ -399,11 +600,24 @@ impl DaemonCore {
                 // Read the expected account directly from the unlocked vault.
                 // Never derive the comparison code from an enrollment proof.
                 let account = &rt.account_id_str;
-                Ok(json!({
+                let mut list = json!({
                     "devices": devices, "revoked": revoked, "paused": paused, "names": names,
                     "pending_notice_contacts": pending,
                     "account": account, "account_qr": qr(&format!("WBG-LINK-ACCOUNT-1:{account}"))?,
-                }))
+                });
+                // A missing recovery hint must never hide the revocation controls.
+                if !rt.roster().managed()
+                    && let Ok(deadlines) = rt.vault.device_approval_deadlines(unix_ms() / 1000)
+                    && !deadlines.is_empty()
+                {
+                    list["approval_deadlines"] = json!(
+                        deadlines
+                            .into_iter()
+                            .map(|(id, until)| (hex::encode(id), until))
+                            .collect::<std::collections::BTreeMap<_, _>>()
+                    );
+                }
+                Ok(list)
             }
             _ => {
                 // Hold this through SQLCipher setup even if the HTTP client disconnects.
@@ -518,15 +732,18 @@ fn initial_history_request(db: &VaultDb, scope: InitialHistory) -> Result<Value>
     prepared_request(db, code, now)
 }
 
+fn reopened_update(pending: PendingUpdate) -> Result<Value> {
+    Ok(json!({
+        "request": pending.code, "qr": qr(&pending.code)?,
+        "contact": pending.contact, "expires_at": pending.expires_at
+    }))
+}
+
 fn target_history(db: &VaultDb, action: &DeviceLink) -> Result<Value> {
     match action {
         DeviceLink::HistoryRequest { .. } => recent_copy_request(db),
         DeviceLink::HistoryResume { .. } => {
-            let pending = db.pending_linked_update(unix_ms() / 1000)?;
-            Ok(json!({
-                "request": pending.code, "qr": qr(&pending.code)?,
-                "contact": pending.contact, "expires_at": pending.expires_at
-            }))
+            reopened_update(db.pending_linked_update(unix_ms() / 1000)?)
         }
         DeviceLink::HistorySharedRequest { consent: true, .. } => {
             initial_history_request(db, InitialHistory::Group)
@@ -543,6 +760,18 @@ fn target_history(db: &VaultDb, action: &DeviceLink) -> Result<Value> {
         } => {
             let now = unix_ms() / 1000;
             prepared_request(db, db.request_linked_catchup(Some(contact), now)?, now)
+        }
+        DeviceLink::HistorySearch {
+            contact,
+            query,
+            offset,
+            ..
+        } => {
+            let page = db.search_linked_history(contact, query, *offset)?;
+            Ok(json!({
+                "matches":page.history, "offset":page.offset,
+                "other_device_positions":page.other_device_positions
+            }))
         }
         DeviceLink::HistoryShow {
             contact,
@@ -587,6 +816,36 @@ fn target_history(db: &VaultDb, action: &DeviceLink) -> Result<Value> {
             }
             saved_chat_details(db, &history.contact, *include_inbox, &[], &mut value)?;
             Ok(value)
+        }
+        DeviceLink::NameInbox {
+            account,
+            device,
+            contact,
+            expires_at,
+            name,
+            ..
+        } => {
+            db.name_linked_inbox(
+                account,
+                device,
+                contact,
+                *expires_at,
+                name,
+                unix_ms() / 1000,
+            )?;
+            Ok(json!({"contacts":db.linked_contacts()?}))
+        }
+        DeviceLink::HistoryName {
+            account,
+            device,
+            contact,
+            expected,
+            was_local,
+            name,
+            ..
+        } => {
+            db.name_linked_contact(account, device, contact, expected, *was_local, name)?;
+            Ok(json!({"contacts":db.linked_contacts()?}))
         }
         DeviceLink::HistoryForget {
             contact,
@@ -638,6 +897,25 @@ fn target_history(db: &VaultDb, action: &DeviceLink) -> Result<Value> {
             if update.histories.is_empty() && (update.contacts_only != 0 || update.kept_names != 0)
             {
                 value["contacts"] = json!(db.linked_contacts()?);
+                if *include_inbox && !update.copied_contacts.is_empty() {
+                    // A directory may contain older contacts with identical names.
+                    // Only offer IDs from this transfer, never inferred matches.
+                    let now = unix_ms() / 1000;
+                    let eligible: Vec<_> = update
+                        .copied_contacts
+                        .iter()
+                        .filter(|id| {
+                            matches!(db.saved_inbox(id, now), Ok(SavedInbox::Unconfigured))
+                                && matches!(db.history_sync_configured(id), Ok(false))
+                        })
+                        .collect();
+                    if update.contacts_only > 1 && !eligible.is_empty() {
+                        value["setup_contacts"] = json!(eligible);
+                    } else if let [contact] = eligible.as_slice() {
+                        value["copied_contact"] = json!(contact);
+                        value["inbox"] = json!(SavedInbox::Unconfigured);
+                    }
+                }
             } else if let Some(first) = update.histories.first() {
                 saved_chat_details(
                     db,
@@ -744,16 +1022,40 @@ fn resume_texts(db: &VaultDb, at: u64, requested: ResumePage, directory: &mut Va
 }
 
 #[cfg(feature = "android-inbox-lab")]
+pub(super) fn lab_background_inboxes<'a>(
+    inboxes: &'a wbg_vault::vault::device_link::chat::inbox::InboxDirectory,
+    renewals: &[PendingRenewal],
+    pin: &[u8; 32],
+) -> Vec<&'a str> {
+    // Only suggest a receive-only review. A queued draft is safe to leave
+    // here. Neither a matching address nor a history grant proves the pin.
+    inboxes
+        .access
+        .iter()
+        .filter(|entry| {
+            entry.established
+                && !entry.needs_reapproval
+                && !renewals.iter().any(|item| item.contact == entry.contact)
+                && inboxes.matching_inbox_until(&entry.contact, pin) == Some(entry.expires_at)
+        })
+        .map(|entry| entry.contact.as_str())
+        .collect()
+}
+
+#[cfg(feature = "android-inbox-lab")]
 fn report_sealed_mail(
     directory: &mut Value,
     report: super::mobile_mail::linked::Replay,
-    private: bool,
+    private_router: Option<&wbg_overlay::RouteHop>,
 ) {
+    if let Some(router) = private_router {
+        directory["lab_router"] = json!(router.to_peer_spec());
+    }
     let incoming = !report.received.is_empty();
-    let replies = private && !report.linked_replies.is_empty();
+    let replies = private_router.is_some() && !report.linked_replies.is_empty();
     if incoming {
         directory["sealed_copy"] = json!("received");
-        if private {
+        if private_router.is_some() {
             directory["sealed_chats"] = json!(report.received);
         }
     }
@@ -772,7 +1074,7 @@ fn report_sealed_mail(
 fn target(dir: &std::path::Path, action: &DeviceLink) -> Result<Value> {
     let now = || unix_ms() / 1000;
     let mut first_copy = None;
-    let mut renewed = false;
+    let mut previous_device = None;
     let state = match action {
         DeviceLink::Request { passphrase } => {
             if passphrase.trim().chars().count() < 8 || passphrase.len() > 4096 {
@@ -793,7 +1095,10 @@ fn target(dir: &std::path::Path, action: &DeviceLink) -> Result<Value> {
         | DeviceLink::HistorySharedRequest { passphrase, .. }
         | DeviceLink::HistoryCatchup { passphrase, .. }
         | DeviceLink::HistoryImport { passphrase, .. }
+        | DeviceLink::HistorySearch { passphrase, .. }
         | DeviceLink::HistoryShow { passphrase, .. }
+        | DeviceLink::NameInbox { passphrase, .. }
+        | DeviceLink::HistoryName { passphrase, .. }
         | DeviceLink::HistoryForget { passphrase, .. }
         | DeviceLink::RosterShow { passphrase }
         | DeviceLink::Finish { passphrase, .. }
@@ -854,8 +1159,8 @@ fn target(dir: &std::path::Path, action: &DeviceLink) -> Result<Value> {
                 let state = if *page != ResumePage::Directory {
                     db.device_link_state(now())?
                 } else {
-                    let (state, replaced) = db.resume_device_link_with_renewal(now())?;
-                    renewed = replaced;
+                    let (state, replaced) = db.resume_device_link_with_previous_id(now())?;
+                    previous_device = replaced;
                     state
                 };
                 if *include_contacts && let LinkState::Linked { device, account } = &state {
@@ -863,7 +1168,8 @@ fn target(dir: &std::path::Path, action: &DeviceLink) -> Result<Value> {
                     let copies = dir.parent().and_then(|root| {
                         let router = super::network::linked_mail_router(root).ok()?;
                         // A bad snapshot or storage failure must not prevent reopening.
-                        Some(super::mobile_mail::replay(root, &db, &router))
+                        let report = super::mobile_mail::replay(root, &db, &router);
+                        Some((router, report))
                     });
                     let at = now();
                     let inboxes = db.linked_inbox_directory(at)?;
@@ -877,41 +1183,102 @@ fn target(dir: &std::path::Path, action: &DeviceLink) -> Result<Value> {
                         "pending_replies":inboxes.pending_replies,
                         "expired_replies":db.expired_inbox_replies(at)?
                     });
-                    // A directory may advertise the deadline. Only an explicit
-                    // history_resume can return the saved request and QR.
+                    // Ordinary sign-in reveals only the deadline. Reuse the
+                    // same verified request without extending or replacing it.
                     if let Ok(pending) = db.pending_linked_update(at) {
                         directory["pending_update_expires_at"] = json!(pending.expires_at);
+                        if router_policy.is_some() && *page == ResumePage::PendingUpdate {
+                            directory["pending_update"] = reopened_update(pending)?;
+                        }
                     }
                     if !inboxes.closed.is_empty() {
                         directory["closed_inboxes"] = json!(inboxes.closed);
                     }
                     #[cfg(feature = "android-inbox-lab")]
-                    if let Some(report) = copies {
-                        // Only the private resume handler sets a router policy.
-                        report_sealed_mail(&mut directory, report, router_policy.is_some());
+                    if let Some((router, report)) = copies {
+                        // Only private resume sets a policy. Reuse the lab pin
+                        // checked for replay, never a contact-supplied address.
+                        report_sealed_mail(&mut directory, report, router_policy.map(|_| &router));
+                        if router_policy.is_some() {
+                            let ready = lab_background_inboxes(&inboxes, &renewals, &router.hop_pk);
+                            if !ready.is_empty() {
+                                directory["lab_background_inboxes"] = json!(ready);
+                            }
+                            let reviews = inboxes.copy_reviews(&router.hop_pk);
+                            if !reviews.is_empty() {
+                                directory["copy_reviews"] = json!(reviews);
+                            }
+                        }
                     }
                     if let (Some(policy), Some(root)) = (router_policy, dir.parent()) {
+                        // Show the comparison ID on the unlocked linked device,
+                        // independently of either the request or the approval.
+                        if let Ok(rows) = qr(&format!("WBG-LINK-DEVICE-1:{}", hex::encode(device)))
+                        {
+                            directory["device_qr"] = json!(rows);
+                        }
                         resume_texts(&db, at, *page, &mut directory);
+                        // Only the private launcher may opt in. Count every
+                        // pending chat, including those paused for renewal.
+                        if *page == ResumePage::OnlyQueue
+                            && let [pending] = inboxes.pending_replies.as_slice()
+                            && !renewals.iter().any(|item| item.contact == pending.contact)
+                            && let Some(view) = super::device_text::resume_queue(&db, pending, at)
+                        {
+                            directory["reviewed_queue"] = view;
+                        }
                         if let Ok(counts) = db.linked_unseen_reply_counts() {
                             directory["unseen_replies"] = json!(counts);
                         }
                         if !inboxes.setup_checks.is_empty() {
                             directory["setup_checks"] = json!(inboxes.setup_checks);
                         }
+                        let groups = inboxes.receive_groups(&renewals);
+                        if !groups.is_empty() {
+                            directory["receive_groups"] = json!(groups);
+                        }
+                        let sources = inboxes.setup_receive_sources(&renewals);
+                        if !sources.is_empty() {
+                            directory["setup_receive_sources"] = json!(sources);
+                        }
+                        let confirmations = PendingRenewal::confirmation_groups(&renewals);
+                        if !confirmations.is_empty() {
+                            directory["confirmation_groups"] = json!(confirmations);
+                        }
                         if let Ok(groups) = db.shared_history_groups()
                             && !groups.is_empty()
                         {
                             directory["setup_groups"] = json!(groups);
+                            if let Ok(ready) = db.shared_renewal_groups(&inboxes, &renewals)
+                                && !ready.is_empty()
+                            {
+                                directory["renewal_groups"] = json!(ready);
+                            }
                         }
                         // Missing or disallowed hints must never block offline reading.
-                        let routers: Vec<_> = db.inbox_routers(at).unwrap_or_default().into_iter()
+                        let routers: Vec<_> = db
+                            .inbox_routers(at)
+                            .unwrap_or_default()
+                            .into_iter()
                             .filter_map(|hint| {
-                                let spec = wbg_overlay::RouteHop::new(hint.address.to_string(), hint.relay).to_peer_spec();
+                                let spec = wbg_overlay::RouteHop::new(
+                                    hint.address.to_string(),
+                                    hint.relay,
+                                )
+                                .to_peer_spec();
                                 policy(root, &spec).ok()?;
-                                Some(json!({"contact":hint.contact,"router":spec,"expires_at":hint.expires_at,
-                                    "shared_route":hint.shared_route}))
-                            }).collect();
-                        directory["inbox_routers"] = json!(routers);
+                                Some((hint, spec))
+                            })
+                            .collect();
+                        let sources = inboxes
+                            .setup_router_sources(routers.iter().map(|(hint, _)| hint), &renewals);
+                        if !sources.is_empty() {
+                            directory["setup_router_sources"] = json!(sources);
+                        }
+                        directory["inbox_routers"] = json!(routers.iter().map(|(hint, spec)| {
+                            json!({"contact":hint.contact,"router":spec,"expires_at":hint.expires_at,
+                                "shared_route":hint.shared_route})
+                        }).collect::<Vec<_>>());
                         let histories: Vec<_> = db
                             .history_routers()
                             .unwrap_or_default()
@@ -960,10 +1327,14 @@ fn target(dir: &std::path::Path, action: &DeviceLink) -> Result<Value> {
         LinkState::Pending { device, code } => {
             let expires_at = LinkRequest::check(&code, &device, now())?.expires_at()?;
             let device = hex::encode(device);
-            Ok(json!({
+            let mut pending = json!({
                 "device": device, "device_qr": qr(&format!("WBG-LINK-DEVICE-1:{device}"))?,
-                "request": code, "qr": qr(&code)?, "expires_at":expires_at, "renewed":renewed
-            }))
+                "request": code, "qr": qr(&code)?, "expires_at":expires_at, "renewed":previous_device.is_some()
+            });
+            if let Some(old) = previous_device {
+                pending["previous_device"] = json!(hex::encode(old));
+            }
+            Ok(pending)
         }
         LinkState::Linked { device, account } => {
             let mut result = json!({
@@ -971,6 +1342,18 @@ fn target(dir: &std::path::Path, action: &DeviceLink) -> Result<Value> {
             });
             if let Some(request) = first_copy {
                 result["first_copy"] = request;
+            }
+            // A failed or disallowed lookup must not undo a confirmed link.
+            // Never look up the pin for a pending, revoked or generic request.
+            #[cfg(feature = "android-inbox-lab")]
+            if let DeviceLink::Finish {
+                lab_router: Some(lookup),
+                ..
+            } = action
+                && let Some(root) = dir.parent()
+                && let Ok(router) = lookup(root)
+            {
+                result["lab_router"] = json!(router.to_peer_spec());
             }
             Ok(result)
         }
@@ -1005,22 +1388,25 @@ mod tests {
             unavailable: true,
         };
         let mut public = json!({});
-        report_sealed_mail(&mut public, report(), false);
+        report_sealed_mail(&mut public, report(), None);
         assert_eq!(
             public,
             json!({"sealed_copy":"received","sealed_copy_incomplete":true})
         );
         let mut private = json!({});
-        report_sealed_mail(&mut private, report(), true);
+        let router = wbg_overlay::RouteHop::new("192.168.1.2:4567", [9; 32]);
+        report_sealed_mail(&mut private, report(), Some(&router));
+        assert_eq!(private["lab_router"], router.to_peer_spec());
         assert_eq!(private["sealed_chats"], json!({"first":2}));
         assert_eq!(private["sealed_linked_replies"], json!({"second":1}));
         let mut only = report();
         only.received.clear();
         let mut directory = json!({});
-        report_sealed_mail(&mut directory, only, true);
+        report_sealed_mail(&mut directory, only, Some(&router));
         assert_eq!(
             directory,
-            json!({"sealed_linked_replies":{"second":1},"sealed_copy_incomplete":true})
+            json!({"lab_router":router.to_peer_spec(),
+                "sealed_linked_replies":{"second":1},"sealed_copy_incomplete":true})
         );
     }
 
@@ -1043,6 +1429,470 @@ mod tests {
         }
         assert!(history_qrs(&history_code(&[5; 65536])).is_none());
         assert!(history_qrs("WBG-REQUEST-1:invalid").is_none());
+    }
+
+    #[test]
+    fn inbox_qrs_separate_requests_from_history_and_preserve_the_envelope() {
+        use sha2::{Digest, Sha256};
+        let body = URL_SAFE_NO_PAD.encode([19; 4096]);
+        let code = format!("WBG-DEVICE-TEXT-1:{body}");
+        let frames = inbox_request_qrs(&code).unwrap();
+        let id = hex::encode(Sha256::digest(format!("WBG-INBOX-REQUEST-1:{body}")));
+        assert_eq!(frames.len(), 4);
+        for (i, rows) in frames.iter().enumerate() {
+            let part = &body[1366 * i..body.len().min(1366 * (i + 1))];
+            let expected = format!("WBG-INBOX-PART-1:{id}:{}:{part}", i + 1);
+            assert_eq!(*rows, qr(&expected).unwrap());
+        }
+        assert!(history_qrs(&code).is_none());
+        assert!(inbox_request_qrs(&history_code(&[19; 4096])).is_none());
+        assert!(inbox_request_qrs(&format!("{code}A")).is_none());
+        let approval = inbox_approval_qrs(&code).unwrap();
+        let id = hex::encode(Sha256::digest(format!("WBG-INBOX-APPROVAL-1:{body}")));
+        assert_eq!(approval.len(), 4);
+        for (i, rows) in approval.iter().enumerate() {
+            let part = &body[1366 * i..body.len().min(1366 * (i + 1))];
+            let expected = format!("WBG-INBOX-APPROVAL-PART-1:{id}:{}:{part}", i + 1);
+            assert_eq!(*rows, qr(&expected).unwrap());
+        }
+        assert!(inbox_approval_qrs(&history_code(&[19; 4096])).is_none());
+        assert!(inbox_approval_qrs(&format!("{code}A")).is_none());
+        let confirmation = inbox_confirmation_qrs(&code).unwrap();
+        let id = hex::encode(Sha256::digest(format!("WBG-INBOX-CONFIRMATION-1:{body}")));
+        assert_eq!(confirmation.len(), 4);
+        for (i, rows) in confirmation.iter().enumerate() {
+            let part = &body[1366 * i..body.len().min(1366 * (i + 1))];
+            let expected = format!("WBG-INBOX-CONFIRMATION-PART-1:{id}:{}:{part}", i + 1);
+            assert_eq!(*rows, qr(&expected).unwrap());
+        }
+        assert!(inbox_confirmation_qrs(&history_code(&[19; 4096])).is_none());
+    }
+
+    #[test]
+    fn copied_contacts_offer_only_unconfigured_inboxes_from_this_import() {
+        use crate::device_chat::Envelopes;
+        use crate::device_history::{export_contacts, tests::*};
+        use wbg_vault::vault::device_link::chat::{Action, Endpoint, InboxDuration};
+        let (owner, source) = personal_vault();
+        let chat = || conversation_with(&source, &owner, &IdentityKeyPair::generate().unwrap());
+        let (old, first, second) = (chat(), chat(), chat());
+        let root = tempfile::tempdir().unwrap();
+        let (phone, device) = linked(&source, &owner, root.path());
+        let now = unix_ms() / 1000;
+        let import = |ids: &[&str], include| {
+            let request = phone.request_linked_history(now).unwrap();
+            let wire = export_contacts(&source, &owner, &device, &request, ids).unwrap();
+            let action = serde_json::from_value(json!({
+                "action":"history_import","passphrase":"fixture","consent":true,
+                "include_inbox":include,"sealed":history_code(wire.as_wire_bytes())
+            }))
+            .unwrap();
+            target_history(&phone, &action).unwrap()
+        };
+        assert!(
+            import(&[&old, &first], false)
+                .get("setup_contacts")
+                .is_none()
+        );
+        let batch = import(&[&second, &first], true);
+        assert_eq!(batch["setup_contacts"], json!([second, first]));
+        assert_eq!(batch["contacts"].as_array().unwrap().len(), 3);
+        assert!(batch["history"].is_null() && batch.get("copied_contact").is_none());
+        assert!(phone.linked_inbox_contacts(now).unwrap().is_empty());
+        phone
+            .device_text(
+                Endpoint::Linked,
+                wbg_crypto::AccountId::from_wbg0_string(&first).unwrap(),
+                Action::RequestInbox([8; 32], InboxDuration::Preview),
+                now,
+                &Envelopes,
+            )
+            .unwrap();
+        let pending = import(&[&first, &second], true);
+        assert_eq!(pending["setup_contacts"], json!([second]));
+        assert!(pending.get("copied_contact").is_none());
+        assert_eq!(phone.linked_inbox_contacts(now).unwrap(), [first]);
+    }
+
+    #[test]
+    fn single_contact_offers_inbox_setup_without_granting_access() {
+        use crate::device_history::{export_contacts, tests::*};
+        let (owner, source) = personal_vault();
+        let contact = conversation_with(&source, &owner, &IdentityKeyPair::generate().unwrap());
+        let root = tempfile::tempdir().unwrap();
+        let (phone, device) = linked(&source, &owner, root.path());
+        let now = unix_ms() / 1000;
+        for include in [false, true] {
+            let request = phone.request_linked_history(now).unwrap();
+            let wire = export_contacts(&source, &owner, &device, &request, &[&contact]).unwrap();
+            let action = serde_json::from_value(json!({
+                "action":"history_import","passphrase":"fixture","consent":true,
+                "include_inbox":include,"sealed":history_code(wire.as_wire_bytes())
+            }))
+            .unwrap();
+            let result = target_history(&phone, &action).unwrap();
+            assert_eq!(result["contacts_only"], 1);
+            assert!(result["history"].is_null());
+            assert_eq!(
+                result.get("copied_contact"),
+                include.then(|| json!(contact)).as_ref()
+            );
+            assert_eq!(result.get("inbox").is_some(), include);
+            if include {
+                assert_eq!(result["inbox"]["state"], "unconfigured");
+            }
+            assert!(target_history(&phone, &action).is_err());
+        }
+        assert!(phone.linked_inbox_contacts(now).unwrap().is_empty());
+        assert!(!phone.history_sync_configured(&contact).unwrap());
+        assert!(
+            phone
+                .linked_history_for(Some(&contact))
+                .unwrap()
+                .messages
+                .is_empty()
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[tokio::test]
+    async fn phone_router_invitation_requires_the_saved_live_pin_and_owner() {
+        use crate::{CreateAccountRequest, DaemonConfig, DaemonHandle, types::RelayPinRequest};
+        let root = tempfile::tempdir().unwrap();
+        let mut relay_config = DaemonConfig::new(root.path().join("relay"));
+        relay_config.automatic_relay_discovery = false;
+        relay_config.relay_enabled = true;
+        let relay = DaemonHandle::spawn(relay_config).await.unwrap();
+        let spec = relay.peer_spec();
+        let mut config = DaemonConfig::new(root.path());
+        config.automatic_relay_discovery = false;
+        config.mobile_media_controls = true;
+        let settings = root
+            .path()
+            .join(crate::config::NETWORK_PREFERENCES_FILENAME);
+        crate::config::write_atomic_0600(&settings, br#"{"mode":"relay_only","strict":false}"#)
+            .unwrap();
+        crate::config::save_connected_relay(root.path(), &spec).unwrap();
+        let phone = DaemonHandle::spawn(config).await.unwrap();
+        phone.overlay().connect_relay(&spec).await.unwrap();
+        let active = phone
+            .core
+            .create_account(CreateAccountRequest {
+                alias: "Owner".into(),
+                passphrase: "disposable phone fixture".into(),
+                home_domain: None,
+            })
+            .await
+            .unwrap();
+        let account = active.account.account_id;
+        let show = |owner: &str, router: &str| {
+            phone.core.device_link(
+                DeviceLink::RouterInvitation {
+                    account: owner.into(),
+                    router: router.into(),
+                },
+                None,
+            )
+        };
+        assert_eq!(
+            show(&account, &spec).await.unwrap(),
+            json!({"router_qr":qr(&spec).unwrap()})
+        );
+        assert!(show("wrong", &spec).await.is_err());
+        let mut wrong = wbg_overlay::RouteHop::from_peer_spec(&spec).unwrap();
+        wrong.hop_pk[0] ^= 1;
+        assert!(show(&account, &wrong.to_peer_spec()).await.is_err());
+        phone
+            .core
+            .change_router_access(
+                "disconnect",
+                RelayPinRequest {
+                    peer_spec: spec.clone(),
+                    confirm_recommendation: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(show(&account, &spec).await.is_err());
+        phone.shutdown().await;
+        relay.shutdown().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn desktop_router_invitation_needs_paired_owner_and_saved_live_pin() {
+        use crate::{CreateAccountRequest, DaemonConfig, DaemonHandle};
+        let root = tempfile::tempdir().unwrap();
+        let mut config = DaemonConfig::new(root.path().join("relay"));
+        config.automatic_relay_discovery = false;
+        config.relay_enabled = true;
+        let relay = DaemonHandle::spawn(config).await.unwrap();
+        let spec = relay.peer_spec();
+        let mut config = DaemonConfig::new(root.path());
+        config.automatic_relay_discovery = false;
+        let desktop = DaemonHandle::spawn(config).await.unwrap();
+        let active = desktop
+            .core
+            .create_account(CreateAccountRequest {
+                alias: "Owner".into(),
+                passphrase: "disposable desktop fixture".into(),
+                home_domain: None,
+            })
+            .await
+            .unwrap();
+        let generation = *desktop.core.vault_lock_generation.borrow();
+        let account = active.account.account_id;
+        let show = |owner: &str, paired| {
+            desktop.core.device_link(
+                DeviceLink::RouterInvitation {
+                    account: owner.into(),
+                    router: spec.clone(),
+                },
+                paired,
+            )
+        };
+        desktop.overlay().connect_relay(&spec).await.unwrap();
+        assert!(show(&account, Some(generation)).await.is_err());
+        crate::config::save_connected_relay(root.path(), &spec).unwrap();
+        assert!(show(&account, None).await.is_err());
+        assert!(
+            show(&account, Some(generation.wrapping_add(1)))
+                .await
+                .is_err()
+        );
+        assert!(show("wrong", Some(generation)).await.is_err());
+        assert_eq!(
+            show(&account, Some(generation)).await.unwrap(),
+            json!({"router_qr":qr(&spec).unwrap()})
+        );
+        let settings = root
+            .path()
+            .join(crate::config::NETWORK_PREFERENCES_FILENAME);
+        crate::config::write_atomic_0600(&settings, br#"{"mode":"relay_only","strict":false}"#)
+            .unwrap();
+        assert!(show(&account, Some(generation)).await.is_err());
+        desktop.shutdown().await;
+        relay.shutdown().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn private_setup_reuses_only_an_unambiguous_live_inbox_router() {
+        use crate::device_chat::{Envelopes, tests::vault};
+        use crate::device_history::tests::linked;
+        use crate::device_live::tests::ready_for_group_renewal;
+        use tempfile::tempdir;
+        use wbg_overlay::HopKeyPair;
+        use wbg_vault::vault::device_link::chat::{Action, Endpoint, InboxDuration};
+
+        let original = tempdir().unwrap();
+        let root = tempdir().unwrap();
+        let mobile = root.path().join("device-link");
+        std::fs::create_dir(&mobile).unwrap();
+        let alice = IdentityKeyPair::generate().unwrap();
+        let owner = vault(original.path(), &alice);
+        let (phone, key) = linked(&owner, &alice, &mobile);
+        let pin = HopKeyPair::generate().unwrap().public_key();
+        let now = unix_ms() / 1000;
+        let establish = |port| {
+            let remote = tempdir().unwrap();
+            let bob = IdentityKeyPair::generate().unwrap();
+            let peer = vault(remote.path(), &bob);
+            ready_for_group_renewal((&owner, &alice), (&peer, &bob), &phone, key, pin, now);
+            let id = bob.account_id().to_wbg0_string();
+            let address = std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, port);
+            phone.remember_inbox_router(&id, address, pin, now).unwrap();
+            id
+        };
+        let first = establish(7401);
+        let second = establish(7402);
+        let request = |relay| {
+            let id = IdentityKeyPair::generate().unwrap().account_id();
+            phone
+                .device_text(
+                    Endpoint::Linked,
+                    id,
+                    Action::RequestInbox(relay, InboxDuration::OneDay),
+                    now,
+                    &Envelopes,
+                )
+                .unwrap();
+            id.to_wbg0_string()
+        };
+        let waiting = [request(pin), request(pin)];
+        let different = request(HopKeyPair::generate().unwrap().public_key());
+        drop(phone);
+        let phone = VaultDb::open_existing(&mobile, b"separate fixture").unwrap();
+        let directory = phone.linked_inbox_directory(now).unwrap();
+        let conflicting = phone.inbox_routers(now).unwrap();
+        assert_eq!(conflicting.len(), 2);
+        assert!(directory.setup_router_sources(&conflicting, &[]).is_empty());
+        phone.forget_inbox_router(&second).unwrap();
+        let saved = phone.inbox_routers(now).unwrap();
+        let matches = directory.setup_router_sources(&saved, &[]);
+        assert_eq!(matches.len(), 2);
+        assert!(!matches.contains_key(different.as_str()));
+        for id in &waiting {
+            assert_eq!(matches[id.as_str()], first);
+        }
+        drop(phone);
+        let resume = |router_policy| {
+            target(
+                &mobile,
+                &DeviceLink::Resume {
+                    passphrase: "separate fixture".into(),
+                    include_contacts: true,
+                    page: ResumePage::Directory,
+                    router_policy,
+                },
+            )
+            .unwrap()
+        };
+        let ordinary = resume(None);
+        assert!(ordinary.get("setup_router_sources").is_none());
+        assert!(ordinary.get("setup_receive_sources").is_none());
+        let denied = resume(Some(|_, _| Err(invalid())));
+        assert!(denied.get("setup_router_sources").is_none());
+        assert_eq!(denied["inbox_routers"], json!([]));
+        let restored = resume(Some(super::super::network::phone_inbox_router));
+        assert_eq!(restored["setup_router_sources"], json!(matches));
+        assert_eq!(restored["inbox_routers"].as_array().unwrap().len(), 1);
+        assert_eq!(restored["inbox_routers"][0]["contact"], first);
+        let phone = VaultDb::open_existing(&mobile, b"separate fixture").unwrap();
+        assert!(
+            directory
+                .setup_router_sources(std::iter::empty(), &[])
+                .is_empty()
+        );
+        phone.forget_inbox_router(&first).unwrap();
+        assert!(phone.inbox_routers(now).unwrap().is_empty());
+        drop(phone);
+        let unsaved = resume(Some(super::super::network::phone_inbox_router));
+        assert_eq!(unsaved["inbox_routers"], json!([]));
+        assert!(unsaved.get("setup_router_sources").is_none());
+        let sources = unsaved["setup_receive_sources"].as_object().unwrap();
+        assert_eq!(sources.len(), waiting.len());
+        for id in &waiting {
+            assert!(sources[id] == first || sources[id] == second);
+        }
+        assert_eq!(sources[&waiting[0]], sources[&waiting[1]]);
+        let phone = VaultDb::open_existing(&mobile, b"separate fixture").unwrap();
+        // An expired source cannot supply either a group or an address.
+        let expired = phone.linked_inbox_directory(now + 900).unwrap();
+        assert_eq!(expired.access.len(), 3);
+        assert!(expired.setup_receive_sources(&[]).is_empty());
+        assert!(expired.setup_router_sources(&saved, &[]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn reopen_approval_requires_the_current_owner_and_original_request_window() {
+        use crate::{CreateAccountRequest, DaemonConfig, DaemonHandle};
+        let root = tempfile::tempdir().unwrap();
+        let mut config = DaemonConfig::new(root.path().join("owner"));
+        config.automatic_relay_discovery = false;
+        let owner = DaemonHandle::spawn(config).await.unwrap();
+        let pass = "disposable owner fixture";
+        let account = owner
+            .core
+            .create_account(CreateAccountRequest {
+                alias: "Owner".into(),
+                passphrase: pass.into(),
+                home_domain: None,
+            })
+            .await
+            .unwrap()
+            .account
+            .account_id;
+        let dir = root.path().join("phone");
+        let phone = |body| target(&dir, &serde_json::from_value(body).unwrap());
+        let pending = phone(json!({"action":"request","passphrase":"phone fixture"})).unwrap();
+        let id = pending["device"].as_str().unwrap();
+        let until = pending["expires_at"].as_u64().unwrap();
+        let run = |body| {
+            owner
+                .core
+                .device_link(serde_json::from_value(body).unwrap(), None)
+        };
+        let reopen = json!({"action":"reopen_approval","account":account,"device":id,
+            "expires_at":until,"passphrase":pass});
+        assert!(run(reopen.clone()).await.is_err());
+        let approved = run(json!({"action":"approve","device":id,"account":account,
+            "request":pending["request"],"passphrase":pass,"name":"Phone"}))
+        .await
+        .unwrap();
+        owner.core.lock_account().await;
+        assert!(run(reopen.clone()).await.is_err());
+        owner
+            .core
+            .unlock_account(PassphraseRequest {
+                passphrase: pass.into(),
+            })
+            .await
+            .unwrap();
+        let list = run(json!({"action":"list"})).await.unwrap();
+        assert_eq!(list["approval_deadlines"][id], until);
+        assert_eq!(list["names"][id], "Phone");
+        assert!(!list.to_string().contains("WBG-APPROVAL-"));
+        for (key, value) in [
+            ("account", json!("wrong")),
+            ("device", json!("00".repeat(32))),
+            ("expires_at", json!(until + 1)),
+            ("passphrase", json!("wrong")),
+        ] {
+            let mut changed = reopen.clone();
+            changed[key] = value;
+            assert!(run(changed).await.is_err());
+        }
+        let resumed = run(reopen.clone()).await.unwrap();
+        assert!(resumed == approved);
+        assert!(run(json!({"action":"list"})).await.unwrap() == list);
+        let finish = json!({"action":"finish","passphrase":"phone fixture",
+            "account":account,"approval":resumed["approval"]});
+        assert!(phone(finish.clone()).is_ok());
+        assert!(phone(finish).is_err());
+        run(json!({"action":"revoke","account":account,"device":id,"passphrase":pass}))
+            .await
+            .unwrap();
+        assert!(run(reopen).await.is_err());
+        assert!(
+            run(json!({"action":"list"}))
+                .await
+                .unwrap()
+                .get("approval_deadlines")
+                .is_none()
+        );
+        owner.shutdown().await;
+    }
+
+    #[test]
+    fn device_link_renewal_returns_the_previous_id_once_and_only_after_unlock() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("device-link");
+        let pass = "renewal fixture";
+        let at = unix_ms() / 1000 - 900;
+        let LinkState::Pending { device: old, .. } =
+            VaultDb::new_device_link(&dir, pass.as_bytes(), at).unwrap()
+        else {
+            panic!()
+        };
+        let resume = |password: &str| {
+            let body = json!({"action":"resume","passphrase":password,"include_contacts":true});
+            target(&dir, &serde_json::from_value(body).unwrap())
+        };
+        assert!(resume("wrong password").is_err());
+        let renewed = resume(pass).unwrap();
+        let current = renewed["device"].as_str().unwrap();
+        assert_eq!(renewed["renewed"], true);
+        assert_eq!(renewed["previous_device"], hex::encode(old));
+        assert_ne!(current, hex::encode(old));
+        assert_eq!(
+            renewed["device_qr"],
+            json!(qr(&format!("WBG-LINK-DEVICE-1:{current}")).unwrap())
+        );
+        let again = resume(pass).unwrap();
+        assert_eq!(again["device"], current);
+        assert_eq!(again["renewed"], false);
+        assert!(again.get("previous_device").is_none());
     }
 
     #[test]
@@ -1124,6 +1974,19 @@ mod tests {
         assert!(run(finish.clone()).is_err());
         assert_eq!(run(resume.clone()).unwrap(), pending);
         finish["account"] = json!(account);
+        #[cfg(feature = "android-inbox-lab")]
+        {
+            let lookup: LabRouter = |_| panic!("unconfirmed link consulted the router");
+            let mut forged = finish.clone();
+            forged["lab_router"] = json!(true);
+            assert!(serde_json::from_value::<DeviceLink>(forged).is_err());
+            assert!(phone_confirmation(&serde_json::to_vec(&resume).unwrap(), lookup).is_err());
+            let mut rejected = finish.clone();
+            rejected["account"] = json!(other);
+            let action =
+                phone_confirmation(&serde_json::to_vec(&rejected).unwrap(), lookup).unwrap();
+            assert!(target(&dir, &action).is_err());
+        }
         let replace = json!({"action":"replace_withdrawn", "passphrase":pass,
             "device":key, "account":account, "clear_local_data":true});
         assert!(run(replace.clone()).is_err());
@@ -1140,6 +2003,7 @@ mod tests {
         };
         let empty = target(&dir, &last_chat).unwrap();
         assert_eq!(empty["read_unavailable"], true);
+        assert_eq!(empty["device_qr"], pending["device_qr"]);
         assert!(empty.get("opened").is_none());
         let show = json!({"action":"roster_show","passphrase":pass});
         assert!(run(show.clone()).is_err());
@@ -1156,7 +2020,21 @@ mod tests {
         assert_eq!(request["expires_at"], expires);
         let directory = json!({"action":"resume","include_contacts":true,"passphrase":pass});
         let mut waiting = run(directory.clone()).unwrap();
+        assert!(waiting.get("device_qr").is_none());
         assert_eq!(waiting["pending_update_expires_at"], expires);
+        assert!(waiting.get("pending_update").is_none());
+        let update = DeviceLink::Resume {
+            passphrase: pass.into(),
+            include_contacts: true,
+            page: ResumePage::PendingUpdate,
+            router_policy: Some(|_, _| Err(invalid())),
+        };
+        let resumed = target(&dir, &update).unwrap();
+        assert!(resumed["pending_update"] == restored);
+        assert_eq!(resumed["pending_update_expires_at"], expires);
+        assert!(resumed.get("opened").is_none());
+        let ordinary_page = target(&dir, &last_chat).unwrap();
+        assert!(ordinary_page.get("pending_update").is_none());
         waiting
             .as_object_mut()
             .unwrap()
@@ -1193,6 +2071,8 @@ mod tests {
         assert!(result["roster"]["approved"] == json!([key]));
         assert!(run(import).is_err());
         assert!(run(reopen.clone()).is_err());
+        let consumed = target(&dir, &update).unwrap();
+        assert!(consumed.get("pending_update").is_none());
         assert!(run(directory.clone()).unwrap() == waiting);
         assert!(run(show.clone()).unwrap()["roster"] == result["roster"]);
 
@@ -1213,7 +2093,19 @@ mod tests {
         assert!(second(combined.clone()).is_err());
         assert_eq!(second(resume.clone()).unwrap(), pending);
         combined["account"] = json!(account);
+        #[cfg(not(feature = "android-inbox-lab"))]
         let confirmed = second(combined.clone()).unwrap();
+        #[cfg(feature = "android-inbox-lab")]
+        let confirmed = {
+            let action = phone_confirmation(&serde_json::to_vec(&combined).unwrap(), |_| {
+                Ok(wbg_overlay::RouteHop::new("192.168.1.2:4567", [9; 32]))
+            })
+            .unwrap();
+            let result = target(&second_dir, &action).unwrap();
+            let expected = wbg_overlay::RouteHop::new("192.168.1.2:4567", [9; 32]);
+            assert_eq!(result["lab_router"], expected.to_peer_spec());
+            result
+        };
         assert!(second(combined).is_err());
         let copy = &confirmed["first_copy"];
         let code2 = copy["request"].as_str().unwrap();
@@ -1257,6 +2149,8 @@ mod tests {
             "read_last_chat",
             "read_linked_replies_if_single",
             "read_activity_if_single",
+            "review_queue_if_single",
+            "reopen_update",
             "page",
         ] {
             let mut forged = directory.clone();
@@ -1275,6 +2169,33 @@ mod tests {
         );
         assert!(run(resume.clone()).unwrap() == linked);
         let read = json!({"action":"history_show","passphrase":pass,"contact":peer,"offset":0});
+        let rename = json!({"action":"history_name","passphrase":pass,"account":account,
+            "device":key,"contact":peer,"expected":"Pilot","was_local":false,"name":"Harbour"});
+        for (field, wrong) in [
+            ("account", json!(other)),
+            ("device", json!("0".repeat(64))),
+            ("contact", json!(other)),
+            ("expected", json!("Old label")),
+            ("was_local", json!(true)),
+            ("name", json!("bad\u{202e}name")),
+            ("name", json!("x".repeat(65))),
+            ("passphrase", json!("wrong")),
+        ] {
+            let mut stale = rename.clone();
+            stale[field] = wrong;
+            assert!(run(stale).is_err());
+        }
+        let renamed = run(rename.clone()).unwrap();
+        assert_eq!(
+            renamed,
+            json!({"contacts":[{"contact":peer,"alias":"Harbour","named_here":true}]})
+        );
+        assert!(run(rename.clone()).is_err());
+        assert_eq!(
+            run(directory.clone()).unwrap()["contacts"],
+            renamed["contacts"]
+        );
+        assert_eq!(run(read.clone()).unwrap()["history"]["alias"], "Harbour");
         let mut with_inbox = read.clone();
         with_inbox["include_inbox"] = json!(true);
         assert!(run(read.clone()).unwrap().get("unseen_replies").is_none());
@@ -1310,6 +2231,9 @@ mod tests {
         let resume_code = run(full).unwrap();
         let continued = run(reopen.clone()).unwrap();
         assert!(continued["request"] == resume_code["request"] && continued["contact"] == peer);
+        let continuation = target(&dir, &update).unwrap();
+        assert!(continuation["pending_update"] == continued);
+        assert!(continuation.get("opened").is_none());
         let mut missed = source
             .get_message(&format!("{peer}-first"))
             .unwrap()
@@ -1335,6 +2259,36 @@ mod tests {
         assert_eq!(page["history"]["messages"][2]["body"], missed.body);
         assert_eq!(page["unopened"], 0);
         assert_eq!(page["refreshed_unopened"], json!({(peer.clone()):0}));
+        assert_eq!(page["contacts"][0]["alias"], "Harbour");
+        let search = json!({"action":"history_search","passphrase":pass,
+            "contact":peer,"query":" WHILE OFFLINE "});
+        let result = run(search.clone()).unwrap();
+        assert_eq!(result["matches"]["contact"], peer);
+        assert_eq!(result["matches"]["alias"], "Harbour");
+        let mut clear = rename;
+        clear["expected"] = json!("Harbour");
+        clear["was_local"] = json!(true);
+        clear["name"] = json!("");
+        assert_eq!(
+            run(clear).unwrap()["contacts"],
+            json!([{"contact":peer,"alias":"Pilot"}])
+        );
+        assert_eq!(result["matches"]["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(result["matches"]["messages"][0]["body"], missed.body);
+        assert!(result["matches"]["messages"][0].get("tag").is_none());
+        assert!(result.get("query").is_none() && result.get("inbox").is_none());
+        for (field, wrong) in [
+            ("query", json!(" ")),
+            ("query", json!("é".repeat(129))),
+            ("query", json!("two\nlines")),
+            ("contact", json!(other)),
+            ("offset", json!(1)),
+            ("passphrase", json!("incorrect")),
+        ] {
+            let mut invalid = search.clone();
+            invalid[field] = wrong;
+            assert!(run(invalid).is_err());
+        }
         assert!(
             run(with_inbox.clone())
                 .unwrap()
@@ -1418,6 +2372,10 @@ mod tests {
             }
             let generic = run(directory.clone()).unwrap();
             assert!(generic.get("setup_groups").is_none());
+            assert!(generic.get("setup_router_sources").is_none());
+            assert!(generic.get("receive_groups").is_none());
+            assert!(generic.get("renewal_groups").is_none());
+            assert!(generic.get("confirmation_groups").is_none());
             let private = DeviceLink::Resume {
                 passphrase: pass.into(),
                 include_contacts: true,
@@ -1427,6 +2385,7 @@ mod tests {
             all.sort();
             let saved = target(&dir, &private).unwrap();
             assert_eq!(saved["setup_groups"], json!([all]));
+            assert!(saved.get("renewal_groups").is_none());
             assert_eq!(saved["inboxes"], json!([]));
             assert_eq!(saved["history_routers"], json!([]));
             assert!(saved.get("setup_checks").is_none());
@@ -1452,6 +2411,7 @@ mod tests {
             let waiting = target(&dir, &private).unwrap();
             assert_eq!(waiting["setup_checks"], json!([all]));
             assert_eq!(waiting["inbox_routers"], json!([]));
+            assert!(waiting.get("setup_router_sources").is_none());
             // A newer transfer for a different contact was never displayed.
             // The shortcut must follow the user's last choice across restart.
             run(with_inbox.clone()).unwrap();
@@ -1467,6 +2427,17 @@ mod tests {
             crate::device_history::import(&db, &copy).unwrap();
             db.linked_history_for(Some(&newer)).unwrap();
             drop(db);
+            let mut find = search.clone();
+            find["contact"] = json!(newer);
+            assert_eq!(run(find.clone()).unwrap()["matches"]["messages"], json!([]));
+            find["query"] = json!("fixture");
+            assert_eq!(
+                run(find).unwrap()["matches"]["messages"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                2
+            );
             assert!(target(&dir, &private).unwrap().get("opened").is_none());
             let recent = target(&dir, &last_chat).unwrap();
             assert_eq!(recent["opened"]["history"]["contact"], peer);
@@ -1477,7 +2448,19 @@ mod tests {
             assert_eq!(recent["opened"]["offset"], 0);
             assert_eq!(recent["opened"]["inbox"]["state"], "renewing");
             let db = VaultDb::open_existing(&dir, pass.as_bytes()).unwrap();
-            db.open_saved_page(Some(&newer), Some(0)).unwrap();
+            let page = db.open_saved_page(Some(&newer), Some(0)).unwrap();
+            db.name_linked_contact(&account, key, &newer, &page.history.alias, false, "Local")
+                .unwrap();
+            db.forget_linked_history(&newer).unwrap();
+            // Importing the same chat again must not resurrect its private name.
+            let req = db.request_linked_history(unix_ms() / 1000).unwrap();
+            let copy =
+                crate::device_history::export(&source, &owner, &device, &req, &[&newer]).unwrap();
+            crate::device_history::import(&db, &copy).unwrap();
+            assert_eq!(
+                db.linked_history_for(Some(&newer)).unwrap().alias,
+                page.history.alias
+            );
             db.forget_linked_history(&newer).unwrap();
             drop(db);
             let cleared = target(&dir, &last_chat).unwrap();
@@ -1634,13 +2617,17 @@ mod tests {
         let apply = json!({"action":"apply_revocation", "passphrase":pass, "notice":notice});
         assert!(run(apply).unwrap() == json!({"device":key, "account":account, "revoked":true}));
         assert!(run(resume).unwrap()["revoked"] == true);
+        assert!(run(search).is_err());
         assert!(run(reopen).is_err());
         assert!(target(&dir, &last_chat).unwrap().get("opened").is_none());
+        let withdrawn = target(&dir, &update).unwrap();
+        assert!(withdrawn.get("pending_update").is_none());
         let revoked = run(directory).unwrap();
         assert!(revoked.get("contacts").is_none() && revoked.get("renewals").is_none());
         assert!(revoked.get("pending_replies").is_none());
         assert!(revoked.get("inbox_access").is_none());
         assert!(revoked.get("setup_groups").is_none());
+        assert!(revoked.get("renewal_groups").is_none());
         assert!(revoked.get("setup_checks").is_none());
         assert!(revoked.get("expired_replies").is_none());
         assert!(run(with_inbox).is_err());

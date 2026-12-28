@@ -958,6 +958,15 @@ impl NodeState {
         true
     }
 
+    fn android_loopback_submission(&self, first: &RouteHop) -> bool {
+        // Router only can pin either a LAN router or a local ADB mapping.
+        // Scope the workaround to the numeric loopback destination itself.
+        cfg!(target_os = "android")
+            && !self.restricted()
+            && matches!(first.addr.parse::<SocketAddr>(), Ok(SocketAddr::V4(ip))
+                if *ip.ip() == std::net::Ipv4Addr::LOCALHOST)
+    }
+
     fn check_outbound_target(&self, addr: Option<SocketAddr>) -> Result<()> {
         if self.loopback_only
             && !matches!(addr, Some(SocketAddr::V4(ip)) if *ip.ip() == std::net::Ipv4Addr::LOCALHOST)
@@ -4119,18 +4128,29 @@ async fn send_packet_along_hops(
         // A challenge on this same stream keeps it open until the pinned
         // loopback router reads the preceding frame. Only a signed receipt
         // can clear a reply or an authenticated history page advance sync.
-        if cfg!(target_os = "android")
-            && state.loopback_only
-            && state.private_router_directory
-            && !state.restricted()
+        if state.android_loopback_submission(first)
             && hops.len() == 2
-            && matches!(
-                packet,
-                OverlayPacket::Message {
-                    message: AppMessage::DeviceText { .. } | AppMessage::DeviceHistory { .. },
-                    ..
+            && let OverlayPacket::Message { message, .. } = packet
+            && match message {
+                AppMessage::DeviceHistory { .. } | AppMessage::DeviceText { .. }
+                    if state.private_router_directory =>
+                {
+                    true
                 }
-            )
+                // An original Android account also returns history pages
+                // to a linked device's ephemeral tunnel. Confirm the router
+                // read those frames just as for setup, texts and receipts.
+                AppMessage::DmRatchetFrame { .. }
+                | AppMessage::DmReceiptAck { .. }
+                | AppMessage::DeviceHistory { .. }
+                | AppMessage::DeviceText { .. }
+                | AppMessage::DeviceSync { .. }
+                | AppMessage::InviteHandshake { .. }
+                | AppMessage::DmRouteUpdate { .. } => {
+                    parse_tunnel_addr(&hops[1].addr) == Some(hops[1].hop_pk)
+                }
+                _ => false,
+            }
         {
             let reply = timeout(
                 state.io_timeout.min(Duration::from_secs(2)),
@@ -4142,6 +4162,7 @@ async fn send_packet_along_hops(
                 return Err(OverlayError::BootstrapVerificationFailed);
             }
             state.check_route(hops, packet)?;
+            return Ok(());
         }
         if !ordered {
             return Ok(());

@@ -260,6 +260,88 @@ impl super::VaultDb {
         )
     }
 
+    /// Recover private codes for an entire saved renewal group or a subset.
+    /// This only re-seals the original signed requests for the original device.
+    ///
+    /// # Errors
+    /// Refuses unrelated groups, queued replies, changed grants, expired
+    /// approval windows and any mismatch with the reviewed pin or duration.
+    pub fn recover_private_renewals(
+        &self,
+        contacts: &[AccountId],
+        pin: [u8; 32],
+        duration: InboxDuration,
+        approve_by: u64,
+        now: u64,
+        codec: &impl Handoff,
+    ) -> Result<super::PrivateInboxRenewals> {
+        if !(2..=super::super::history::feed::MAX_SHARED_CHATS).contains(&contacts.len()) {
+            return Err(invalid());
+        }
+        let issued = approve_by
+            .checked_sub(super::LIFETIME_SECONDS)
+            .ok_or_else(invalid)?;
+        fresh(issued, now)?;
+        let expires_at = issued.checked_add(duration.seconds()).ok_or_else(invalid)?;
+        let setup = inbox::RenewalSetup {
+            approve_by: i64::try_from(approve_by).map_err(|_| invalid())?,
+            duration,
+            needs_reapproval: false,
+        };
+        let mut conn = self.lock_conn()?;
+        super::expire_sessions(&conn, now)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let link = confirmed(&tx)?;
+        if !has_table(&tx, "linked_renewal_groups")? {
+            return Err(invalid());
+        }
+        let mut group = None;
+        let mut packets = Vec::with_capacity(contacts.len());
+        for (index, &contact) in contacts.iter().enumerate() {
+            if contact == link.account || contacts[..index].contains(&contact) {
+                return Err(invalid());
+            }
+            let id = contact.to_wbg0_string();
+            // Equal deadlines and pins cannot establish group membership.
+            let batch: [u8; 16] = tx.query_row(
+                "SELECT batch FROM linked_renewal_groups WHERE contact=?1 AND device=?2",
+                params![id, link.device],
+                |row| row.get(0),
+            )?;
+            if group
+                .replace(batch)
+                .is_some_and(|previous| previous != batch)
+            {
+                return Err(invalid());
+            }
+            let context = Context {
+                db: self,
+                conn: &tx,
+                contact,
+                device: link.device,
+                now,
+                codec,
+            };
+            // The active inbox may have expired while the successor is pending.
+            if let Some((_, active)) = super::load_session(&tx, &id, &link.device, now)? {
+                current(&active, pin, None)?;
+            }
+            let (window, draft, queue_after) = context.draft(pin)?;
+            if queue_after.is_some() || window.issued != issued || window.duration != duration {
+                return Err(invalid());
+            }
+            draft.check_request_list(&tx, &link.device)?;
+            packets.push(codec.seal(&link.owner_route, &draft.request)?);
+            context.observe()?;
+        }
+        tx.commit()?;
+        Ok(super::PrivateInboxRenewals {
+            expires_at,
+            setup,
+            packets,
+        })
+    }
+
     /// Re-send pending renewals without signing replacements or changing
     /// current access. Renewals that carry queued replies stay individual.
     ///
@@ -684,6 +766,7 @@ impl super::VaultDb {
             now,
             codec,
         )
+        .map(|(wire, _)| wire)
     }
 }
 
@@ -717,7 +800,10 @@ impl<C> Context<'_, C> {
                 Action::Show
                     | Action::Inbox(
                         _,
-                        Operation::Poll | Operation::Receive(_) | Operation::ReceiveOnly(_)
+                        Operation::Poll
+                            | Operation::Receive(_)
+                            | Operation::ReceiveOnly(_)
+                            | Operation::ImportCopy(_)
                     )
             )
         {

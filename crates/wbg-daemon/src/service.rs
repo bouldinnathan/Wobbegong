@@ -4,6 +4,8 @@
 //! 64 KiB encrypt-before-transfer media replication.
 
 mod device_link;
+#[cfg(target_os = "linux")]
+pub(crate) use device_link::offline_qrs;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod device_text;
 
@@ -123,7 +125,7 @@ pub(crate) mod mobile_media;
 pub use mobile_mail::copy_linked_mailbox;
 #[cfg(feature = "android-app")]
 pub use mobile_mail::{MobileMailboxResult, copy_mobile_mailbox};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) mod device_sync;
 #[path = "network.rs"]
 mod network;
@@ -1203,6 +1205,10 @@ impl DaemonCore {
                 RelayConnectionStatus {
                     saved: saved_spec.is_some(),
                     temporary_recommendation,
+                    #[cfg(feature = "android-inbox-lab")]
+                    android_lab_pin: saved_spec
+                        .as_deref()
+                        .is_some_and(|spec| network::android_lab_router() == Some(spec)),
                     saved_spec,
                     address,
                     role,
@@ -6535,8 +6541,12 @@ impl DaemonCore {
             let Some(rt) = guard.as_ref() else {
                 return Ok(());
             };
-            #[cfg(target_os = "linux")]
-            if !self.managed_mesh() && !self.network.offline() && !self.network.strict() {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            if (cfg!(target_os = "linux") || self.config.mobile_media_controls)
+                && !self.managed_mesh()
+                && !self.network.offline()
+                && !self.network.strict()
+            {
                 // Retry failed preparation independently of ordinary chats.
                 let _ = rt.vault.prepare_device_notices(
                     &rt.identity,
@@ -6594,9 +6604,9 @@ impl DaemonCore {
             }
             first_error.map_or(Ok(()), Err)
         };
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let (result, _) = tokio::join!(primary, self.flush_device_inboxes(&vault_arc));
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         let result = primary.await;
         result
     }
@@ -6708,9 +6718,9 @@ impl DaemonCore {
                     // Sync packets never use the general push fallback or a
                     // carrier success as confirmation of account storage.
                     if let AppMessage::DeviceSync { payload } = message {
-                        #[cfg(target_os = "linux")]
+                        #[cfg(any(target_os = "linux", target_os = "android"))]
                         self.flush_device_copy(vault_arc, &entry, payload).await?;
-                        #[cfg(not(target_os = "linux"))]
+                        #[cfg(not(any(target_os = "linux", target_os = "android")))]
                         drop(payload);
                         continue;
                     }
@@ -6931,21 +6941,21 @@ impl DaemonCore {
         }
         match message {
             AppMessage::DeviceText { payload } => {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "android"))]
                 self.accept_inbox_text(&payload).await?;
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(any(target_os = "linux", target_os = "android")))]
                 drop(payload);
             }
             AppMessage::DeviceHistory { payload } => {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "android"))]
                 self.answer_device_history(&payload).await?;
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(any(target_os = "linux", target_os = "android")))]
                 drop(payload);
             }
             AppMessage::DeviceSync { payload } => {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "android"))]
                 self.accept_device_copy(&payload).await?;
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(any(target_os = "linux", target_os = "android")))]
                 drop(payload);
             }
             AppMessage::DmRouteUpdate {

@@ -107,12 +107,16 @@ impl LinkRequest {
     /// Rejects stale, mismatched, malformed or incorrectly signed requests.
     pub fn check(code: &str, expected: &[u8; 32], now: u64) -> Result<Self> {
         let req = Self(decode(code, "WBG-REQUEST-1:")?);
-        if req.0[..32] != *expected {
+        req.verify_for_device(expected, now)?;
+        Ok(req)
+    }
+
+    fn verify_for_device(&self, expected: &[u8; 32], now: u64) -> Result<()> {
+        if self.0[..32] != *expected {
             return Err(invalid());
         }
-        req.check_time(now)?;
-        verify(expected, &[REQUEST, &req.0[..72]].concat(), &req.0[72..])?;
-        Ok(req)
+        self.check_time(now)?;
+        verify(expected, &[REQUEST, &self.0[..72]].concat(), &self.0[72..])
     }
 
     fn approved_account(&self, code: &str) -> Result<AccountId> {
@@ -258,14 +262,18 @@ impl VaultDb {
     /// Refuses expired pending requests, invalid approvals and unrelated stores.
     pub fn device_link_state(&self, now: u64) -> Result<LinkState> {
         let conn = self.lock_conn()?;
-        let (req, approval) = target(&conn)?;
+        Self::read_device_link_state(&conn, now)
+    }
+
+    fn read_device_link_state(conn: &Connection, now: u64) -> Result<LinkState> {
+        let (req, approval) = target(conn)?;
         let device: [u8; 32] = req.0[..32].try_into().map_err(|_| invalid())?;
         if let Some(code) = approval {
             if code.starts_with(REVOKED_PREFIX) {
                 return Ok(LinkState::Revoked {
                     account: verify_owner(&code, REVOKED_PREFIX, REVOCATION, &device)?,
                     device,
-                    cleanup_available: has_table(&conn, "device_link_conversations")?
+                    cleanup_available: has_table(conn, "device_link_conversations")?
                         && conn.query_row(
                             "SELECT EXISTS(SELECT 1 FROM device_link_conversations)",
                             [],
@@ -301,12 +309,24 @@ impl VaultDb {
     /// # Errors
     /// Rejects invalid clocks, malformed stores, failed entropy and write errors.
     pub fn resume_device_link_with_renewal(&self, now: u64) -> Result<(LinkState, bool)> {
-        let mut renewed = false;
-        {
-            let mut conn = self.lock_conn()?;
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let (req, approval) = target(&tx)?;
-            let issued = req.issued()?;
+        self.resume_device_link_with_previous_id(now)
+            .map(|(state, previous)| (state, previous.is_some()))
+    }
+
+    /// Return the replaced public ID only on the call that renews the request.
+    /// The owner may have approved it. No old key or approval is carried forward.
+    ///
+    /// # Errors
+    /// Rejects invalid clocks, malformed stores, failed entropy and write errors.
+    pub fn resume_device_link_with_previous_id(
+        &self,
+        now: u64,
+    ) -> Result<(LinkState, Option<[u8; 32]>)> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (req, approval) = target(&tx)?;
+        let issued = req.issued()?;
+        let previous =
             if approval.is_none() && issued > 0 && now.saturating_sub(issued) >= LIFETIME_SECONDS {
                 let mut secret = Zeroizing::new([0u8; 64]);
                 getrandom::getrandom(secret.as_mut())
@@ -319,11 +339,13 @@ impl VaultDb {
                 {
                     return Err(invalid());
                 }
-                renewed = true;
-            }
-            tx.commit()?;
-        }
-        Ok((self.device_link_state(now)?, renewed))
+                Some(req.0[..32].try_into().map_err(|_| invalid())?)
+            } else {
+                None
+            };
+        let state = Self::read_device_link_state(&tx, now)?;
+        tx.commit()?;
+        Ok((state, previous))
     }
 
     /// Record an explicit owner approval and return its public proof.
@@ -405,11 +427,78 @@ impl VaultDb {
             }
             self.update_link_permissions(&tx, Some(device))?;
         }
-        let view = roster::owner_view(self, &tx, signer.account_id(), &roster::EMPTY)?;
+        let proof = self.link_approval_proof(&tx, signer, req)?;
+        tx.commit()?;
+        Ok(proof)
+    }
+
+    fn link_approval_proof(
+        &self,
+        conn: &Connection,
+        signer: &IdentityKeyPair,
+        req: &LinkRequest,
+    ) -> Result<String> {
+        let view = roster::owner_view(self, conn, signer.account_id(), &roster::EMPTY)?;
         let subject = [req.0.as_slice(), view.checkpoint()].concat();
         let proof = owner_proof(signer, PINNED_PREFIX, PINNED, &subject);
-        tx.commit()?;
         Ok(pinned_code(&proof, view.checkpoint()))
+    }
+
+    fn saved_link_request(conn: &Connection, device: &[u8; 32], now: u64) -> Result<LinkRequest> {
+        let req = conn.query_row(
+            "SELECT request FROM device_link_approvals WHERE device = ?1",
+            [device],
+            |row| row.get(0).map(LinkRequest),
+        )?;
+        req.verify_for_device(device, now)?;
+        Ok(req)
+    }
+
+    /// Offer only the original deadlines. An approval on this device does
+    /// not establish whether the new device has finished linking.
+    ///
+    /// # Errors
+    /// Returns an error if the owner or local permissions cannot be read.
+    pub fn device_approval_deadlines(&self, now: u64) -> Result<BTreeMap<[u8; 32], u64>> {
+        let conn = self.lock_conn()?;
+        let mut deadlines = BTreeMap::new();
+        for device in self.local_approvals(&conn)? {
+            if !revoked(&conn, &device)?
+                && let Ok(req) = Self::saved_link_request(&conn, &device, now)
+            {
+                deadlines.insert(device, req.expires_at()?);
+            }
+        }
+        Ok(deadlines)
+    }
+
+    /// Regenerate a proof for an existing local approval using the current
+    /// roster. Never insert an approval, change its name or extend its life.
+    ///
+    /// # Errors
+    /// Rejects foreign signers, inactive keys, stale deadlines and invalid requests.
+    pub fn reopen_device_approval(
+        &self,
+        signer: &IdentityKeyPair,
+        device: &[u8; 32],
+        expires_at: u64,
+        now: u64,
+    ) -> Result<String> {
+        if *device == self.local_device_id(signer)? || *device == signer.ed25519_public_bytes() {
+            return Err(invalid());
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if revoked(&tx, device)? || !self.local_approvals(&tx)?.contains(device) {
+            return Err(invalid());
+        }
+        let req = Self::saved_link_request(&tx, device, now)?;
+        if req.expires_at()? != expires_at {
+            return Err(invalid());
+        }
+        let proof = self.link_approval_proof(&tx, signer, &req)?;
+        tx.commit()?;
+        Ok(proof)
     }
 
     /// Permanently remove this key from the owner's active approvals. The
@@ -522,6 +611,7 @@ impl VaultDb {
         history::catchup::forget(tx, None)?;
         for table in [
             "device_link_history",
+            "device_link_names",
             "device_link_conversations",
             "device_roster_target",
             "linked_text_sessions",
@@ -651,6 +741,45 @@ impl VaultDb {
         Ok(statement
             .query_map([MAX_LINKS], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Read one page of contacts still targeted by a revoked device's notices.
+    /// A receipt can remove rows between reads. Resume after the last contact
+    /// ID so those removals never shift another contact past the cursor.
+    ///
+    /// # Errors
+    /// Rejects active or unknown devices, invalid IDs and unreadable records.
+    pub fn pending_notice_recipients(
+        &self,
+        device: &[u8; 32],
+        after: Option<&str>,
+    ) -> Result<(Vec<String>, bool)> {
+        const PAGE: u16 = 16;
+        let conn = self.lock_conn()?;
+        let valid = |id: &str| {
+            id.len() == 48
+                && AccountId::from_wbg0_string(id).is_ok_and(|a| a.to_wbg0_string() == id)
+        };
+        if !revoked(&conn, device)? || after.is_some_and(|id| !valid(id)) {
+            return Err(invalid());
+        }
+        if !has_table(&conn, "device_notice_targets")? {
+            return Ok((Vec::new(), false));
+        }
+        let mut query = conn.prepare(
+            "SELECT DISTINCT contact FROM device_notice_targets
+             WHERE device = ?1 AND (?2 IS NULL OR contact > ?2)
+             ORDER BY contact LIMIT ?3",
+        )?;
+        let mut contacts = query
+            .query_map(params![device, after, PAGE + 1], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        if contacts.iter().any(|id| !valid(id)) {
+            return Err(invalid());
+        }
+        let more = contacts.len() > usize::from(PAGE);
+        contacts.truncate(usize::from(PAGE));
+        Ok((contacts, more))
     }
 
     /// List public device keys approved on this account. Approval does not
@@ -872,6 +1001,15 @@ mod tests {
             db.linked_history().unwrap().messages[0].body,
             "before migration"
         );
+        db.name_linked_contact(
+            &owner.account_id().to_wbg0_string(),
+            &hex::encode(device),
+            &peer,
+            "Saved contact",
+            false,
+            "On this phone",
+        )
+        .unwrap();
         let packet = source
             .export_linked_history(&owner, &device, &request, &[], now, |_, bytes| {
                 Ok(bytes.to_vec())
@@ -889,9 +1027,12 @@ mod tests {
         assert_eq!(
             db.lock_conn()
                 .unwrap()
-                .query_row("SELECT count(*) FROM device_link_conversations", [], |r| {
-                    r.get::<_, i64>(0)
-                })
+                .query_row(
+                    "SELECT (SELECT count(*) FROM device_link_conversations)
+                        + (SELECT count(*) FROM device_link_names)",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
                 .unwrap(),
             0
         );
@@ -909,6 +1050,25 @@ mod tests {
         let proof = approve("Phone").unwrap();
         let device = db.device_approvals().unwrap()[0];
         assert_eq!(db.device_names().unwrap()[&device], "Phone");
+        assert_eq!(db.device_approval_deadlines(101).unwrap()[&device], 1000);
+        assert!(db.device_approval_deadlines(1000).unwrap().is_empty());
+        assert!(
+            db.reopen_device_approval(&owner, &device, 1000, 999)
+                .unwrap()
+                == proof
+        );
+        assert!(
+            db.reopen_device_approval(&owner, &device, 1000, 1000)
+                .is_err()
+        );
+        assert!(
+            db.reopen_device_approval(&owner, &device, 1001, 101)
+                .is_err()
+        );
+        assert!(
+            db.reopen_device_approval(&owner, &[0; 32], 1000, 101)
+                .is_err()
+        );
         assert_eq!(approve("Phone").unwrap(), proof);
         db.set_device_name(&device, "Phone", "Travel").unwrap();
         assert!(approve("Phone").is_err());
@@ -975,7 +1135,21 @@ mod tests {
             BTreeMap::from([(keys[0], "Phone".to_owned())])
         );
         assert!(db.paused_device_approvals().unwrap().is_empty());
+        assert!(
+            db.reopen_device_approval(&owner, &keys[0], 1000, 101)
+                .unwrap()
+                == proof
+        );
         db.revoke_device_link(&owner, &keys[0]).unwrap();
+        assert!(
+            db.reopen_device_approval(&owner, &keys[0], 1000, 101)
+                .is_err()
+        );
+        assert!(
+            !db.device_approval_deadlines(101)
+                .unwrap()
+                .contains_key(&keys[0])
+        );
         assert!(db.device_names().unwrap().is_empty());
         assert!(db.set_device_name(&keys[0], "", "Revoked").is_err());
         assert!(db.paused_device_approvals().unwrap().is_empty());
@@ -988,6 +1162,11 @@ mod tests {
         assert_eq!(db.get_local_account().unwrap().unwrap(), record);
         assert_eq!(db.paused_device_approvals().unwrap(), keys);
         assert!(db.set_device_name(&keys[0], "Phone", "Paused").is_err());
+        assert!(db.device_approval_deadlines(101).unwrap().is_empty());
+        assert!(
+            db.reopen_device_approval(&owner, &keys[0], 1000, 101)
+                .is_err()
+        );
         assert!(db.approve_device_link(&owner, &first, 101).is_err());
         db.approve_device_link(&owner, &request(3), 101).unwrap();
         assert_eq!(db.paused_device_approvals().unwrap(), keys);
@@ -1336,17 +1515,31 @@ mod tests {
         assert_eq!(source.device_approvals().unwrap(), [kept]);
         assert_eq!(source.recent_device_revocations().unwrap(), [lost]);
         assert_eq!(source.pending_device_notice_contacts().unwrap()[&lost], 0);
+        let page = |after| source.pending_notice_recipients(&lost, after).unwrap();
+        assert_eq!(page(None), (vec![], false));
+        assert!(source.pending_notice_recipients(&kept, None).is_err());
+        assert!(
+            source
+                .pending_notice_recipients(&lost, Some("bad"))
+                .is_err()
+        );
+        let mut contacts: Vec<_> = (1..=17)
+            .map(|i| AccountId([i; 32]).to_wbg0_string())
+            .collect();
+        contacts.sort();
         {
             let conn = source.lock_conn().unwrap();
             conn.execute_batch("CREATE TABLE IF NOT EXISTS device_notice_targets(
                 id INTEGER PRIMARY KEY, contact TEXT NOT NULL, device BLOB NOT NULL, relay BLOB NOT NULL,
                 UNIQUE(contact,device,relay))").unwrap();
             for (device, contact, router) in [
-                (lost, "one", 1u8),
-                (lost, "one", 2),
-                (lost, "two", 1),
-                (kept, "three", 1),
-            ] {
+                (lost, &contacts[0], 1u8),
+                (lost, &contacts[0], 2),
+                (kept, &contacts[1], 1),
+            ]
+            .into_iter()
+            .chain(contacts[1..].iter().map(|id| (lost, id, 1)))
+            {
                 conn.execute(
                     "INSERT INTO device_notice_targets(contact,device,relay) VALUES (?1,?2,?3)",
                     params![contact, device, [router; 32]],
@@ -1356,8 +1549,24 @@ mod tests {
         }
         assert_eq!(
             source.pending_device_notice_contacts().unwrap(),
-            BTreeMap::from([(lost, 2)])
+            BTreeMap::from([(lost, 17)])
         );
+        let (first_page, more) = page(None);
+        assert!(more);
+        assert_eq!(first_page, contacts[..16]);
+        source
+            .lock_conn()
+            .unwrap()
+            .execute(
+                "DELETE FROM device_notice_targets WHERE device=?1 AND contact=?2",
+                params![lost, contacts[0]],
+            )
+            .unwrap();
+        assert_eq!(
+            page(Some(&first_page[15])),
+            (contacts[16..].to_vec(), false)
+        );
+        assert_eq!(page(None), (contacts[1..].to_vec(), false));
         assert!(source.device_revocation_notice(&owner, &lost).unwrap() == notice);
         assert!(source.device_revocation_notice(&stranger, &lost).is_err());
         assert!(source.device_revocation_notice(&owner, &kept).is_err());
@@ -1547,11 +1756,12 @@ mod tests {
         let old_proof = source
             .approve_device_link(&owner, &old_request, now)
             .unwrap();
-        let (LinkState::Pending { device, code }, true) =
-            db.resume_device_link_with_renewal(now + 900).unwrap()
+        let (LinkState::Pending { device, code }, Some(previous)) =
+            db.resume_device_link_with_previous_id(now + 900).unwrap()
         else {
             panic!()
         };
+        assert_eq!(previous, old);
         assert_ne!(device, old);
         assert_eq!(
             LinkRequest::check(&code, &device, now + 900)
@@ -1561,8 +1771,8 @@ mod tests {
             now + 1800
         );
         assert!(
-            matches!(db.resume_device_link_with_renewal(now + 901).unwrap(),
-            (LinkState::Pending { device: held, .. }, false) if held == device)
+            matches!(db.resume_device_link_with_previous_id(now + 901).unwrap(),
+            (LinkState::Pending { device: held, .. }, None) if held == device)
         );
         assert!(
             db.finish_device_link(&old_proof, account, now + 901)

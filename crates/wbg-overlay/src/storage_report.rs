@@ -199,7 +199,12 @@ pub(super) async fn send(
     let mut stream = state.submission_stream(&hops[0]).await?;
     state.check_route(hops, packet)?;
     write_envelope_frame(&mut stream, &env, state.io_timeout).await?;
-    stream.shutdown().await.map_err(frame_io_error)?;
+    // ADB reverse may drop the entire write on a TCP half-close. The
+    // length-prefixed frame already tells the router when to reply.
+    // Keep the same bounded wait and require the same proof of storage.
+    if !state.android_loopback_submission(&hops[0]) {
+        stream.shutdown().await.map_err(frame_io_error)?;
+    }
     // Old routers ignore the optional request and close without a reply.
     let response = read_client_envelope_frame(&mut stream, SENDER_WAIT).await;
     state.check_route(hops, packet)?;

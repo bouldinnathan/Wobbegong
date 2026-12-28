@@ -1466,6 +1466,12 @@ const apiRequest = (method, path, body) => new Promise(resolve => {
     def test_scan_only_fills_the_requested_empty_field_on_the_same_device(self) -> None:
         js = (CLIENT_DIR / "ui" / "app.js").read_text(encoding="utf-8")
         scanner = js[js.index("  function clearScannedAccount"):js.index("  async function submitDeviceLink")]
+        scanner += js[js.index("  function selectedDraftRoute("):js.index("  function labChatRoute(")]
+        scanner += js[js.index("  function reviewedInboxReady("):js.index("  function queueReceiveLabel(")]
+        scanner += js[js.index("  function privateRenewalGrants("):js.index("  function privateRenewalContacts(")]
+        scanner += js[js.index("  function renewalApproval("):js.index("  function renewalRetryGroups(")]
+        scanner += js[js.index("  function renewalAction("):js.index("  function privateRenewalGrants(")]
+        scanner += js[js.index("  const inboxChoices ="):js.index("  function showRenewalSharing(")]
         scanner += next(line for line in js.splitlines() if "const REQUEST_ACCOUNT_ID =" in line)
         scanner += js[js.index("  function validWifiRouter("):js.index("  function finishWifiScan(")]
         harness = r"""
@@ -1475,13 +1481,15 @@ let linkRequest = null, historyRequest = null, deviceTextRequest = null, linkedT
 const el = id => nodes[id] ??= {value:"", dataset:{}, classList:{remove(){},add(){}}, getClientRects:()=>[{}],
   addEventListener(name, fn){this[name]=fn}, scrollIntoView(){}, focus(){}};
 const document = el("document");
-let extra=[], routerEdits=0, replyQueue=null;
+let extra=[], routerEdits=0, replyQueue=null, reviewedThread=null, enteredInboxIds=null, draftRecipient=null;
+let reviewedSetup=null;
 const additionalInboxes=()=>extra, privateInboxClient=()=>"android";
 function resetDeviceTextAction(event) {
   assert.equal(event.target,el("device-text-router"));
   routerEdits++;
   el("device-text-pass").value="";
   el("device-text-consent").checked=false;
+  el("device-text-remember").checked=false;
 }
 enableLinkScanner();
 el("link-new").open = true;
@@ -1605,8 +1613,19 @@ for (const code of [approval, invite+"\n", invite+"?", "127.0.0.1:0"+key, "10.0.
 assert.equal(routerEdits,0); assert.equal(router.value,"");
 scan("router"); router.value="typed"; result(invite);
 assert.equal(router.value,"typed"); router.value="";
+const routerWarning=el("device-text-router-warning");
+scan("router"); result(invite);
+assert.equal(routerEdits,0); assert.equal(router.value,"");
+assert.match(routerWarning.textContent,/loopback.*ADB forwarding/);
+linkedTextIdentity.labRouter=invite;
+for (const wrong of [invite.replace("1.2:","1.3:"), invite.replace("4567","4568"),invite.replace("#a","#b")]) {
+  scan("router"); result(wrong);
+  assert.equal(routerEdits,0); assert.equal(router.value,"");
+  assert.match(routerWarning.textContent,/Use lab router/);
+}
 scan("router"); result(invite);
 assert.equal(router.value,invite); assert.equal(routerEdits,1);
+assert.equal(routerWarning.textContent,"");
 assert.match(el("device-text-status").textContent,/Compare the full address/);
 router.value=""; action.value="send_request_inbox"; scan("router"); result("127.0.0.1:1234"+key);
 assert.equal(router.value,"127.0.0.1:1234"+key); assert.equal(routerEdits,2);
@@ -1633,13 +1652,346 @@ extra=["one"]; scan("router"); result(invite);
 assert.equal(router.value,invite); assert.equal(routerEdits,3);
 router.value=""; action.value="check_inbox"; scan("router"); result(invite);
 assert.equal(router.value,invite); assert.equal(routerEdits,4);
+delete linkedTextIdentity.labRouter;
+router.value="";
+for (const kind of ["receive_inbox","check_inbox","reply_inbox"]) {
+  action.value=kind;
+  extra=kind==="reply_inbox"?[]:["one"];
+  scan("router"); result(invite);
+  assert.equal(router.value,""); assert.equal(routerEdits,4);
+  assert.match(routerWarning.textContent,/loopback/);
+}
+linkedTextIdentity.labRouter=invite;
 router.value=""; action.value="reply_inbox"; extra=[];
 remember.checked=consent.checked=true; password.value="stale";
 scan("router"); result(invite);
 assert.equal(router.value,invite); assert.equal(routerEdits,5);
 assert.ok(!remember.checked && !consent.checked && !password.value);
+const lab = (isTrusted=true) => el("device-text-use-lab-router").click({isTrusted});
+delete linkedTextIdentity.labRouter;
+router.value=""; lab();
+linkedTextIdentity.labRouter=invite;
+lab(false);
+grants[1].expires_at=1; lab(); grants[1].expires_at=expiry;
+draft.value="keep"; lab(); assert.equal(draft.value,"keep"); draft.value="";
+linkedTextIdentity.labRouter="8.8.8.8:4567"+key; lab();
+linkedTextIdentity.labRouter=invite;
+assert.equal(router.value,""); assert.equal(routerEdits,5);
+router.value="typed"; lab(); assert.equal(router.value,"typed"); router.value="";
+remember.checked=consent.checked=true; password.value="stale";
+lab();
+assert.equal(router.value,invite); assert.equal(routerEdits,6);
+assert.ok(!remember.checked && !consent.checked && !password.value);
+assert.match(el("device-text-status").textContent,/Lab router selected.*Compare/);
+router.value=""; action.value="sync_history"; lab();
+assert.equal(router.value,"");
+linkedTextIdentity.contacts=[{contact:"two",history_shared:true}];
+scan("router"); lab(); router.value=""; result(invite);
+assert.equal(router.value,""); assert.equal(routerEdits,7);
+action.value="reply_inbox"; el("device-text-later").checked=true;
+draft.value="offline draft";
+draftRecipient={identity:linkedTextIdentity,action:action.value,contact:"two"};
+reviewedThread={identity:linkedTextIdentity,contact:"two",router:"live"};
+lab(); reviewedThread.router=null; reviewedThread.contact="one"; lab();
+reviewedThread.contact="two";
+grants[1].needs_reapproval=true; lab(); delete grants[1].needs_reapproval;
+assert.equal(router.value,""); assert.equal(routerEdits,7);
+password.value="old"; consent.checked=remember.checked=true;
+lab();
+assert.equal(router.value,invite); assert.equal(routerEdits,8);
+assert.equal(draft.value,"offline draft"); assert.ok(el("device-text-later").checked);
+assert.ok(!remember.checked && !consent.checked && !password.value);
+router.value=draft.value=""; reviewedThread=draftRecipient=null;
+linkedTextIdentity.pending_replies=[{contact:"two",expires_at:expiry-1}];
+lab(); action.value="review_queue_inbox"; lab();
+linkedTextIdentity.pending_replies[0].expires_at=expiry;
+replyQueue={}; lab(); replyQueue=null;
+extra=["one"]; lab(); extra=[];
+grants[1].needs_reapproval=true;
+scan("router"); result(invite);
+assert.equal(router.value,""); assert.equal(routerEdits,8);
+lab(); assert.equal(router.value,invite); assert.equal(routerEdits,9);
+router.value=""; extra=["one"]; action.value="renew_inbox";
+linkedTextIdentity.pending_replies=[];
+grants[0].established=true;
+grants[0].receiveGroup=grants[1].receiveGroup=["one","two"];
+scan("router"); grants[0]={...grants[0]}; result(invite);
+scan("router"); el("device-text-duration").value="one_day"; result(invite);
+scan("router"); linkedTextIdentity.renewals=[{contact:"one"}]; result(invite);
+linkedTextIdentity.renewals=[];
+assert.equal(router.value,""); assert.equal(routerEdits,9);
+scan("router"); result(invite);
+assert.equal(router.value,invite); assert.equal(routerEdits,10);
+assert.equal(pickedSetupRouter.action,"renew_inbox");
+assert.deepEqual(pickedSetupRouter.grants,[grants[1],grants[0]]);
+// A phone without a saved address can rescan for the same signed
+// renewal, including after the old grant expires.
+router.value=""; extra=[];
+linkedTextIdentity.inboxes=[];
+linkedTextIdentity.inbox_access=[];
+reviewedSetup={contact:"two",expires_at:expiry+86400,
+  setup:{duration:"one_day",approve_by:expiry,needs_reapproval:false}};
+linkedTextIdentity.renewals=[reviewedSetup];
+scan("router"); linkedTextIdentity.renewals=[{...reviewedSetup}]; result(invite);
+linkedTextIdentity.renewals=[reviewedSetup];
+scan("router"); reviewedSetup.setup.needs_reapproval=true; result(invite);
+reviewedSetup.setup.needs_reapproval=false;
+scan("router"); reviewedSetup.setup.approve_by=1; result(invite);
+reviewedSetup.setup.approve_by=expiry;
+extra=["one"]; lab(); extra=[];
+assert.equal(router.value,""); assert.equal(routerEdits,10);
+scan("router"); result(invite);
+assert.equal(router.value,invite); assert.equal(routerEdits,11);
+assert.equal(pickedSetupRouter.grants[0],reviewedSetup);
 """
         subprocess.run(["node", "-e", scanner + harness], check=True, timeout=5)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is unavailable")
+    def test_original_phone_scans_request_and_device_id_independently(self) -> None:
+        js = (CLIENT_DIR / "ui" / "app.js").read_text(encoding="utf-8")
+        scanner = js[js.index("  function enableOwnerScanner("):js.index("  function clearScannedAccount(")]
+        scanner += js[js.index("  function phoneInboxOwner("):js.index("  let deviceReviewChat")]
+        scanner += js[js.index("  function additionalInboxes("):js.index("  function showSharedChoices(")]
+        scanner += js[js.index("  function groupedDeviceId("):js.index("  function showOwnerAccountCode(")]
+        scanner += js[js.index("  function clearOwnerProof("):js.index("  function reviewManagedChats(")]
+        scanner += js[js.index('    for (const id of ["link-owner-request"'):js.index('    el("link-shared-chats").addEventListener')]
+        scanner += js[js.index('    for (const id of ["history-contact", "history-device"'):js.index('    el("history-select").addEventListener')]
+        harness = r"""
+const assert = require("node:assert/strict");
+let enteredInboxIds = null;
+const nodes = {}, el = id => nodes[id] ??= {
+  value:"", getClientRects:()=>[{}], classList:{remove(){},add(){},toggle(){}},
+  addEventListener(name, fn){this[name]=fn}, setCustomValidity(value){this.invalid=value},
+  dispatchEvent(event){this[event.type](); if (event.bubbles) owner[event.type]()},
+  replaceChildren(){}, focus(){}, scrollIntoView(){}
+};
+const state = {unlocked:true,account:{account_id:"original"},vaultLockGeneration:1,mediaSession:2};
+let linkRequest=null, historyRequest=null, deviceTextRequest=null;
+const androidWebView=true, navigator={userAgent:"WobbegongLinkScanner"}, document=el("document");
+const owner=el("link-owner"), request=el("link-owner-request"), device=el("link-owner-device");
+const check=el("link-device-checked"), password=el("link-owner-password");
+const start=(kind, isTrusted=true)=>el("link-scan-device-"+kind).click({isTrusted,preventDefault(){}});
+const finder=el("link-find"), search=el("link-find-input");
+let rosterRequest={}, searches=0;
+function changeDeviceSearch(){searches++}
+search.input=changeDeviceSearch;
+const find=(isTrusted=true)=>el("link-scan-find").click({isTrusted,preventDefault(){}});
+const result=detail=>document["wbg-link-scan"]({detail});
+const code="WBG-REQUEST-1:"+"a".repeat(181)+"Q", id="WBG-LINK-DEVICE-1:"+"1234abcd".repeat(8);
+owner.open=true;
+"""
+        checks = r"""
+enableOwnerScanner();
+assert.equal(el("link-scan-device-request").click,undefined);
+navigator.userAgent+=" WobbegongOwnerScanner WobbegongInboxScanner WobbegongInboxApprovalScanner";
+enableOwnerScanner();
+find(); result(id);
+finder.open=true;
+find(false); result(id);
+find(); result(code);
+find(); rosterRequest={}; result(id);
+find(); state.vaultLockGeneration++; result(id);
+find(); owner.input(); result(id);
+find(); finder.open=false; result(id);
+finder.open=true;
+assert.equal(search.value+request.value+device.value,"");
+find(); result(id);
+assert.equal(search.value,"1234abcd".repeat(8));
+assert.equal(request.value+device.value,"");
+const afterFind=searches;
+find(); result(id.replace("1234","4321"));
+assert.equal(searches,afterFind);
+assert.equal(search.value,"1234abcd".repeat(8));
+search.value="";
+finder.open=false;
+start("id"); result(id);
+start("request",false); result(code);
+start("request"); result(id);
+start("request"); result(code.slice(0,-1)+"B");
+start("request"); state.vaultLockGeneration++; result(code);
+start("request"); state.account.account_id="changed"; result(code);
+start("request"); owner.toggle(); result(code);
+start("request"); document.visibilitychange(); result(code);
+state.pairedBrowser=true; start("request"); result(code); state.pairedBrowser=false;
+assert.equal(request.value+device.value,"");
+password.value="old"; check.checked=true; el("link-approval-code").value="previous";
+start("request");
+assert.equal(password.value+el("link-approval-code").value,"");
+assert.ok(!check.checked);
+result(code);
+assert.equal(request.value,code);
+assert.equal(device.value,"");
+start("id"); result(code);
+start("id"); owner.input(); result(id);
+start("id"); request.value=code.slice(0,-1)+"A"; result(id); request.value=code;
+start("id"); linkRequest={}; result(id); linkRequest=null;
+start("id"); state.unlocked=false; result(id); state.unlocked=true;
+assert.equal(device.value,"");
+start("id"); result(id);
+assert.equal(device.value,id);
+assert.equal(el("link-owner-groups").textContent,Array(8).fill("1234abcd").join(" "));
+assert.ok(!device.invalid && check.required && !check.checked);
+start("id"); result(id.replace("1234","2345"));
+assert.equal(device.value,id);
+check.checked=true; password.value="entered"; request.input();
+assert.ok(!check.checked && !password.value);
+const update=el("history-request"), target=el("history-device"), contact=el("history-contact");
+const transfer=el("history-owner"), more={dataset:{contact:"other"},value:"name"};
+el("history-choices").querySelectorAll=()=>[more];
+const copy="WBG-HISTORY-2:"+"a".repeat(224), page="WBG-CATCHUP-1:"+"b".repeat(266)+"A";
+const scanUpdate=()=>el("link-scan-update-request").click({isTrusted:true,preventDefault(){}});
+transfer.open=true;
+scanUpdate(); result(copy);
+target.value="a".repeat(64); contact.value="one";
+el("history-copy").value="previous"; el("history-owner-pass").value="old"; el("history-full").checked=true;
+scanUpdate(); result(code);
+assert.ok(!el("history-copy").value && !el("history-owner-pass").value && !el("history-full").checked);
+scanUpdate(); result("WBG-SHARED-CHATS-1:"+"a".repeat(224));
+scanUpdate(); target.value="b".repeat(64); result(copy);
+scanUpdate(); contact.value="two"; result(copy);
+scanUpdate(); more.value="texts"; result(copy);
+scanUpdate(); transfer.toggle(); result(page);
+assert.equal(update.value,"");
+scanUpdate(); result(copy); assert.equal(update.value,copy);
+scanUpdate(); result(page); assert.equal(update.value,copy);
+update.value=""; scanUpdate(); result(page);
+assert.equal(update.value,page);
+assert.ok(!el("history-full").checked && !el("history-owner-pass").value);
+update.value=""; contact.value="list-only"; target.value="AB".repeat(32);
+const listRequest="WBG-HISTORY-2:"+Buffer.alloc(168,0xab).toString("base64url");
+scanUpdate(); result(page);
+assert.equal(update.value,"");
+assert.match(el("history-owner-status").textContent,/Request an update/);
+scanUpdate(); result(copy);
+assert.equal(update.value,"");
+assert.match(el("history-owner-status").textContent,/different device/);
+scanUpdate(); result(listRequest);
+assert.equal(update.value,listRequest);
+update.value=""; contact.value="contacts-only";
+scanUpdate(); result(copy);
+assert.equal(update.value,"");
+scanUpdate(); result(listRequest);
+assert.equal(update.value,listRequest);
+const dmBlocked=()=>false, dmRemoved=()=>false;
+const select=el("device-text-select"), sharing=el("device-text-input"), router=el("device-text-router");
+const choice={value:"two"}, extra={contact_id:"two",verified:true};
+state.contacts=[{contact_id:"one",verified:true},extra];
+state.network={active_mode:"relay_only"};
+state.deviceTextMode="phone_owner";
+el("device-text").open=true;
+el("device-text-action").value="share_history";
+el("device-text-key").value="ab".repeat(32);
+select.value="one";
+router.value="pin";
+sharing.input=()=>{};
+let picks=[];
+el("device-text-choices").querySelectorAll=()=>picks;
+const scanShare=(isTrusted=true)=>el("link-scan-share-request").click({isTrusted,preventDefault(){}});
+const single="WBG-CATCHUP-1:"+Buffer.alloc(200,0xab).toString("base64url");
+const group="WBG-SHARED-CHATS-1:"+Buffer.alloc(168,0xab).toString("base64url");
+scanShare(false); result(single);
+scanShare(); result(group);
+scanShare(); result(copy);
+scanShare(); result(page);
+scanShare(); el("device-text").toggle(); result(single);
+scanShare(); router.value="other"; result(single);
+scanShare(); picks=[choice]; result(single);
+scanShare(); result(single);
+scanShare(); extra.verified=false; result(group);
+extra.verified=true;
+scanShare(); state.vaultLockGeneration++; result(group);
+scanShare(); state.network.active_strict=true; result(group);
+state.network.active_strict=false;
+assert.equal(sharing.value,"");
+scanShare(); result(group); assert.equal(sharing.value,group);
+picks=[]; scanShare(); result(single); assert.equal(sharing.value,group);
+sharing.value=""; scanShare(); result(single); assert.equal(sharing.value,single);
+const inboxChoices=new Map([["preview",{}],["one_day",{}]]);
+const scanInbox=(isTrusted=true)=>el("link-scan-inbox-request").click({isTrusted,preventDefault(){}});
+const action=el("device-text-action"), duration=el("device-text-duration");
+const payload=Buffer.alloc(4096,0xab).toString("base64url");
+const inbox="WBG-INBOX-REQUEST-1:"+payload, privateCode="WBG-DEVICE-TEXT-1:"+payload;
+sharing.value=""; duration.value="preview";
+scanInbox(); result(inbox);
+action.value="send_approval_inbox";
+scanInbox(false); result(inbox);
+scanInbox(); result(privateCode);
+scanInbox(); result(single);
+scanInbox(); result(inbox.slice(0,-1)+"B");
+scanInbox(); result(inbox+"a");
+scanInbox(); duration.value="one_day"; result(inbox);
+scanInbox(); router.value="changed"; result(inbox);
+scanInbox(); select.value="two"; result(inbox);
+scanInbox(); extra.verified=false; result(inbox); extra.verified=true;
+scanInbox(); el("device-text-key").value="ce".repeat(32); result(inbox);
+scanInbox(); state.network.active_strict=true; result(inbox); state.network.active_strict=false;
+scanInbox(); state.mediaSession++; result(inbox);
+scanInbox(); action.value="approve_inbox"; result(inbox);
+assert.equal(sharing.value,"");
+for(const kind of ["approve_inbox","send_approval_inbox"]){
+  action.value=kind; sharing.value="";
+  scanInbox(); result(inbox); assert.equal(sharing.value,privateCode);
+  assert.match(el("device-text-status").textContent,/Request scanned.*duration/);
+  scanInbox(); result(single); assert.equal(sharing.value,privateCode);
+}
+const scanApproval=(isTrusted=true)=>el("link-scan-inbox-approval").click({isTrusted,preventDefault(){}});
+const approval="WBG-INBOX-APPROVAL-1:"+payload;
+const scanContactDevice=(isTrusted=true)=>el("link-scan-inbox-device").click({isTrusted,preventDefault(){}});
+const contactDevice=el("device-text-key");
+const previousKey=contactDevice.value;
+contactDevice.input=()=>{};
+scanContactDevice(); result(id);
+assert.equal(contactDevice.value,previousKey);
+action.value="accept_inbox";
+contactDevice.value="";
+scanContactDevice(); result(id);
+assert.equal(contactDevice.value,"");
+sharing.value="";
+scanContactDevice(false); result(id);
+scanContactDevice(); result(approval);
+scanContactDevice(); select.value="one"; result(id);
+scanContactDevice(); router.value="pin"; result(id);
+scanContactDevice(); state.vaultLockGeneration++; result(id);
+scanContactDevice(); sharing.value=privateCode; result(id);
+sharing.value="";
+scanContactDevice(); action.value="deliver_inbox"; result(id);
+assert.equal(contactDevice.value,"");
+action.value="accept_inbox";
+scanContactDevice(); result(id);
+assert.equal(contactDevice.value,"1234abcd".repeat(8));
+assert.equal(sharing.value,"");
+scanContactDevice(); result(id.replace("1234","2345"));
+assert.equal(contactDevice.value,"1234abcd".repeat(8));
+contactDevice.value=previousKey;
+action.value="send_approval_inbox"; select.value="two"; router.value="changed";
+sharing.value="";
+scanInbox(); result(approval);
+scanApproval(); result(approval);
+action.value="accept_inbox";
+scanInbox(); result(inbox);
+scanApproval(false); result(approval);
+scanApproval(); result(inbox);
+scanApproval(); result(privateCode);
+scanApproval(); result(approval.slice(0,-1)+"B");
+scanApproval(); action.value="deliver_inbox"; result(approval);
+scanApproval(); duration.value="preview"; result(approval);
+scanApproval(); router.value="new"; result(approval);
+scanApproval(); select.value="one"; result(approval);
+scanApproval(); el("device-text-key").value="da".repeat(32); result(approval);
+scanApproval(); state.vaultLockGeneration++; result(approval);
+scanApproval(); state.network.restart_required=true; result(approval);
+state.network.restart_required=false;
+assert.equal(sharing.value,"");
+for(const kind of ["accept_inbox","deliver_inbox","replace_inbox"]){
+  action.value=kind; sharing.value="";
+  scanApproval(); result(approval);
+  assert.equal(sharing.value,privateCode);
+  assert.match(el("device-text-status").textContent,/Approval scanned.*duration/);
+  scanApproval(); result(approval.replace(payload,"a".repeat(1365)+"Q"));
+  assert.equal(sharing.value,privateCode);
+}
+"""
+        subprocess.run(["node", "-e", harness + scanner + checks], check=True, timeout=5)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is unavailable")
     def test_linked_inbox_consent_and_cleanup(self) -> None:
@@ -1652,29 +2004,47 @@ assert.ok(!remember.checked && !consent.checked && !password.value);
             self.assertIn(f'id="link-resume-{choice}" aria-describedby="link-{choice}-help link-offline-help"', html)
         self.assertLess(html.index('id="link-new"'), html.index('id="gate-create-form"'))
         link_form = html.split('id="link-start"', 1)[1].split('</form>', 1)[0]
+        self.assertLess(html.index('id="link-new-status"'), html.index('id="link-start"'))
+        for labels in re.findall(r'aria-describedby="([^"]+)"', link_form):
+            for label in labels.split():
+                self.assertEqual(html.count(f'id="{label}"'), 1, label)
         self.assertIn('id="link-resume"', link_form.split('type="submit"', 1)[1].split('>', 1)[0])
         self.assertLess(link_form.index('id="link-request"'), link_form.index('id="link-read-option"'))
+        self.assertIn('type="submit" class="btn btn-secondary" id="link-resume-receive"', link_form)
+        self.assertIn('type="submit" class="btn btn-secondary" id="link-resume-write"', link_form)
+        self.assertIn('type="submit" class="btn btn-secondary" id="link-resume-sync"', link_form)
         # Removal hides the editor. Its confirmation preview must remain visible.
         self.assertLess(html.index('id="device-text-thread"'), html.index('id="device-text-input-row"'))
         js = (CLIENT_DIR / "ui" / "app.js").read_text(encoding="utf-8")
-        form = js[js.index("  let deviceTextRequest"):js.index("  async function copyDeviceText")]
+        form = js[js.index("  let deviceTextRequest"):js.index("  let historyOffset")]
+        form += js[js.index("  function backWithinWorkspace("):js.index("  async function markVisibleConversationRead(")]
+        form += js[js.index('    document.addEventListener("wbg-android-back"'):js.index('    // Top Ribbon & Rail triggers')]
         form += js[js.index("  function composingKey("):js.index("  function plainCallKey(")]
         form += js[js.index("  function validWifiRouter("):js.index("  function finishWifiScan(")]
         form += js[js.index("  function canShareRouter("):js.index("  function clearRouterInvitationCopy(")]
         form += js[js.index("  function relayHostAndPort("):js.index("  let resetHomeRelayForm")]
         form += js[js.index("  function showLinkedHistory("):js.index("  function paintLinkCode(")]
         form += js[js.index("  function chooseHistoryContact("):js.index("  function showLinkedHistory(")]
-        form += js[js.index("  function cancelDeviceRevocation("):js.index("  async function loadApprovals(")]
-        form += js[js.index("  function clearScannedAccount("):js.index("  function enableLinkScanner(")]
+        form += js[js.index('    el("history-query").addEventListener'):js.index('    for (const side of ["owner", "target"]) {', js.index('    el("history-query").addEventListener'))]
+        form += js[js.index("  function cancelDeviceRevocation("):js.index("  function enableOwnerScanner(")]
+        form += js[js.index('    el("link-find").addEventListener'):js.index('    for (const id of ["link-owner-request"')]
+        form += js[js.index('    el("link-reopen-review").addEventListener'):js.index('    for (const form of ["link-start"')]
+        form += next(line for line in js.splitlines() if "const REQUEST_ACCOUNT_ID =" in line)
+        form += js[js.index("  function clearScannedAccount("):js.index("  async function submitDeviceLink(")]
+        form += js[js.index("  let androidShareTarget"):js.index("  function contactPolicyLabel(")]
+        form += js[js.index("  function conversationCovered("):js.index("  function viewedScope(")]
+        share_start = js.index('      document.addEventListener("wbg-android-share-check"')
+        form += js[share_start:js.index("\n    }", share_start)] + "\n"
         form += js[js.index("  async function submitDeviceLink("):js.index("  function clearVaultPanel(")]
-        form += js[js.index('    for (const id of ["history-contact", "history-device"'):js.index('    el("history-select").addEventListener')]
+        form += js[js.index('    const namesSearch = el("history-names-search")'):js.index('    el("history-select").addEventListener')]
         form += js[js.index('    el("device-text-use-router").addEventListener'):js.index('    el("device-text-action").addEventListener')]
         make_el = js[js.index("  function makeEl("):js.index("  function showToast(")]
-        ids = re.findall(r'id="(device-text[^"]*)"', html)
+        ids = re.findall(r'id="((?:device-text|reply-exit|reply-activity|reply-devices)[^"]*)"', html)
         self.assertEqual(len(ids), len(set(ids)))
         harness = r"""
 const assert = require('node:assert/strict');
 const state = {deviceTextMode:'setup', pairedBrowser:false, unlocked:false};
+const androidWebView=true;
 const deadlines=new Map();
 const window={
   setTimeout(fn,ms){deadlines.set(fn,Date.now()+ms);return fn;},
@@ -1693,12 +2063,14 @@ const recipientName=()=> 'Same name';
 function field(tag) {
   const hidden = new Set();
   return {tag,value:'', children:[], checked:false, textContent:'',dataset:{},
+    setAttribute(name,value){this[name]=value},
+    getAttribute(name){return this[name]},
     get childElementCount(){return this.children.length},
     get lastElementChild(){return this.children.at(-1)},
     classList:{add:k=>hidden.add(k),remove:k=>hidden.delete(k),contains:k=>hidden.has(k),
       toggle(k,on){if(on)hidden.add(k);else hidden.delete(k);}},
     append(...nodes){this.children.push(...nodes)},
-    contains(node){return this.children.includes(node)},
+    contains(node){return this===node || this.children.some(child=>child===node || child.contains?.(node))},
     addEventListener(event, fn){this[event]=fn},focus(){this.focused=true},
     dispatchEvent(event){this[event.type](event)},
     replaceChildren(...nodes){this.children=nodes;this.value=nodes[0]?.value||''},
@@ -1711,47 +2083,94 @@ function field(tag) {
       return [...fields.values()];
     },scrollIntoView(){}};
 }
-const document = {createElement:field};
+const document = {createElement:field,addEventListener(name,fn){this[name]=fn},getElementById:id=>fields.get(id)};
+const getComputedStyle=()=>({visibility:'visible'});
 const fields = new Map(ids.map(id=>[id,field()]));
 let historyOffset = 0;
-for (const id of ['dm-device-review','modal-vault','link-new','link-first-share','history-start-sharing','link-saved-chats','link-saved-inboxes','link-inbox-groups','link-new-status',
+for (const id of ['link-scan-contact','link-scan-share-request','link-scan-inbox-request','link-scan-inbox-approval','link-scan-inbox-device','dm-device-review','modal-vault','link-new','link-first-share','history-start-sharing','link-saved-chats','link-saved-inboxes','link-inbox-groups','link-new-status',
+    'link-scan-inbox-confirmation','link-scan-inbox-stop','link-receive-choices','link-pick-inboxes',
     'link-account-source','link-account-source-qr','link-account-source-id',
-    'link-first-copy','link-owner-result','link-owner-account','link-owner-status','link-approval-code','link-owner-qr',
+    'link-reopen-review','link-reopen-checked','link-reopen-password','link-reopen-id','link-reopen-help','link-code-label','link-result-kind',
+    'link-first-copy','link-device-setup','link-owner-result','link-owner-account','link-owner-status','link-approval-code','link-owner-qr',
     'link-sync-options','link-management','link-update-list','link-shared-chats','link-inbox-requests','link-inbox-approvals','link-rename','link-name-password',
-    'link-name','link-current-name','link-revoke-password','link-revoke-id','link-revoke','link-approve',
+    'link-name','link-current-name','link-revoke-password','link-revoke-id','link-revoke','link-revoke-warning','link-approve',
     'link-device-source','link-device-source-qr','link-device-groups','link-owner-device',
     'link-device-review','link-device-checked','link-owner-password','link-owner-groups',
     'link-id-checked','link-id-review','link-id-scanned','link-finish-password',
     'link-start','link-password','link-confirm','link-first-time','link-read-option','link-read-kind','link-revoke-submit','link-request-code',
+    'link-password-label','link-resume','link-resume-help','link-request','link-switch-mode','link-alert-setup','link-background-option',
     'link-pending','link-deadline','link-device-id','link-new-qr','link-proof','link-original-id','link-account-id',
+    'link-previous-review','link-previous-id',
     'link-apply','link-notice','link-new-result','link-apply-password',
     'link-replace-review','link-replace-password','link-replace-confirm',
-    'link-directory','link-search','link-matches',
+    'link-directory','link-search','link-scan-search','link-search-hint','link-add-chat','link-matches','link-new-inboxes','link-more-inboxes','link-paused-renewals',
+    'link-inbox-name','link-inbox-name-input','link-inbox-name-pass','link-inbox-name-id','link-inbox-name-status','link-inbox-name-cancel',
+    'link-find-unread','link-unread-filter','link-unread-only','link-unread-count','link-copy-review',
+    'link-write-filter','link-write-only','link-search-receive','link-search-wait','link-search-private','link-search-setup',
+    'link-search-sync','link-search-renew-routed',
+    'link-search-renew','link-search-confirm',
     'link-delivery-unknown','link-expired-replies',
+    'link-draft-warning','link-draft-warnings','link-access-warning','link-access-groups','link-access-warnings','link-access-count',
     'link-saved-histories','link-history-groups',
-    'link-unfinished','link-unfinished-chats','link-waiting','link-waiting-inboxes',
-    'history-target','history-target-pass','history-enter-hint','history-saved','history-roster',
+    'link-unfinished','link-unfinished-chats','link-waiting','link-waiting-inboxes','link-choose-waiting',
+    'history-target','history-target-pass','history-sharing-title','history-enter-hint','history-saved','history-roster','history-imported-inboxes',
+    'history-back','history-find','history-query','history-search-pass','history-search-status','history-search-results',
+    'history-search-newer','history-search-older',
+    'history-name','history-name-input','history-name-pass','history-name-clear',
     'history-request-contact','history-request-result','history-request-code','history-qr','history-sealed',
     'link-recent','link-revoked','link-notice-refresh','link-notice-status','link-roster','link-roster-label',
-    'link-owner','history-owner','history-owner-pass','history-owner-status','history-approved','history-approved-list',
+    'link-find','link-find-input','link-find-status','link-find-clear',
+    'link-owner','link-owner-name','history-owner','history-owner-pass','history-owner-status','history-approved','history-approved-list',
     'history-contact','history-contact-id','history-choices','history-choices-title','history-more','history-full',
+    'history-names-search','history-names-filter','history-names-review','history-names-count',
     'history-full-row','history-device','history-request','history-output','history-copy','history-copy-qrs',
-    'history-saved-id','history-inbox','history-sync','history-pages','history-page-label','history-confirm-remove',
+    'mesh-router-codes','modal-mesh',
+    'history-saved-id','history-inbox','history-sync','history-group-sync','history-pages','history-page-label','history-confirm-remove',
     'history-older','history-newer','history-continue','history-unopened','history-linked-replies','history-activity','history-next-unread',
+    'history-read-actions','history-latest',
     'history-remove','history-view','history-target-status','history-library']) fields.set(id, field());
 function el(id) { assert.ok(fields.has(id),id); return fields.get(id); }
 const control = name=>el('device-text-'+name);
 const panel = el('device-text');
-function clearLinkedHistory(){el('history-target').open=false;resetSavedHistory();hideHistoryRequest();}
+function clearLinkedHistory(){el('history-target').open=el('history-start-sharing').open=false;resetSavedHistory();hideHistoryRequest();}
+const closeEmojiPicker=()=>false;
+fields.set('modal-backdrop',field());
+el('modal-backdrop').classList.add('hidden');
+const exitPrompt=el('reply-exit');
+const activityPrompt=el('reply-activity');
+const devicesPrompt=el('reply-devices');
+devicesPrompt.showModal=()=>{devicesPrompt.open=true};
+devicesPrompt.close=()=>{devicesPrompt.open=false};
+activityPrompt.showModal=()=>{activityPrompt.open=true};
+activityPrompt.close=()=>{activityPrompt.open=false};
+exitPrompt.showModal=()=>{exitPrompt.open=true};
+exitPrompt.close=()=>{exitPrompt.open=false};
+function confirmDraftSwitch(expected) {
+  assert.ok(exitPrompt.open);
+  assert.equal(control('input').value,expected);
+  assert.equal(control('pass').value,'');
+  assert.ok(!control('consent').checked);
+  el('reply-exit-discard').click();
+  assert.ok(!exitPrompt.open);
+}
+function linkedBack() {
+  let handled=false;
+  document['wbg-android-back']({preventDefault(){handled=true;}});
+  return handled;
+}
 const calls = [];
 let answer;
 async function apiRequest(method, path, body, signal) {
   assert.equal(method, 'POST');
-  if (path.endsWith('/resume-inboxes') || (path===deviceLinkPath && ['list','request','replace_withdrawn'].includes(body.action))) {
+  if (body.action === 'finish') {
     calls.push({path,body});
     return answer;
   }
-  assert.equal(path, ['finish','history_catchup','history_resume','history_show','history_import','history_export'].includes(body.action) ? deviceLinkPath :
+  if (path.endsWith('/resume-inboxes') || (path===deviceLinkPath && ['list','request','replace_withdrawn','pending_notices','reopen_approval'].includes(body.action))) {
+    calls.push({path,body});
+    return answer;
+  }
+  assert.equal(path, ['name_inbox','history_catchup','history_resume','history_show','history_search','history_import','history_export','router_invitation','roster_show'].includes(body.action) ? deviceLinkPath :
     state.pairedBrowser ? '/api/v1/desktop/device-inbox' : '/api/v1/android/device-text');
   calls.push(body);
   return answer;
@@ -1779,6 +2198,7 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.equal(control('pass').value,'');
   assert.equal(control('consent').checked,false);
   assert.match(control('consent-label').textContent,/15 minutes with linked reply sharing.*copy new replies/);
+  assert.match(control('delivery-limit').textContent,/one text at a time/);
   assert.match(control('help').textContent,/same router/);
   for (const [choice,time] of [['one_day_with_replies','24 hours'],['day_with_setup_and_replies','24 hours and 15 minutes']]) {
     control('consent').checked=true;
@@ -1787,6 +2207,8 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
     resetDeviceTextAction({target:control('duration')});
     assert.ok(!control('consent').checked && !control('pass').value);
     assert.ok(control('consent-label').textContent.includes(time+' with linked reply sharing from'));
+    assert.ok(!control('delivery-limit').classList.contains('hidden'));
+    assert.match(control('delivery-limit').textContent,/four texts per chat.*older app/);
     assert.match(control('consent-label').textContent,/copy new replies/);
     assert.match(control('help').textContent,/either approval expires/);
   }
@@ -1822,6 +2244,7 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   choose('renew_inbox');
   assert.ok(control('duration').required);
   assert.equal(control('duration').value,'preview');
+  assert.match(control('delivery-limit').textContent,/one text at a time/);
   assert.equal(control('consent').checked,false);
   choose('finish_inbox');
   assert.ok(control('input').required && !control('duration').required);
@@ -1932,6 +2355,7 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   let finish;
   answer=new Promise(resolve=>{finish=resolve});
   control('choices').querySelectorAll('input').slice(0,3).forEach(box=>box.checked=true);
+  control('choices').change();
   control('background').checked=true;
   control('background').change();
   assert.ok(!control('background-group').classList.contains('hidden'));
@@ -2014,10 +2438,25 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.ok(pendingRow().children.some(node=>node.textContent.includes('must accept by '+new Date(by).toLocaleString())));
   assert.ok(!discardReview());
   const privateRenewal=pendingRow().children.find(node=>node.textContent==='Review private renewal code');
+  control('contact').value=draftRenewal.contact;
+  choose('send_renewal_inbox');
+  assert.ok(control('submit').disabled);
+  assert.match(control('help').textContent,/Review private renewal code/);
+  control('router').value='127.0.0.1:48021#test';
+  control('pass').value='temporary';
+  control('consent').checked=true;
+  await submit();
+  assert.equal(calls.length,5);
+  assert.equal(control('pass').value,'');
+  assert.equal(control('consent').checked,false);
   privateRenewal.click();
+  assert.equal(control('submit').disabled,false);
+  assert.equal(control('router').value,'');
   assert.equal(control('action').value,'renew_inbox');
   assert.equal(control('duration').value,'one_day_with_replies');
   assert.ok(control('duration').disabled);
+  assert.equal(control('delivery-limit').textContent,'');
+  assert.ok(control('delivery-limit').classList.contains('hidden'));
   assert.match(control('help').textContent,/Pending renewal for 24 hours with linked reply sharing/);
   pauseSharedInboxes();
   assert.ok(!pendingRow().children.some(node=>node.textContent==='Review private renewal code'));
@@ -2095,16 +2534,19 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   control('pass').value='temporary';
   control('consent').checked=true;
   const currentWindow=()=>linkedTextIdentity.inbox_access.find(item=>item.contact==='pending');
-  answer={sent:false,code:'private-request',inbox:{state:'waiting',expires_at:expiry,share_replies:true}};
+  answer={sent:false,code:'private-request',inbox_request_qrs:['a','b','c','d'],
+    inbox:{state:'waiting',expires_at:expiry,share_replies:true}};
   await submit();
   assert.deepEqual(currentWindow(),{contact:'pending',expires_at:expiry,established:false,share_replies:true});
   assert.match(control('status').textContent,/Could not send/);
   assert.ok(control('status').textContent.includes(new Date(expiry*1000).toLocaleString()));
   assert.equal(control('code').value,'private-request');
+  assert.equal(control('qrs').querySelector('details').querySelector('summary').textContent,'Show 4 QR codes for inbox request');
   assert.equal(calls.at(-1).inbox_consent,true);
   assert.equal(calls.at(-1).history_consent,undefined);
   assert.equal(control('consent').checked,false);
   choose('send_renewal_inbox');
+  assert.equal(control('qrs').children.length,0);
   assert.ok(control('duration').required && !control('input').required);
   assert.match(control('consent-label').textContent,/without fetching history/);
   control('pass').value='temporary';
@@ -2294,6 +2736,7 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   choose('check_inbox');
   const selectExtra = id => control('choices').querySelectorAll('input').find(box=>box.value===id);
   selectExtra('second').checked=selectExtra('third').checked=true;
+  control('choices').change();
   const pin='127.0.0.1:48021#test';
   control('router').value=pin;
   control('remember').checked=control('consent').checked=true;
@@ -2388,6 +2831,7 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   control('input').value=control('pass').value='old';
   for(const id of ['consent','remember','sync','background']) control(id).checked=true;
   waitAfterSend.click();
+  confirmDraftSwitch('old');
   assert.equal(control('action').value,'receive_inbox');
   assert.equal(control('contact').value,'second');
   assert.equal(control('router').value,pin);
@@ -2544,6 +2988,7 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   control('pass').value=control('input').value='old draft';
   for(const id of ['consent','remember','sync','background']) control(id).checked=true;
   receiveGroup().click();
+  confirmDraftSwitch('old draft');
   assert.equal(control('action').value,'receive_inbox');
   assert.equal(control('contact').value,'pending');
   assert.deepEqual(additionalInboxes(),['second']);
@@ -2556,6 +3001,7 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   control('pass').value=control('input').value='draft';
   for(const id of ['consent','remember','sync','background']) control(id).checked=true;
   inboxGroups.children[0].children.at(-1).click();
+  confirmDraftSwitch('draft');
   assert.equal(control('action').value,'check_inbox');
   assert.equal(control('contact').value,'pending');
   assert.deepEqual(additionalInboxes(),['second']);
@@ -2595,7 +3041,7 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.ok(directory.children[0].children.some(node=>/Renewal confirmed.*Retry inbox setup/.test(node.textContent)));
   assert.match(inboxStatus(emptyCheck),/Renewal confirmed/);
   assert.doesNotMatch(inboxStatus({...emptyCheck,expires_at:expiry+1}),/Renewal confirmed/);
-  assert.ok(!actionFor('Select saved copy') && !actionFor('Renew this inbox'));
+  assert.ok(!actionFor('Select saved copy') && !actionFor('Search this chat') && !actionFor('Renew this inbox'));
   assert.ok(!actionFor('Write a message') && !actionFor('Set up this inbox'));
   actionFor('Review inbox').click();
   assert.equal(control('action').value,'check_inbox');
@@ -2724,6 +3170,12 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.ok(!actionFor('Write a message') && !actionFor('Set up this inbox'));
   assert.ok(!actionFor('Renew this inbox'));
   const oldRetry=actionFor('Review renewal retry');
+  const privateRetry=actionFor('Review private renewal code');
+  privateRetry.click();
+  assert.equal(control('action').value,'renew_inbox');
+  assert.equal(control('submit').textContent,'Get private renewal code');
+  assert.equal(control('duration').value,'day_with_setup');
+  assert.ok(control('duration').disabled && !control('pass').value && !control('consent').checked);
   oldRetry.click();
   assert.equal(control('action').value,'send_renewal_inbox');
   assert.equal(control('duration').value,'day_with_setup');
@@ -2732,7 +3184,9 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   linkedTextIdentity.renewals[0].setup.approve_by=expiry-2000;
   searchFor('Pilot');
   assert.ok(!actionFor('Review renewal retry') && actionFor('Review discard'));
+  assert.ok(!actionFor('Review private renewal code'));
   choose('check_inbox');
+  privateRetry.click();
   oldRetry.click();
   assert.equal(control('action').value,'check_inbox');
   actionFor('Check for confirmation').click();
@@ -2940,6 +3394,7 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   control('consent').checked=true;
   const beforeContinue=calls.length;
   continueChat.click();
+  confirmDraftSwitch('stale');
   assert.equal(control('action').value,'sync_history');
   assert.equal(control('contact').value,'sibling');
   assert.equal(control('router').value,'127.0.0.1:48021#test');
@@ -2987,6 +3442,7 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   control('pass').value=control('input').value='stale';
   control('consent').checked=true;
   reviewPair.click();
+  confirmDraftSwitch('stale');
   assert.equal(control('action').value,'sync_history');
   assert.equal(control('contact').value,'pending');
   assert.deepEqual(additionalInboxes(),['sibling']);
@@ -3038,6 +3494,7 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.equal(control('extended').checked,false);
   assert.ok(control('extended-row').classList.contains('hidden'));
   for(const id of ['second','third','fourth']) selectExtra(id).checked=true;
+  control('choices').change();
   control('router').value=pin;
   control('pass').value='temporary';
   control('sync').checked=control('consent').checked=true;
@@ -3195,11 +3652,17 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.equal(control('messages').children.length,0);
   assert.match(control('status').textContent,/Chat left closed\. 2 new texts · 1 unseen linked reply/);
   const readLater=control('reply-here').children.find(button=>button.textContent==='Read saved copy');
+  const oldestLater=control('reply-here').children.find(button=>button.textContent==='Read oldest update');
   assert.ok(readLater);
   const afterSummary=calls.length;
+  setUnopenedCount('second',1);
+  oldestLater.click();
+  assert.ok(panel.open && !el('history-target').open);
+  setUnopenedCount('second',2);
   readLater.click();
   assert.ok(!panel.open && el('history-target').open);
   el('history-target').toggle();
+  assert.equal(el('history-read-actions').children[0],el('history-latest'));
   assert.equal(el('history-saved').value,'second');
   assert.equal(el('history-target-pass').value,'');
   assert.equal(el('history-view').querySelectorAll('article').length,0);
@@ -3346,9 +3809,15 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.equal((await readBatch(groupPage,[0,0],'replies',cleared)).length,2);
   assert.equal((await readBatch({...groupReplyPage,other_device_positions:[]},[0,0],'replies',cleared)).length,2);
   assert.equal((await readBatch({...groupReplyPage,contact:'pending'},[0,0],'replies',cleared)).length,2);
-  assert.equal((await readBatch(groupReplyPage,[0,0],'replies',{second:1,third:1})).length,2);
+  const twoReplies=await readBatch(groupReplyPage,[0,0],'replies',{second:1,third:1});
+  assert.equal(twoReplies.length,2);
+  const oldestInRow=row=>row.children.find(node=>node.textContent==='Read oldest update');
+  const staleOldest=oldestInRow(twoReplies[1]);
   assert.match(control('status').textContent,/Several chats have linked replies/);
   const replyRows=await readBatch(groupReplyPage,[1,0],'replies',cleared);
+  staleOldest.click();
+  assert.ok(panel.open && !el('history-target').open);
+  assert.ok(oldestInRow(replyRows[0]) && !oldestInRow(replyRows[1]));
   assert.equal(replyRows.length,5);
   assert.equal(replyRows[2].children[1].textContent,'third');
   assert.equal(replyRows[4].children[0].textContent,'You · Another linked device');
@@ -3361,6 +3830,29 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.equal((await readBatch(undefined,[0,0],false)).length,2);
   jumpReply.click();
   assert.equal(jumps,2);
+  {
+    const summaries=await readBatch(undefined,[1,0],false,{second:2,third:1});
+    assert.ok(summaries[0].children.some(node=>node.textContent==='1 new text · 2 unseen linked replies'));
+    assert.ok(summaries[1].children.some(node=>node.textContent==='1 unseen linked reply'));
+    const beforePick=calls.length;
+    el('history-target-pass').value='stale';
+    oldestInRow(summaries[1]).click();
+    assert.ok(!panel.open && el('history-target').open);
+    el('history-target').toggle();
+    assert.equal(el('history-saved').value,'third');
+    assert.equal(el('history-target-pass').value,'');
+    assert.equal(el('history-read-actions').children[0],el('history-linked-replies'));
+    assert.equal(el('history-view').querySelectorAll('article').length,0);
+    assert.equal(savedUnreadLabel('second'),'1 new text · 2 unseen linked replies');
+    assert.equal(savedUnreadLabel('third'),'1 unseen linked reply');
+    assert.equal(calls.length,beforePick);
+    el('history-target').open=false;
+    panel.open=true;
+    control('contact').value='second';
+    control('router').value=pin;
+    choose('sync_history');
+    await readBatch(undefined,[0,0],false,cleared);
+  }
   const afterBatchRead=calls.length;
   assert.deepEqual(linkedTextIdentity.pending_replies,[{contact:'second',expires_at:expiry}]);
   control('contact').value='pending';
@@ -4109,9 +4601,12 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.equal(control('consent').checked,false);
   control('pass').value='temporary';
   control('consent').checked=true;
-  answer={sent:true,code:'fallback',renewal:{contact:'sibling',expires_at:expiry+600,
+  answer={sent:true,code:'fallback',inbox_request_qrs:['a','b','c','d'],renewal:{contact:'sibling',expires_at:expiry+600,
     setup:{approve_by:expiry-900,duration:'one_day',needs_reapproval:false}}};
   await submit();
+  assert.equal(control('qrs').querySelector('details').querySelector('summary').textContent,'Show 4 QR codes for inbox renewal');
+  assert.equal(control('qrs').querySelector('code').textContent,'sibling');
+  assert.equal(requestCodeExpiry.deadline,(expiry-900)*1000);
   assert.equal(calls.at(-1).action,'send_renewal_inbox');
   assert.equal(calls.at(-1).input,'');
   assert.equal(calls.at(-1).queue_after,revision);
@@ -4242,12 +4737,14 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.equal(calls.at(-1).contact,'new-b');
   assert.equal(calls.at(-1).additional,undefined);
   assert.equal(control('code').value,'one-private-code');
+  assert.equal(requestCodeExpiry.deadline,expiry*1000);
   reviewGroup.click();
   assert.equal(control('action').value,'send_request_inbox');
   const singleReview=control('reply-here').children[0];
   assert.equal(singleReview.textContent,'Review inbox after approval');
   const beforeSingle=calls.length;
   singleReview.click();
+  assert.equal(requestCodeExpiry,null);
   assert.equal(calls.length,beforeSingle);
   assert.equal(control('action').value,'check_inbox');
   assert.equal(control('contact').value,'new-b');
@@ -4492,6 +4989,7 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.deepEqual(additionalInboxes(),[]);
   assert.equal(calls.length,beforeRetryConfirm);
   selectExtra('renewing').checked=true;
+  control('choices').dispatchEvent(new Event('change'));
   control('after-renewal').checked=true;
   control('after-renewal').change();
   assert.ok(!control('read-single-row').classList.contains('hidden'));
@@ -4591,6 +5089,43 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.match(backgroundList.children[0].children[1].textContent,/Access ends/);
   const backgroundSummary=control('background-summary');
   assert.ok(backgroundSummary.textContent.includes(new Date(expiry*1000).toLocaleString()));
+  // Narrow only the background request. A changed deadline or a box
+  // cleared by the user must never opt another inbox into the job.
+  {
+    const first=linkedTextIdentity.inbox_access.find(item=>item.contact==='new-a');
+    const short=control('background-short');
+    assert.equal(short.children.length,0);
+    first.expires_at=Math.floor(Date.now()/1000)+900;
+    backgroundList.change();
+    assert.match(backgroundSummary.textContent,/one approval expires/);
+    const stale=short.querySelector('button');
+    assert.match(stale.textContent,/1 short approval/);
+    first.expires_at=expiry;
+    control('pass').value='stale';
+    control('consent').checked=true;
+    stale.click();
+    assert.ok(selectedBackground.every(box=>box.checked) && !short.children.length);
+    assert.ok(!control('pass').value && !control('consent').checked);
+    first.expires_at=Math.floor(Date.now()/1000)+900;
+    backgroundList.change();
+    const previous=short.querySelector('button');
+    selectedBackground[1].checked=false;
+    backgroundList.change();
+    previous.click();
+    assert.deepEqual(selectedBackground.map(box=>box.checked),[true,false]);
+    assert.ok(!short.children.length);
+    selectedBackground[1].checked=true;
+    backgroundList.change();
+    control('pass').value='stale';
+    control('consent').checked=true;
+    short.querySelector('button').click();
+    assert.deepEqual(selectedBackground.map(box=>box.checked),[false,true]);
+    assert.deepEqual(additionalInboxes(),['new-b']);
+    assert.equal(control('contact').value,'new-a');
+    assert.equal(calls.length,beforeSchedule);
+    assert.ok(!control('pass').value && !control('consent').checked && !short.children.length);
+    first.expires_at=expiry;
+  }
   control('consent').checked=true;
   control('pass').value='stale';
   selectedBackground.forEach(box=>box.checked=false);
@@ -4833,16 +5368,1725 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
     assert.equal(control('pass').value,'');
   }
   clearDeviceText();
+  // Phone only can review or approve. Only Router only can accept
+  // a verified contact's device, with a new, separate decision.
+  {
+    const before=calls.length;
+    const network=state.network;
+    state.network={active_mode:'automatic'};
+    const verified={contact_id:'friend',verified:true};
+    Object.assign(state,{unlocked:true,pairedBrowser:false,deviceTextMode:'phone_owner',
+      account:{account_id:'original'},contacts:[verified,{contact_id:'other',verified:false},
+        {contact_id:'blocked-contact',verified:true}]});
+    el('link-owner').open=true;
+    el('history-owner').nextElementSibling=panel;
+    renderDeviceTextAccess();
+    panel.open=true;
+    openDeviceText();
+    showTransferDevices(['active','paused'],['paused']);
+    assert.deepEqual(control('action').children.map(i=>i.value),
+      ['approve_inbox','review_approvals_inbox','review_chat_approvals_inbox','review_destinations_inbox','review_history','review_device_history','stop_history']);
+    assert.deepEqual(control('select').children.map(i=>i.value),['','friend']);
+    assert.equal(control('approved-list').children.length,1);
+    assert.match(control('title').textContent,/Approve a linked inbox/);
+    control('select').value='friend';
+    resetDeviceTextAction({target:control('select')});
+    control('approved').open=true;
+    control('approved-list').children[0].children.at(-1).click();
+    assert.equal(control('key').value,'active');
+    assert.ok(control('duration').required && control('consent').required && control('router').required);
+    control('router').value='pinned';
+    control('input').value='private request';
+    control('duration').value='one_day';
+    control('pass').value='temporary';
+    await submit();
+    control('consent').checked=true;
+    for (const op of ['accept_inbox','forward_request_inbox','share_history','review_device_inbox','approve']) {
+      control('action').value=op;
+      await submit();
+    }
+    control('action').value='approve_inbox';
+    verified.verified=false;
+    await submit();
+    verified.verified=true;
+    state.pairedBrowser=true;
+    await submit();
+    state.pairedBrowser=false;
+    assert.equal(calls.length,before);
+    answer={code:'sealed approval'};
+    await submit();
+    assert.equal(calls.length,before+1);
+    assert.deepEqual(calls.at(-1),{action:'approve_inbox',linked:false,account:'original',device:'active',
+      contact:'friend',consent:true,passphrase:'temporary',input:'private request',router:'pinned',
+      inbox_consent:true,inbox_duration:'one_day'});
+    assert.equal(control('code').value,'sealed approval');
+    assert.ok(!control('pass').value && !control('consent').checked);
+    resetDeviceTextAction({target:control('select')});
+    assert.equal(control('key').value+control('router').value+control('code').value,'');
+    state.activeContactId='friend';
+    renderChatDeviceReviews();
+    const card=el('dm-device-review');
+    assert.deepEqual(card.children.filter(x=>x.tag==='button').map(x=>x.textContent),['Shared history','My devices','Their delivery devices']);
+    const key='abcd1234'.repeat(8);
+    const grant={contact:'friend',expires_at:Math.floor(Date.now()/1000)+600};
+    control('select').options=control('select').children;
+    control('router').value='old pin';
+    control('input').value='old request';
+    control('action').value='review_approvals_inbox';
+    resetDeviceTextAction({target:control('action')});
+    assert.equal(control('router').value+control('input').value,'');
+    assert.ok(control('key').required && !control('select').required && !control('router').required);
+    control('key').value=key;
+    control('pass').value='temporary';
+    answer={device:key,paused:false,approvals:[grant]};
+    await submit();
+    assert.equal(calls.length,before+1);
+    control('consent').checked=true;
+    await submit();
+    assert.deepEqual(calls.at(-1),{action:'review_approvals_inbox',linked:false,account:'original',device:key,
+      contact:'',input:'',passphrase:'temporary',consent:true,inbox_consent:true});
+    assert.equal(control('messages').children[0].querySelector('code').textContent,'friend');
+    assert.ok(!control('pass').value && !control('consent').checked);
+    control('action').value='review_chat_approvals_inbox';
+    resetDeviceTextAction({target:control('action')});
+    assert.ok(!control('key').value && !control('key').required && control('select').required);
+    assert.equal(control('messages').children.length,0);
+    control('select').value='friend';
+    control('pass').value='temporary';
+    control('consent').checked=true;
+    verified.verified=false;
+    await submit();
+    assert.equal(calls.length,before+2);
+    verified.verified=true;
+    answer={contact:'friend',devices:[{device:key,paused:false,approval:grant,
+      history:{shared:false,sync_requested:false}}]};
+    await submit();
+    assert.deepEqual(calls.at(-1),{action:'review_chat_approvals_inbox',linked:false,account:'original',device:'',
+      contact:'friend',input:'',passphrase:'temporary',consent:true,inbox_consent:true,history_consent:true});
+    const record=control('messages').querySelector('article');
+    assert.equal(record.querySelector('code').textContent,key);
+    assert.ok(!record.querySelector('button'));
+    assert.equal(record.querySelector('strong').textContent,'History not shared');
+    assert.ok(!control('pass').value && !control('consent').checked);
+    {
+      const peer='WBG0:'+'a'.repeat(42)+'A';
+      const review={contact:peer,contact_qr:['101','010','101'],devices:[
+        {device:key,paused:false,history:{shared:false,sync_requested:false},approval:null}]};
+      verified.contact_id=control('select').value=peer;
+      showChatApprovals('original',peer,review);
+      const code=control('messages').querySelector('details');
+      const canvas=code.querySelector('canvas');
+      assert.ok(!canvas.frame);
+      code.open=true; code.toggle();
+      assert.deepEqual(canvas.frame,review.contact_qr);
+      code.open=false; code.toggle();
+      assert.equal(canvas.width,0);
+      verified.verified=false;
+      code.open=true; code.toggle();
+      assert.equal(canvas.width,0);
+      verified.verified=true;
+      showChatApprovals('original',peer,{...review,devices:[{...review.devices[0],paused:true}]});
+      assert.ok(!control('messages').querySelector('details'));
+      code.toggle();
+      assert.equal(canvas.width,0);
+      verified.contact_id=control('select').value='friend';
+    }
+    state.network={active_mode:'relay_only'};
+    openDeviceText();
+    assert.deepEqual(control('action').children.filter(x=>!x.hidden).map(x=>x.value).slice(-4),
+      ['deliver_inbox','replace_inbox','review_device_inbox','review_inbox']);
+    control('action').value='accept_inbox';
+    resetDeviceTextAction({target:control('action')});
+    assert.ok(control('approved').classList.contains('hidden'));
+    control('key').value=key;
+    control('input').value='other approval';
+    control('router').value='old router';
+    control('select').value='friend';
+    resetDeviceTextAction({target:control('select')});
+    assert.equal(control('key').value+control('router').value+control('input').value,'');
+    control('key').value=key;
+    control('input').value='encrypted approval';
+    control('router').value='pinned';
+    control('pass').value='temporary';
+    control('consent').checked=true;
+    const start=calls.length;
+    state.network.active_strict=true;
+    await submit();
+    state.network.active_strict=false;
+    verified.verified=false;
+    await submit();
+    verified.verified=true;
+    assert.equal(calls.length,start);
+    answer={accepted:true};
+    await submit();
+    assert.deepEqual(calls.at(-1),{action:'accept_inbox',linked:false,account:'original',device:key,
+      contact:'friend',consent:true,passphrase:'temporary',input:'encrypted approval',router:'pinned',
+      inbox_consent:true,inbox_duration:'preview'});
+    assert.match(control('status').textContent,/Inbox accepted/);
+    const setupCheck=control('reply-here').querySelector('button');
+    assert.equal(setupCheck.textContent,'Check for missed setup');
+    const acceptedCount=calls.length;
+    control('key').value='f'.repeat(64);
+    setupCheck.click();
+    control('key').value=key;
+    verified.verified=false;
+    setupCheck.click();
+    verified.verified=true;
+    assert.equal(control('action').value,'accept_inbox');
+    control('pass').value='stale';
+    control('consent').checked=true;
+    setupCheck.click();
+    assert.equal(control('action').value,'review_inbox');
+    assert.equal(control('help').querySelector('code').textContent,key);
+    assert.equal(control('router').value,'pinned');
+    assert.ok(!control('pass').value && !control('consent').checked && !control('key').value);
+    control('router').value='changed';
+    control('pass').value='temporary';
+    control('consent').checked=true;
+    await submit();
+    assert.equal(calls.length,acceptedCount);
+    assert.match(control('status').textContent,/selection changed/);
+    control('action').value='review_destinations_inbox';
+    resetDeviceTextAction({target:control('action')});
+    control('pass').value='temporary';
+    control('consent').checked=true;
+    answer={destinations:[{device:key,expires_at:grant.expires_at,queued:1,revision:'a'.repeat(64)}]};
+    await submit();
+    assert.equal(calls.at(-1).action,'review_destinations_inbox');
+    const destination=control('messages').querySelector('article');
+    const beforeRenewal=calls.length;
+    const renew=destination.children.at(-1);
+    assert.equal(renew.textContent,'Review renewal');
+    verified.verified=false;
+    renew.click();
+    assert.equal(control('action').value,'review_destinations_inbox');
+    verified.verified=true;
+    renew.click();
+    assert.equal(calls.length,beforeRenewal);
+    assert.equal(control('action').value,'deliver_inbox');
+    assert.equal(control('select').value,'friend');
+    assert.equal(control('key').value,key);
+    assert.ok(!control('pass').value && !control('consent').checked && !control('router').value);
+    const sendPhone=async result=>{
+      control('pass').value='temporary';
+      control('consent').checked=true;
+      answer=result;
+      await submit();
+    };
+    for(const action of ['deliver_inbox','replace_inbox']) {
+      if(action==='replace_inbox'){
+        control('action').value=action;
+        resetDeviceTextAction({target:control('action')});
+        assert.ok(!control('key').value && !control('code').value && !control('router').value);
+        control('key').value=key;
+      }
+      control('router').value='pinned';
+      control('duration').value='one_day';
+      control('input').value='signed renewal';
+      await sendPhone({code:'sealed confirmation',inbox_confirmation_qrs:[['101']]});
+      assert.deepEqual(calls.at(-1),{action,linked:false,account:'original',device:key,
+        contact:'friend',consent:true,passphrase:'temporary',input:'signed renewal',router:'pinned',
+        inbox_consent:true,inbox_duration:'one_day'});
+      assert.equal(control('code').value,'sealed confirmation');
+      assert.equal(control('qrs').querySelector('details').children[0].textContent,
+        'Show QR code for renewal confirmation');
+      assert.equal(!!control('reply-here').querySelector('button'),action==='deliver_inbox');
+    }
+    const shareRequest=bytes=>Buffer.concat([Buffer.from(key,'hex'),Buffer.alloc(bytes-32)]).toString('base64url');
+    const single='WBG-CATCHUP-1:'+shareRequest(200);
+    const batch='WBG-SHARED-CHATS-1:'+shareRequest(168);
+    window.navigator={userAgent:'WobbegongOwnerScanner WobbegongInboxScanner'};
+    assert.ok(el('link-scan-inbox-approval').classList.contains('hidden'));
+    window.navigator.userAgent+=' WobbegongInboxApprovalScanner';
+    for (const action of ['accept_inbox','deliver_inbox','replace_inbox']){
+      control('action').value=action;
+      resetDeviceTextAction({target:control('action')});
+      assert.ok(!el('link-scan-inbox-approval').classList.contains('hidden'));
+      assert.equal(el('link-scan-inbox-device').classList.contains('hidden'),action!=='accept_inbox');
+      assert.ok(el('link-scan-inbox-request').classList.contains('hidden'));
+      for (const value of ['', 'sealed approval']) {
+        control('pass').value='temporary';
+        control('consent').checked=true;
+        control('input').value=value;
+        editDeviceTextInput();
+        assert.ok(!control('pass').value && !control('consent').checked, action);
+      }
+    }
+    for (const shared of [false,true]) {
+      control('action').value='review_history';
+      resetDeviceTextAction({target:control('action')});
+      await sendPhone({access:[{device:key,shared,paused:false}]});
+      control('messages').querySelector('article').querySelector('button').click();
+      const action=shared?'stop_history':'share_history';
+      assert.equal(control('action').value,action);
+      assert.equal(control('key').value,key);
+      assert.ok(!control('pass').value && !control('consent').checked && !control('router').value);
+      if (!shared) {
+        control('router').value='pinned';
+        assert.ok(!el('link-scan-share-request').classList.contains('hidden'));
+        assert.ok(el('link-scan-inbox-request').classList.contains('hidden'));
+        control('input').value=single;
+        control('pass').value='old';
+        control('consent').checked=true;
+        editDeviceTextInput();
+        assert.ok(!control('pass').value && !control('consent').checked);
+      }
+      await sendPhone(shared?{stopped:true}:{code:'sealed chat',shared:1});
+      assert.deepEqual(calls.at(-1),{action,linked:false,account:'original',device:key,contact:'friend',
+        consent:true,history_consent:true,passphrase:'temporary',input:shared?'':single,
+        ...(shared?{}:{router:'pinned'})});
+    }
+    const other=state.contacts.find(item=>item.contact_id==='other');
+    other.verified=true;
+    showTransferDevices([key]);
+    control('select').options.push({value:'other',textContent:'Same name'});
+    control('action').value='share_history';
+    resetDeviceTextAction({target:control('action')});
+    control('key').value=key;
+    control('router').value='pinned';
+    const extra=control('choices').querySelectorAll('input');
+    assert.deepEqual(extra.map(x=>x.value),['other']);
+    extra[0].checked=true;
+    const count=calls.length;
+    control('input').value=single;
+    await sendPhone({});
+    assert.equal(calls.length,count);
+    assert.ok(!control('consent').checked && !control('pass').value);
+    control('input').value=batch;
+    other.verified=false;
+    await sendPhone({});
+    assert.equal(calls.length,count);
+    other.verified=true;
+    await sendPhone({code:'two chats',shared:2});
+    assert.deepEqual(calls.at(-1),{action:'share_history',linked:false,account:'original',device:key,contact:'friend',
+      additional:['other'],consent:true,history_consent:true,passphrase:'temporary',input:batch,router:'pinned'});
+    {
+      const shortcut=control('messages').querySelector('button');
+      assert.equal(shortcut.textContent,'Review inbox requests for this device');
+      const before=calls.length;
+      state.network.active_strict=true;
+      shortcut.click();
+      assert.equal(control('code').value,'two chats');
+      state.network.active_strict=false;
+      shortcut.click();
+      assert.equal(control('action').value,'review_device_inbox');
+      assert.equal(control('key').value,key);
+      assert.equal(control('router').value,'pinned');
+      assert.equal(control('select').value+control('code').value+control('pass').value,'');
+      assert.ok(!control('consent').checked);
+      assert.equal(calls.length,before);
+      const first={contact:'friend',device:key,own_device:true,renewal:false,duration:'preview',setup_until:grant.expires_at};
+      const next={...first,contact:'other',renewal:true,duration:'one_day'};
+      for (const invalid of [{device:'wrong'},{contact:'blocked-contact'},{own_device:false},{review:{}}]) {
+        await sendPhone({offers:[first,{...next,...invalid}]});
+        assert.equal(control('messages').children.length,0);
+        assert.match(control('status').textContent,/do not match/);
+      }
+      await sendPhone({offers:[first,next]});
+      assert.deepEqual(calls.at(-1),{action:'review_device_inbox',linked:false,account:'original',device:key,
+        contact:'',input:'',router:'pinned',passphrase:'temporary',consent:true,inbox_consent:true});
+      const rows=control('messages').querySelectorAll('article');
+      assert.deepEqual(rows.map(row=>row.querySelector('code').textContent),['friend','other']);
+      const reviewFirst=rows[0].querySelector('button');
+      verified.verified=false;
+      reviewFirst.click();
+      verified.verified=true;
+      control('router').value='another';
+      reviewFirst.click();
+      assert.equal(control('action').value,'review_device_inbox');
+      control('router').value='pinned';
+      reviewFirst.click();
+      assert.equal(control('action').value,'forward_request_inbox');
+      assert.ok(!control('pass').value && !control('consent').checked);
+      await sendPhone({code:'first only',sent:true});
+      assert.deepEqual(calls.at(-1),{action:'forward_request_inbox',linked:false,account:'original',device:key,
+        contact:'friend',consent:true,passphrase:'temporary',input:'',router:'pinned',
+        inbox_consent:true,reviewed_until:first.setup_until,inbox_duration:'preview'});
+      const sent=calls.length;
+      control('reply-here').querySelector('button').click();
+      assert.equal(control('action').value,'review_device_inbox');
+      assert.equal(control('messages').children.length,1);
+      control('messages').querySelector('article').querySelector('button').click();
+      assert.equal(control('action').value,'forward_renewal_inbox');
+      assert.equal(control('select').value,'other');
+      assert.ok(!control('pass').value && !control('consent').checked);
+      await sendPhone({});
+      assert.equal(calls.length,sent);
+      assert.match(control('status').textContent,/requested duration/);
+      reviewedInbox=null;
+    }
+    // The approval shortcut and the roster both prepare a local review.
+    // No further access is granted until the owner confirms a new action.
+    const reviewed={device:key,paused:false,contacts:['friend'],sync_requested:['friend']};
+    const openPhoneReview=()=>{
+      openDeviceText();
+      control('select').options=control('select').children;
+      panel.toggle();
+      assert.equal(control('action').value,'review_device_history');
+      assert.equal(control('key').value,key);
+      assert.equal(control('select').value+control('pass').value+control('router').value+control('input').value,'');
+      assert.ok(!control('consent').checked && !control('router').required && !control('select').required);
+    };
+    // Start from the approval or roster. A local review may include
+    // several devices, but only the one we selected may advance.
+    {
+      const query=panel.querySelectorAll, previous=verified.contact_id;
+      panel.querySelectorAll=()=>ids.map(el);
+      const peer=verified.contact_id='WBG0:'+'a'.repeat(42)+'A', second='ab'.repeat(32);
+      const item={device:key,paused:false,history:{shared:false,sync_requested:false},approval:null};
+      const review={contact:peer,contact_qr:['101','010','101'],devices:[{...item,device:second},item]};
+      const shortcut=container=>container.children.find(node=>node.textContent==='Set up new messages only');
+      const enter=(button,pickTogether=false)=>{
+        const count=calls.length;
+        button.click();
+        openDeviceText();
+        control('select').options=control('select').children;
+        panel.toggle();
+        assert.equal(control('action').value,'review_chat_approvals_inbox');
+        assert.equal(control('select').value+control('pass').value+control('key').value,'');
+        assert.ok(!control('consent').checked && !el('link-approval-code').value);
+        assert.equal(calls.length,count);
+        if (pickTogether) {
+          const details=control('chat-picker').querySelector('details');
+          details.open=true;
+          const form=details.querySelector('div'), choices=form.querySelector('div');
+          const boxes=choices.querySelectorAll('input');
+          assert.deepEqual(boxes.map(box=>box.value),[peer,extra.contact_id]);
+          assert.ok(boxes.every(box=>!box.checked));
+          boxes[1].checked=boxes[0].checked=true;
+          choices.change();
+          const review=form.querySelector('button');
+          assert.equal(review.textContent,'Review 2 chats');
+          return review;
+        }
+        control('select').value=peer;
+        resetDeviceTextAction({target:control('select')});
+        assert.match(control('submit').textContent,/Review this device/);
+        assert.equal(calls.length,count);
+      };
+      const extra={contact_id:'WBG0:'+'b'.repeat(42)+'A',verified:true};
+      state.contacts.push(extra);
+      const pickChats=()=>{
+        el('link-owner-result').classList.remove('hidden');
+        el('link-approval-code').value='previous proof';
+        el('link-owner-account').textContent='original';
+        showTransferDevices([key,second],[],{},key);
+        return enter(shortcut(el('link-first-copy')),true);
+      };
+      const stalePicker=pickChats();
+      showTransferDevices([second]);
+      stalePicker.click();
+      assert.ok(!panel.open && !control('chat-picker').children.length);
+      const changedPicker=pickChats();
+      extra.verified=false;
+      changedPicker.click();
+      assert.ok(!control('select').value && !control('chat-picker').children.length);
+      extra.verified=true;
+      const together=pickChats(), beforePick=calls.length;
+      control('pass').value='previous';
+      control('consent').checked=true;
+      together.click();
+      assert.equal(calls.length,beforePick);
+      assert.ok(!control('consent').checked && !control('pass').value && !control('chat-picker').children.length);
+      assert.equal(control('select').value,peer);
+      {
+        const boxes=control('choices').querySelectorAll('input'), output=control('messages');
+        assert.deepEqual(boxes.map(box=>box.value),[extra.contact_id]);
+        assert.ok(boxes[0].checked);
+        const group={...review,devices:[item],device:key,contact_ids:[peer,extra.contact_id]};
+        await sendPhone({...group,device:second});
+        assert.equal(output.children.length,0);
+        await sendPhone({...group,contact_ids:[extra.contact_id,peer]});
+        assert.equal(output.children.length,0);
+        await sendPhone(group);
+        assert.deepEqual(calls.at(-1),{action:'review_chat_approvals_inbox',account:'original',linked:false,device:key,
+          contact:peer,additional:[extra.contact_id],input:'',passphrase:'temporary',consent:true,inbox_consent:true,history_consent:true});
+        assert.deepEqual(output.children.slice(0,2).map(item=>item.textContent),group.contact_ids);
+        const code=output.querySelector('details'), canvas=code.querySelector('canvas');
+        const idList=code.querySelector('code');
+        assert.equal(idList.textContent,'');
+        code.open=true; code.toggle();
+        assert.deepEqual(canvas.frame,group.contact_qr);
+        assert.equal(idList.textContent,group.contact_ids.join(','));
+        extra.verified=false;
+        code.toggle();
+        assert.equal(canvas.width,0);
+        assert.equal(idList.textContent,'');
+        const sent=calls.length;
+        await sendPhone(group);
+        assert.equal(calls.length,sent);
+        assert.ok(!control('consent').checked && !control('pass').value);
+        state.contacts.pop();
+        resetDeviceTextAction({target:control('select')});
+      }
+      const prior=state.relayConnections, address='127.0.0.1:19411', router=address+'#'+'K'.repeat(42)+'Q';
+      state.relayConnections={entries:[{address,saved:true,role:'primary',saved_spec:router}],restore_targets:[router]};
+      await sendPhone(review);
+      assert.deepEqual(calls.at(-1),{action:'review_chat_approvals_inbox',account:'original',linked:false,device:'',
+        contact:peer,input:'',passphrase:'temporary',consent:true,inbox_consent:true,history_consent:true});
+      const view=control('messages');
+      assert.equal(view.querySelectorAll('article').length,1);
+      const labApproval=()=>view.children.find(node=>node.textContent==='Use lab router for approval');
+      assert.ok(!labApproval());
+      const code=view.querySelector('details'), canvas=code.querySelector('canvas');
+      code.open=true;code.toggle();
+      assert.deepEqual(canvas.frame,review.contact_qr);
+      const invitation=view.querySelector('div').querySelector('details');
+      invitation.open=true;
+      answer={router_qr:['verified']};
+      const pending=invitation.toggle();
+      assert.ok(!code.open);
+      state.account.account_id='changed';
+      await pending;
+      assert.equal(invitation.querySelector('canvas').width,0);
+      state.account.account_id='original';
+      await invitation.toggle();
+      assert.deepEqual(calls.at(-1),{action:'router_invitation',account:'original',router});
+      assert.deepEqual(invitation.querySelector('canvas').frame,['verified']);
+      const use=invitation.querySelector('div').querySelector('button');
+      state.relayConnections.disconnected_specs=[router];
+      use.click();
+      assert.equal(control('action').value,'review_chat_approvals_inbox');
+      state.relayConnections.disconnected_specs=[];
+      code.open=true;code.toggle();
+      assert.ok(!invitation.open);
+      use.click();
+      assert.equal(control('action').value,'review_chat_approvals_inbox');
+      const stale=view.querySelector('article').querySelector('button');
+      showTransferDevices([second]);
+      assert.ok(!panel.open && !newInboxTarget && !view.children.length);
+      code.toggle();stale.click();use.click();
+      assert.equal(canvas.width,0);
+      assert.ok(!control('key').value && !control('pass').value && !control('consent').checked);
+      showTransferDevices([key,second]);
+      const managed=deviceRow(key,false);
+      el('link-roster').replaceChildren(managed);
+      managed.querySelector('button').click();
+      enter(shortcut(el('link-device-setup')));
+      for(const devices of [[review.devices[0]],[{...item,paused:true}],[{...item,approval:{...grant,contact:peer}}]]) {
+        showChatApprovals('original',peer,{...review,devices});
+        assert.ok(!view.querySelector('details') && !view.querySelector('article')?.querySelector('button'));
+      }
+      showChatApprovals('original',peer,review);
+      const row=view.querySelector('article');
+      assert.equal(row.querySelector('code').textContent,key);
+      assert.equal(row.children.filter(node=>node.tag==='button').length,1);
+      const advance=row.querySelector('button');
+      verified.verified=false;
+      advance.click();
+      assert.equal(control('action').value,'review_chat_approvals_inbox');
+      verified.verified=true;
+      advance.click();
+      assert.equal(control('action').value,'send_approval_inbox');
+      assert.equal(control('key').value,key);
+      assert.equal(control('select').value,peer);
+      assert.ok(!control('consent').checked && !control('pass').value && !control('router').value &&
+        !control('input').value && !newInboxTarget && !view.children.length);
+      managed.querySelector('button').click();
+      enter(shortcut(el('link-device-setup')));
+      showChatApprovals('original',peer,review);
+      const again=view.querySelector('div').querySelector('details');
+      again.open=true;
+      await again.toggle();
+      const before=calls.length;
+      again.querySelector('div').querySelector('button').click();
+      assert.equal(calls.length,before);
+      assert.equal(control('action').value,'send_approval_inbox');
+      assert.equal(control('key').value,key);
+      assert.equal(control('select').value,peer);
+      assert.equal(control('router').value,router);
+      assert.ok(!control('consent').checked && !control('pass').value && !control('input').value);
+      managed.querySelector('button').click();
+      enter(shortcut(el('link-device-setup')));
+      const labAddress='192.168.2.7:19411', pin=labAddress+'#'+'P'.repeat(42)+'Q';
+      const labEntry={address:labAddress,saved:true,role:'primary',saved_spec:pin};
+      const connections=state.relayConnections={entries:[labEntry],restore_targets:[pin]};
+      showChatApprovals('original',peer,review);
+      assert.ok(!labApproval());
+      labEntry.android_lab_pin=true;
+      showChatApprovals('original',peer,review);
+      const disconnected=labApproval();
+      connections.disconnected_specs=[pin];
+      disconnected.click();
+      assert.ok(disconnected.disabled);
+      assert.equal(control('action').value,'review_chat_approvals_inbox');
+      connections.disconnected_specs=[];
+      showChatApprovals('original',peer,review);
+      const changed=labApproval();
+      connections.restore_targets=[labEntry.saved_spec=pin.replace('#P','#M')];
+      changed.click();
+      assert.ok(changed.disabled && !control('router').value);
+      connections.restore_targets=[labEntry.saved_spec=pin];
+      showChatApprovals('original',peer,review);
+      const active=labApproval();
+      verified.verified=false;
+      active.click();
+      assert.equal(control('action').value,'review_chat_approvals_inbox');
+      verified.verified=true;
+      control('pass').value=control('input').value='stale';
+      control('consent').checked=true;
+      active.click();
+      assert.equal(calls.length,before);
+      assert.equal(control('action').value,'send_approval_inbox');
+      assert.equal(control('key').value,key);
+      assert.equal(control('select').value,peer);
+      assert.equal(control('router').value,pin);
+      assert.ok(!control('consent').checked && !control('pass').value && !control('input').value);
+      // The linked phone may omit the first ID or present its requests in
+      // a different order. Never expand a QR selection to the address book.
+      const third={contact_id:'WBG0:'+'c'.repeat(42)+'A',verified:true};
+      const unrelated={contact_id:'WBG0:'+'d'.repeat(42)+'A',verified:true};
+      extra.verified=true;
+      state.contacts.push(extra,third,unrelated);
+      const chooseGroup=()=>{
+        managed.querySelector('button').click();
+        enter(shortcut(el('link-device-setup')));
+        const boxes=control('choices').querySelectorAll('input');
+        for(const box of boxes) box.checked=box.value!==unrelated.contact_id;
+        return [peer,...additionalInboxes()];
+      };
+      {
+        const ids=chooseGroup();
+        const mixed={device:key,contact:peer,contact_ids:ids,already_approved:[peer]};
+        for (const changed of [{device:second},{contact:third.contact_id},{contact_ids:ids.slice().reverse()},
+          {already_approved:[]},{already_approved:[peer,peer]},{already_approved:[ids[1],peer]},
+          {already_approved:[unrelated.contact_id]},{contact_qr:review.contact_qr},{devices:[item]}]) {
+          showChatApprovals('original',peer,{...mixed,...changed},ids.slice(1));
+          assert.equal(view.children.length,0);
+        }
+        await sendPhone({...mixed,already_approved:ids});
+        assert.equal(view.querySelectorAll('article').length,3);
+        assert.ok(!view.querySelector('details') && !view.querySelector('button'));
+        await sendPhone(mixed);
+        assert.deepEqual(view.querySelectorAll('article').map(row=>row.querySelector('code').textContent),ids);
+        assert.ok(!view.querySelector('details'));
+        const stale=view.querySelector('button');
+        extra.verified=false;
+        stale.click();
+        extra.verified=true;
+        assert.ok(!view.children.length && control('select').value===peer);
+        await sendPhone(mixed);
+        const count=calls.length;
+        control('consent').checked=true;
+        control('pass').value='old';
+        view.querySelector('button').click();
+        assert.equal(calls.length,count);
+        assert.ok(!control('consent').checked && !control('pass').value && !view.children.length);
+        assert.equal(control('select').value,extra.contact_id);
+        assert.deepEqual(additionalInboxes(),[third.contact_id]);
+        assert.deepEqual(control('choices').querySelectorAll('input').map(box=>box.value),[third.contact_id]);
+        await sendPhone({...review,contact:extra.contact_id,device:key,devices:[item],contact_ids:ids.slice(1)});
+        assert.ok(view.querySelector('details'));
+        assert.deepEqual(calls.at(-1).additional,[third.contact_id]);
+        assert.equal(calls.at(-1).device,key);
+        chooseGroup();
+        await sendPhone({...mixed,already_approved:[peer,third.contact_id]});
+        view.querySelector('button').click();
+        assert.equal(control('select').value,extra.contact_id);
+        assert.deepEqual(additionalInboxes(),[]);
+        await sendPhone({...review,contact:extra.contact_id});
+        assert.ok(view.querySelector('details'));
+      }
+      const startGroup=async()=>{
+        const contacts=chooseGroup();
+        await sendPhone({...review,device:key,devices:[item],contact_ids:contacts});
+        const picker=view.querySelector('label').querySelector('select');
+        assert.deepEqual(picker.children.map(item=>item.value),contacts);
+        assert.equal(picker.value,peer);
+        picker.value=third.contact_id;
+        picker.change();
+        return picker;
+      };
+      const first=await startGroup();
+      const open=labApproval(), count=calls.length;
+      first.value=unrelated.contact_id;
+      open.click();
+      assert.equal(control('action').value,'review_chat_approvals_inbox');
+      first.value=third.contact_id;
+      first.change();
+      open.click();
+      assert.equal(calls.length,count);
+      assert.equal(control('select').value,third.contact_id);
+      assert.equal(control('key').value,key);
+      assert.equal(control('router').value,pin);
+      control('duration').value='one_day';
+      resetDeviceTextAction({target:control('duration')});
+      control('input').value='third request';
+      await sendPhone({code:'third approval',sent:false});
+      assert.equal(calls.at(-1).contact,third.contact_id);
+      assert.ok(calls.at(-1).require_connected_pin && !calls.at(-1).additional && !calls.at(-1).group);
+      const remaining=()=>view.querySelectorAll('article').map(row=>row.querySelector('code').textContent);
+      assert.deepEqual(remaining(),[peer,extra.contact_id]);
+      const next=view.querySelectorAll('article')[1].querySelector('button');
+      const sent=calls.length;
+      extra.verified=false; next.click(); extra.verified=true;
+      connections.disconnected_specs=[pin]; next.click(); connections.disconnected_specs=[];
+      control('key').value=second; next.click(); control('key').value=key;
+      assert.equal(control('code').value,'third approval');
+      assert.equal(control('select').value,third.contact_id);
+      control('pass').value='old'; control('consent').checked=true;
+      next.click();
+      assert.equal(calls.length,sent);
+      assert.equal(control('select').value,extra.contact_id);
+      assert.equal(control('duration').value,'preview');
+      assert.ok(!control('code').value && !control('pass').value && !control('input').value && !control('consent').checked);
+      control('input').value='second request';
+      await sendPhone({code:'second approval',sent:true});
+      next.click();
+      assert.equal(control('code').value,'second approval');
+      assert.deepEqual(remaining(),[peer]);
+      view.querySelector('article').querySelector('button').click();
+      control('input').value='first request';
+      await sendPhone({code:'first approval',sent:true});
+      assert.deepEqual(remaining(),[]);
+      assert.equal(calls.at(-1).contact,peer);
+      await startGroup();
+      view.children.find(node=>node.textContent==='Use private inbox request').click();
+      assert.equal(control('select').value,third.contact_id);
+      assert.ok(!control('router').value && !pickedInboxRouter);
+      await startGroup();
+      labApproval().click();
+      control('input').value='third request';
+      await sendPhone({code:'third approval',sent:true});
+      const staleNext=view.querySelector('article').querySelector('button');
+      showTransferDevices([second]);
+      staleNext.click();
+      assert.ok(!panel.open && !pickedInboxRouter && !control('code').value && !view.children.length);
+      // A device review can start another local review for just the
+      // outstanding IDs, even when every contact has the same name.
+      for (const desktop of [true,false]) {
+        state.pairedBrowser=desktop;
+        state.deviceTextMode=desktop?'desktop_account':'phone_owner';
+        showTransferDevices([key,second]);
+        panel.open=true;
+        openDeviceText();
+        control('select').options=control('select').children;
+        const approvals=[{...grant,contact:peer,retry_until:grant.expires_at}];
+        const read=async(paused=false)=>{
+          prepareDeviceReview('review_approvals_inbox',key);
+          await sendPhone({device:key,paused,approvals});
+          return view.querySelector('details');
+        };
+        assert.ok(!await read(true));
+        // A local approval can outlive a failed send. Reopen only the
+        // selected phone request, without carrying a code or prior consent.
+        const rescan=()=>view.children.find(node=>node.tag==='details' &&
+          node.querySelector('summary').textContent==='Contact missed an approval');
+        assert.ok(!rescan());
+        const retryUntil=grant.expires_at-60;
+        const loadApprovals=async()=>{
+          prepareDeviceReview('review_approvals_inbox',key);
+          await sendPhone({device:key,paused:false,approvals:[...approvals,
+            {...grant,contact:extra.contact_id},
+            {contact:third.contact_id,expires_at:retryUntil+85500,retry_until:retryUntil},
+            {...grant,contact:unrelated.contact_id,retry_until:grant.expires_at-700}]});
+        };
+        await loadApprovals();
+        if(desktop) assert.ok(!rescan());
+        else {
+          for(const [object,field,changed] of [[control('key'),'value',second],[third,'verified',false],
+              [state.network,'restart_required',true],[Date,'now',()=>retryUntil*1000]]) {
+            const stale=rescan(), count=calls.length;
+            stale.open=true;
+            const choice=stale.querySelector('label').querySelector('select');
+            choice.value=third.contact_id; choice.change();
+            control('pass').value='stale'; control('consent').checked=true;
+            const saved=object[field]; object[field]=changed;
+            stale.querySelector('button').click();
+            object[field]=saved;
+            assert.equal(calls.length,count);
+            assert.equal(control('action').value,'review_approvals_inbox');
+            assert.ok(!control('pass').value && !control('consent').checked && !rescan());
+            await loadApprovals();
+          }
+          const section=rescan(), count=calls.length;
+          assert.ok(section && !section.open);
+          assert.ok(view.querySelectorAll('article').every(row=>!row.querySelector('button')));
+          const reviewMissed=section.querySelector('button'), picker=section.querySelector('label').querySelector('select');
+          assert.deepEqual(picker.children.map(o=>o.value),['',peer,third.contact_id]);
+          assert.ok(reviewMissed.disabled);
+          picker.value=third.contact_id; picker.change();
+          assert.equal(section.querySelector('code').textContent,third.contact_id);
+          reviewMissed.click();
+          section.open=true;
+          picker.value=peer; reviewMissed.click(); picker.value=third.contact_id;
+          assert.equal(control('action').value,'review_approvals_inbox');
+          control('pass').value='stale'; control('consent').checked=true;
+          reviewMissed.click();
+          assert.equal(calls.length,count);
+          assert.equal(control('action').value,'send_approval_inbox');
+          assert.equal(control('select').value,third.contact_id);
+          assert.equal(control('key').value,key);
+          assert.ok(!control('router').value && !control('input').value && !control('pass').value &&
+            !control('consent').checked && !control('code').value && !view.children.length);
+          assert.match(control('status').textContent,/15 minutes/);
+          assert.ok(control('status').textContent.includes(new Date(retryUntil*1000).toLocaleString()));
+          control('router').value=pin;
+          resetDeviceTextAction({target:control('router')});
+          control('duration').value='one_day';
+          resetDeviceTextAction({target:control('duration')});
+          control('input').value='third request';
+          const clock=Date.now;
+          try {
+            Date.now=()=>retryUntil*1000;
+            await sendPhone({});
+            assert.equal(calls.length,count);
+            assert.ok(!control('consent').checked && !control('pass').value);
+            assert.match(control('status').textContent,/Review inbox approvals/);
+          } finally { Date.now=clock; }
+          await sendPhone({code:'same approval',sent:true});
+          assert.equal(calls.at(-1).reviewed_until,retryUntil);
+          assert.equal(calls.at(-1).contact,third.contact_id);
+          assert.equal(calls.at(-1).action,'send_approval_inbox');
+          // An approved chat remains searchable after retry expires. A
+          // missing, out-of-range or expired deadline cannot enable retry.
+          prepareDeviceReview('review_approvals_inbox',key);
+          await sendPhone({device:key,paused:false,approvals:[
+            {...grant,contact:peer,retry_until:grant.expires_at+1},
+            {...grant,contact:extra.contact_id},
+            {...grant,contact:third.contact_id,retry_until:grant.expires_at-700}]});
+          assert.ok(!rescan() && view.querySelector('details'));
+          await read();
+          reviewMissed.click();
+          assert.equal(control('action').value,'review_approvals_inbox');
+        }
+        // Approved IDs get a separate local review. Never mix them into
+        // the setup QR, even when all the contact names are identical.
+        const selected=[peer,third.contact_id];
+        const searchResult={device:key,contact_ids:selected,search_qr:review.contact_qr};
+        const prepareSearch=async()=>{
+          prepareDeviceReview('review_approvals_inbox',key);
+          await sendPhone({device:key,paused:false,approvals:[...approvals,
+            {...grant,contact:extra.contact_id},{...grant,contact:third.contact_id}]});
+          const section=view.children.find(node=>node.tag==='details' &&
+            node.querySelector('summary').textContent==='Find approved chats on the linked phone');
+          section.open=true;
+          const picker=section.querySelector('div'), choices=picker.querySelector('div');
+          const boxes=choices.querySelectorAll('input');
+          assert.deepEqual(boxes.map(box=>box.value),[peer,extra.contact_id,third.contact_id]);
+          assert.ok(boxes.every(box=>!box.checked));
+          boxes[0].checked=boxes[2].checked=true;
+          choices.change();
+          control('pass').value='stale';control('consent').checked=true;
+          const count=calls.length;
+          picker.querySelector('button').click();
+          assert.equal(calls.length,count);
+          assert.ok(!control('pass').value && !control('consent').checked && !view.querySelector('details'));
+          assert.equal(control('submit').textContent,'Prepare search QR');
+          assert.deepEqual(view.querySelectorAll('article').map(row=>row.querySelector('code').textContent),selected);
+        };
+        await prepareSearch();
+        const beforeFind=calls.length;
+        third.verified=false;
+        await sendPhone(searchResult);
+        third.verified=true;
+        assert.equal(calls.length,beforeFind);
+        assert.ok(!approvedSearch && !view.children.length);
+        assert.equal(control('submit').textContent,'Review inbox approvals');
+        for(const change of [{device:second},{contact_ids:[...selected].reverse()},{search_qr:['10','1']}]) {
+          await prepareSearch();
+          await sendPhone({...searchResult,...change});
+          assert.ok(!approvedSearch && !view.querySelector('details'));
+        }
+        await prepareSearch();
+        await sendPhone(searchResult);
+        assert.deepEqual(calls.at(-1),{action:'review_approvals_inbox',linked:false,account:'original',device:key,
+          contact:'',input:'',passphrase:'temporary',consent:true,inbox_consent:true,find_contacts:selected});
+        const searchCode=view.querySelector('details'), searchCanvas=searchCode.querySelector('canvas');
+        assert.ok(!searchCode.open && !searchCanvas.frame);
+        searchCode.open=true;searchCode.toggle();
+        assert.deepEqual(searchCanvas.frame,review.contact_qr);
+        const clock=Date.now;
+        Date.now=()=>grant.expires_at*1000;
+        approvedSearch.timer();
+        Date.now=clock;
+        assert.ok(!approvedSearch && !view.children.length && !control('pass').value && !control('consent').checked);
+        searchCode.toggle();
+        assert.equal(searchCanvas.width,0);
+        const choose=async()=>{
+          const details=await read();
+          details.open=true;
+          const picker=details.querySelector('div'), choices=picker.querySelector('div');
+          const boxes=choices.querySelectorAll('input');
+          assert.deepEqual(boxes.map(box=>box.value),[extra.contact_id,third.contact_id,unrelated.contact_id]);
+          assert.ok(boxes.every(box=>!box.checked));
+          boxes[0].checked=boxes[2].checked=true;
+          choices.change();
+          const button=picker.querySelector('button');
+          assert.equal(button.textContent,'Review 2 chats');
+          return button;
+        };
+        const stale=await choose();
+        showTransferDevices([key,second]);
+        stale.click();
+        assert.equal(control('action').value,'review_approvals_inbox');
+        const changed=await choose();
+        extra.verified=false;
+        changed.click();
+        assert.equal(control('action').value,'review_approvals_inbox');
+        extra.verified=true;
+        const start=await choose(), priorCalls=calls.length;
+        control('pass').value='old';
+        control('consent').checked=true;
+        start.click();
+        assert.equal(calls.length,priorCalls);
+        assert.ok(!control('pass').value && !control('consent').checked && !view.children.length);
+        assert.equal(control('action').value,'review_chat_approvals_inbox');
+        assert.equal(control('select').value,extra.contact_id);
+        assert.ok(control('select').options.find(option=>option.value===peer).hidden);
+        assert.deepEqual(control('choices').querySelectorAll('input').map(box=>box.value),[third.contact_id,unrelated.contact_id]);
+        assert.deepEqual(additionalInboxes(),[unrelated.contact_id]);
+        const group={...review,contact:extra.contact_id,devices:[item],device:key,contact_ids:[extra.contact_id,unrelated.contact_id]};
+        await sendPhone(group);
+        assert.equal(calls.at(-1).device,key);
+        assert.deepEqual(calls.at(-1).additional,[unrelated.contact_id]);
+        assert.ok(view.querySelector('details'));
+        control('select').value=peer;
+        resetDeviceTextAction({target:control('select')});
+        await sendPhone(review);
+        assert.equal(calls.length,priorCalls+1);
+        prepareDeviceReview('review_approvals_inbox',key);
+        assert.ok(!control('select').options.find(option=>option.value===peer).hidden);
+        clearDeviceText();
+      }
+      state.contacts.splice(-3);
+      state.relayConnections=prior;
+      verified.contact_id=previous;
+      panel.querySelectorAll=query;
+    }
+    const beforePhoneReview=calls.length;
+    {
+      const history=el('history-owner'), query=panel.querySelectorAll;
+      panel.querySelectorAll=()=>ids.map(el);
+      const offer=()=>{
+        el('link-owner-result').classList.remove('hidden');
+        el('link-owner-account').textContent='original';
+        showTransferDevices([key],[],{},key);
+        return el('link-first-copy').children.find(node=>node.textContent==='Choose contacts without texts');
+      };
+      history.open=false;
+      offer().click();
+      showTransferDevices([key],[key]);
+      history.toggle();
+      assert.notEqual(el('history-device').value,key);
+      el('history-owner-pass').value=el('history-request').value='previous';
+      offer().click();
+      assert.equal(el('history-device').value,key);
+      assert.equal(el('history-contact').value,'contacts-only');
+      assert.ok(el('history-names-search').focused);
+      assert.equal(el('history-choices').querySelectorAll('input:checked').length,0);
+      assert.equal(el('history-owner-pass').value+el('history-request').value,'');
+      assert.equal(calls.length,beforePhoneReview);
+      history.open=false;
+      panel.querySelectorAll=query;
+    }
+    el('link-owner-result').classList.remove('hidden');
+    el('link-owner-account').textContent='original';
+    showTransferDevices([key],[],{},key);
+    const shortcut=el('link-first-copy').lastElementChild;
+    assert.equal(shortcut.textContent,'Review sync for this device');
+    shortcut.click();
+    openPhoneReview();
+    assert.equal(calls.length,beforePhoneReview);
+    await sendPhone(reviewed);
+    assert.deepEqual(calls.at(-1),{action:'review_device_history',linked:false,account:'original',device:key,
+      contact:'',input:'',passphrase:'temporary',consent:true,history_consent:true});
+    const setup=control('messages').children[0];
+    const available=setup.querySelector('label').querySelector('select');
+    assert.deepEqual(available.children.map(item=>item.value),['','other']);
+    available.value='other';
+    available.change();
+    const startSharing=setup.querySelector('button');
+    state.network.active_strict=true;
+    startSharing.click();
+    state.network.active_strict=false;
+    other.verified=false;
+    startSharing.click();
+    assert.equal(control('action').value,'review_device_history');
+    other.verified=true;
+    startSharing.click();
+    assert.equal(control('action').value,'share_history');
+    assert.equal(control('select').value,'other');
+    assert.equal(control('choices').children.length,0);
+    assert.ok(!control('consent').checked && !control('pass').value && !control('router').value);
+    state.network={active_mode:'automatic'};
+    // Clearing the inbox panel leaves the device management form outside it intact.
+    const queryPhonePanel=panel.querySelectorAll;
+    panel.querySelectorAll=()=>ids.map(el);
+    const device=deviceRow(key,false);
+    el('link-roster').replaceChildren(device);
+    device.querySelector('button').click();
+    assert.ok(!el('link-shared-chats').classList.contains('hidden'));
+    assert.ok(el('link-inbox-requests').classList.contains('hidden'));
+    reviewManagedChats({currentTarget:el('link-shared-chats')});
+    openPhoneReview();
+    panel.querySelectorAll=queryPhonePanel;
+    assert.equal(calls.length,beforePhoneReview+1);
+    verified.verified=false;
+    await sendPhone(reviewed);
+    assert.match(control('status').textContent,/Could not match/);
+    assert.equal(control('messages').children.length,0);
+    verified.verified=true;
+    await sendPhone(reviewed);
+    const sharedRow=control('messages').querySelector('article');
+    assert.equal(control('messages').children.length,1);
+    assert.equal(sharedRow.querySelector('code').textContent,'friend');
+    assert.match(sharedRow.querySelector('p').textContent,/Sync requested/);
+    const stop=sharedRow.lastElementChild;
+    assert.equal(stop.textContent,'Review withdrawal');
+    control('key').value='another';
+    stop.click();
+    control('key').value=key;
+    verified.verified=false;
+    stop.click();
+    assert.equal(control('action').value,'review_device_history');
+    verified.verified=true;
+    stop.click();
+    assert.equal(control('action').value,'stop_history');
+    assert.equal(control('select').value,'friend');
+    assert.ok(!control('consent').checked && !control('pass').value && !control('router').value);
+    assert.equal(calls.length,beforePhoneReview+3);
+    state.network={active_mode:'relay_only'};
+    openDeviceText();
+    control('select').options=control('select').children;
+    control('select').value='friend';
+    other.verified=false;
+    control('select').options.pop();
+    control('action').value='send_approval_inbox';
+    resetDeviceTextAction({target:control('action')});
+    assert.ok(!control('choices').children.length && el('link-scan-share-request').classList.contains('hidden'));
+    assert.ok(!el('link-scan-inbox-request').classList.contains('hidden'));
+    control('key').value='active';
+    control('router').value='pinned';
+    control('input').value='private request';
+    const approvalFrames=[['100'],['010'],['001'],['111']];
+    await sendPhone({code:'private fallback',sent:false,inbox_approval_qrs:approvalFrames});
+    assert.ok(el('link-scan-inbox-approval').classList.contains('hidden'));
+    const approvalPanel=control('qrs').querySelector('details');
+    assert.equal(approvalPanel.querySelector('summary').textContent,'Show 4 QR codes for inbox approval');
+    approvalPanel.open=true;
+    approvalPanel.toggle();
+    assert.deepEqual(approvalPanel.querySelector('canvas').frame,approvalFrames[0]);
+    assert.deepEqual(calls.at(-1),{action:'send_approval_inbox',linked:false,account:'original',device:'active',
+      contact:'friend',consent:true,passphrase:'temporary',input:'private request',router:'pinned',
+      inbox_consent:true,inbox_duration:'preview'});
+    assert.match(control('status').textContent,/Could not send/);
+    assert.equal(control('code').value,'private fallback');
+    assert.equal(control('router-qr').children.length,0);
+    {
+      const prior=state.relayConnections;
+      const entries=['K','L'].map((letter,i)=>{
+        const address='127.0.0.1:'+(19410+i);
+        return {address,saved:true,role:i?'standby':'primary',saved_spec:address+'#'+letter.repeat(42)+'Q'};
+      });
+      const [otherPin,router]=entries.map(entry=>entry.saved_spec);
+      state.relayConnections={entries,restore_targets:[otherPin,router]};
+      control('router').value=router;
+      control('input').value='private request';
+      await sendPhone({code:'approval',sent:true});
+      assert.equal(control('router-qr').children.length,1);
+      const invitation=control('router-qr').children[0];
+      assert.ok(!invitation.open);
+      invitation.open=true;
+      answer={router_qr:['verified']};
+      const delayed=invitation.toggle();
+      control('key').value='changed';
+      await delayed;
+      assert.equal(invitation.querySelector('canvas').width,0);
+      control('key').value='active';
+      control('router').value=otherPin;
+      const before=calls.length;
+      await invitation.toggle();
+      assert.equal(calls.length,before);
+      control('router').value=router;
+      await invitation.toggle();
+      assert.deepEqual(calls.at(-1),{action:'router_invitation',account:'original',router});
+      assert.equal(invitation.querySelector('code').textContent,router);
+      assert.deepEqual(invitation.querySelector('canvas').frame,['verified']);
+      assert.equal(control('code').value,'approval');
+      // A restarted owner can show an invitation without an open approval.
+      const previousModal=activeModal;
+      activeModal=el('modal-mesh');
+      const beforeMesh=calls.length, mesh=el('mesh-router-codes');
+      showMeshRouterCodes();
+      assert.equal(mesh.children.length,2);
+      assert.equal(calls.length,beforeMesh);
+      const [first,second]=mesh.children;
+      first.open=true;
+      await first.toggle();
+      assert.deepEqual(calls.at(-1),{action:'router_invitation',account:'original',router:otherPin});
+      assert.equal(first.querySelector('code').textContent,otherPin);
+      showMeshRouterCodes();
+      assert.equal(mesh.children[0],first);
+      second.open=true;
+      const checking=second.toggle();
+      assert.ok(!first.open);
+      state.relayConnections.restore_targets=[otherPin];
+      showMeshRouterCodes();
+      await checking;
+      assert.equal(second.querySelector('canvas').width,0);
+      assert.equal(mesh.children.length,1);
+      const remaining=mesh.children[0];
+      remaining.open=true;
+      const loading=remaining.toggle();
+      clearMeshRouterCodes();
+      await loading;
+      assert.ok(!mesh.children.length && mesh.classList.contains('hidden'));
+      assert.equal(remaining.querySelector('canvas').width,0);
+      activeModal=previousModal;
+      state.relayConnections=prior;
+    }
+    for(const own_device of [false,true]) for(const renewal of [false,true]){
+      const action=own_device ? (renewal?'forward_renewal_inbox':'forward_request_inbox')
+        : (renewal?'accept_received_inbox':'accept_request_inbox');
+      control('action').value=action;
+      resetDeviceTextAction({target:control('action')});
+      control('key').value=key;
+      control('router').value='pinned';
+      const beforeReview=calls.length;
+      await sendPhone({});
+      assert.equal(calls.length,beforeReview);
+      control('action').value='review_inbox';
+      resetDeviceTextAction({target:control('action')});
+      control('router').value='pinned';
+      const offer={own_device,renewal,contact:'friend',device:key,duration:'one_day',setup_until:grant.expires_at};
+      await sendPhone({offers:[{...offer,contact:'other'}]});
+      assert.equal(control('messages').children.length,0);
+      await sendPhone({offers:[offer]});
+      control('messages').querySelector('article').querySelector('button').click();
+      assert.equal(control('action').value,action);
+      assert.ok(!control('pass').value && !control('consent').checked && !control('input').value);
+      const afterReview=calls.length;
+      await sendPhone({});
+      assert.equal(calls.length,afterReview);
+      assert.match(control('status').textContent,/requested duration/);
+      control('duration').value='one_day';
+      resetDeviceTextAction({target:control('duration')});
+      const waiting_until=Math.floor(Date.now()/1000)+50;
+      await sendPhone(own_device?{sent:true,code:'fallback'}:renewal?{code:'renewal fallback',waiting_until}:{accepted:true,waiting_until});
+      assert.deepEqual(calls.at(-1),{action,linked:false,account:'original',device:key,
+        contact:'friend',consent:true,passphrase:'temporary',input:'',router:'pinned',
+        inbox_consent:true,reviewed_until:grant.expires_at,inbox_duration:'one_day'});
+      if(!own_device) {
+        const check=control('reply-here').querySelector('button');
+        const notice=control('reply-here').querySelector('p');
+        assert.ok(notice.textContent.includes(new Date(waiting_until*1000).toLocaleTimeString()));
+        assert.ok(notice.textContent.includes(renewal?'Check for confirmation':'Receive only'));
+        if(renewal) assert.equal(control('code').value,'renewal fallback');
+        const initialTimer=signalWindowTimer;
+        assert.equal(check.textContent,renewal?'Check for missed confirmation':'Check for missed setup');
+        const count=calls.length;
+        check.click();
+        assert.ok(!deadlines.has(initialTimer));
+        assert.equal(calls.length,count);
+        assert.equal(control('code').value,'');
+        assert.ok(!control('pass').value && !control('consent').checked);
+        assert.equal(control('submit').textContent,check.textContent);
+        const review={issued:grant.expires_at-900,attempt_until:grant.expires_at-840,confirmation:renewal};
+        const missed={contact:'friend',device:key,expires_at:grant.expires_at,review};
+        const unrelated=[{...missed,device:'f'.repeat(64)},{...missed,review:{...review,confirmation:!renewal}}];
+        const windowClock=Date.now;
+        const end=Math.floor(windowClock()/1000)+59;
+        Date.now=()=>(end-59)*1000;
+        await sendPhone({waiting_until:end});
+        assert.equal(deadlines.get(signalWindowTimer),end*1000);
+        assert.ok(control('status').textContent.includes(new Date(end*1000).toLocaleTimeString()));
+        assert.ok(control('status').textContent.includes(renewal?'Check for confirmation':'Receive only'));
+        assert.equal(control('messages').children.length,0);
+        const timer=signalWindowTimer;
+        Date.now=()=>end*1000;
+        timer();
+        assert.match(control('status').textContent,/delivery window ended/);
+        assert.equal(calls.length,count+1);
+        Date.now=windowClock;
+        await sendPhone({waiting_until:end,retries:[missed]});
+        assert.match(control('status').textContent,/Could not verify/);
+        await sendPhone({waiting_until:end+120});
+        assert.match(control('status').textContent,/Could not verify/);
+        await sendPhone({waiting_until:end});
+        const staleTimer=signalWindowTimer;
+        await sendPhone({offers:[offer],retries:unrelated});
+        assert.ok(!deadlines.has(staleTimer));
+        staleTimer();
+        assert.match(control('status').textContent,/No retry available/);
+        assert.equal(control('messages').children.length,0);
+        await sendPhone({offers:[offer],retries:[missed,missed]});
+        assert.match(control('status').textContent,/single retry/);
+        await sendPhone({offers:[offer],retries:[...unrelated,missed]});
+        assert.deepEqual(calls.at(-1),{action:'review_inbox',linked:false,account:'original',device:key,
+          check_signal:renewal?'confirmation':'setup',
+          contact:'friend',consent:true,passphrase:'temporary',input:'',router:'pinned',inbox_consent:true});
+        assert.equal(control('messages').children.length,1);
+        const row=control('messages').querySelector('article');
+        assert.equal(row.querySelector('button').textContent,'Review retry');
+        const generation=state.vaultLockGeneration;
+        state.vaultLockGeneration=1001;
+        row.querySelector('button').click();
+        assert.equal(control('action').value,'review_inbox');
+        state.vaultLockGeneration=generation;
+        row.querySelector('button').click();
+        assert.ok(!control('pass').value && !control('consent').checked);
+        state.vaultLockGeneration=1002;
+        await sendPhone({});
+        state.vaultLockGeneration=generation;
+        assert.equal(calls.length,count+7);
+        await sendPhone({setup_until:grant.expires_at});
+        assert.equal(calls.at(-1).action,renewal?'retry_confirmation_inbox':'retry_setup_inbox');
+        assert.deepEqual(calls.at(-1).reviewed_retry,review);
+        assert.equal(calls.at(-1).device,key);
+        assert.equal(control('reply-here').querySelector('button').textContent,check.textContent);
+      }
+      reviewedInbox=null;
+    }
+    for(const confirmation of [false,true]){
+      const action=confirmation?'retry_confirmation_inbox':'retry_setup_inbox';
+      control('action').value=action;
+      resetDeviceTextAction({target:control('action')});
+      control('key').value=key;
+      control('router').value='pinned';
+      const beforeReview=calls.length;
+      await sendPhone({});
+      assert.equal(calls.length,beforeReview);
+      control('action').value='review_inbox';
+      resetDeviceTextAction({target:control('action')});
+      control('router').value='pinned';
+      const review={issued:grant.expires_at-900,attempt_until:grant.expires_at-840,confirmation};
+      const missed={contact:'friend',device:key,expires_at:grant.expires_at,review};
+      await sendPhone({offers:[{device:key,own_device:true,setup_until:grant.expires_at}],retries:[]});
+      assert.equal(control('messages').children.length,0);
+      await sendPhone({offers:[],retries:[missed]});
+      assert.deepEqual(calls.at(-1),{action:'review_inbox',linked:false,account:'original',device:'',
+        contact:'friend',consent:true,passphrase:'temporary',input:'',router:'pinned',inbox_consent:true});
+      const row=control('messages').querySelector('article');
+      row.querySelector('button').click();
+      assert.equal(control('action').value,action);
+      assert.ok(!control('pass').value && !control('consent').checked && !control('input').value);
+      const afterReview=calls.length;
+      control('router').value='wrong';
+      await sendPhone({});
+      assert.equal(calls.length,afterReview);
+      control('router').value='pinned';
+      await sendPhone({setup_until:grant.expires_at});
+      assert.deepEqual(calls.at(-1),{action,linked:false,account:'original',device:key,
+        contact:'friend',consent:true,passphrase:'temporary',input:'',router:'pinned',
+        inbox_consent:true,reviewed_retry:review});
+      assert.match(control('status').textContent,/retry queued until/);
+      reviewedInbox=null;
+      // A cross-router delivery review carries the exact device and
+      // attempt but cannot pick an address or authorize the retry.
+      control('action').value='review_destinations_inbox';
+      resetDeviceTextAction({target:control('action')});
+      const destination={device:key,expires_at:grant.expires_at,queued:0,prepared:0,
+        revision:'a'.repeat(64),retry:review};
+      const retryButton=()=>control('messages').querySelector('article').children.find(
+        node=>node.textContent===(confirmation?'Review confirmation retry':'Review setup retry'));
+      await sendPhone({destinations:[{...destination,retry:{...review,attempt_until:grant.expires_at}}]});
+      assert.ok(!retryButton());
+      await sendPhone({destinations:[destination]});
+      const deliveryRetry=retryButton(), count=calls.length;
+      verified.verified=false;
+      deliveryRetry.click();
+      assert.equal(control('action').value,'review_destinations_inbox');
+      verified.verified=true;
+      control('pass').value='stale';
+      control('consent').checked=true;
+      deliveryRetry.click();
+      assert.equal(control('action').value,action);
+      assert.equal(control('key').value,key);
+      assert.equal(control('select').value,'friend');
+      assert.equal(control('router').value+control('pass').value+control('input').value,'');
+      assert.ok(!control('consent').checked);
+      await sendPhone({});
+      assert.equal(calls.length,count);
+      control('key').value='de'.repeat(32);
+      control('router').value='pinned';
+      resetDeviceTextAction({target:control('router')});
+      await sendPhone({});
+      assert.equal(calls.length,count);
+      control('key').value=key;
+      const generation=state.vaultLockGeneration;
+      state.vaultLockGeneration='different';
+      await sendPhone({});
+      assert.equal(calls.length,count);
+      state.vaultLockGeneration=generation;
+      await sendPhone({setup_until:grant.expires_at});
+      assert.equal(calls.length,count+1);
+      assert.deepEqual(calls.at(-1),{action,linked:false,account:'original',device:key,
+        contact:'friend',consent:true,passphrase:'temporary',input:'',router:'pinned',
+        inbox_consent:true,reviewed_retry:review});
+      reviewedInbox=null;
+    }
+    control('action').value='review_destinations_inbox';
+    resetDeviceTextAction({target:control('action')});
+    await sendPhone({destinations:[{device:key,expires_at:grant.expires_at,queued:1,revision:'a'.repeat(64)}]});
+    control('messages').querySelector('article').querySelector('button').click();
+    assert.ok(!control('pass').value && !control('consent').checked);
+    control('pass').value='temporary';
+    control('consent').checked=true;
+    answer={delivery_stopped:true};
+    await submit();
+    assert.deepEqual(calls.at(-1),{action:'stop_delivery_inbox',linked:false,account:'original',device:key,
+      contact:'friend',input:'',passphrase:'temporary',consent:true,inbox_consent:true,delivery_revision:'a'.repeat(64)});
+    assert.match(control('status').textContent,/Delivery stopped/);
+    // An outdated request can prepare a list transfer, never an inbox grant.
+    panel.querySelectorAll=()=>ids.map(el);
+    const transferPanel=el('history-owner');
+    transferPanel.open=false;
+    showTransferDevices([key]);
+    prepareDeviceReview('review_device_inbox',key,'pinned');
+    await sendPhone({offers:[{contact:'friend',device:key,own_device:true,renewal:false,
+      duration:'one_day_with_replies',setup_until:grant.expires_at,previous_device_list:true}]});
+    const updateRequest=control('messages').querySelector('article').querySelector('button');
+    assert.equal(updateRequest.textContent,'Prepare device list update');
+    const beforeUpdate=calls.length;
+    showTransferDevices([key],[key]);
+    updateRequest.click();
+    assert.ok(!transferPanel.open);
+    showTransferDevices([key]);
+    updateRequest.click();
+    state.network.active_strict=true;
+    transferPanel.toggle();
+    assert.ok(panel.open && control('action').value==='review_device_inbox');
+    state.network.active_strict=false;
+    updateRequest.click();
+    assert.ok(!panel.open && !reviewedInbox && !el('history-owner-pass').value);
+    assert.equal(el('history-contact').value,'list-only');
+    assert.equal(el('history-device').value,key);
+    assert.equal(calls.length,beforeUpdate);
+    const exportList=async request=>{
+      el('history-request').value=request;
+      el('history-owner-pass').value='temporary';
+      answer={sealed:'encrypted-copy',copy_qrs:['copy']};
+      await transferLinkedHistory({preventDefault(){},submitter:{value:'history_export'}});
+      assert.equal(el('history-owner-pass').value,'');
+    };
+    await exportList(single);
+    await exportList('WBG-HISTORY-2:'+Buffer.alloc(168).toString('base64url'));
+    assert.match(el('history-owner-status').textContent,/different device/);
+    assert.equal(calls.length,beforeUpdate);
+    const fresh='WBG-HISTORY-2:'+shareRequest(168);
+    await exportList(fresh);
+    assert.deepEqual(calls.at(-1),{action:'history_export',account:'original',contact:null,device:key,
+      request:fresh,passphrase:'temporary',consent:true});
+    const prior={...grant,reply_sharing_until:grant.expires_at,previous_list:{until:grant.expires_at}};
+    for(const byChat of [false,true]){
+      panel.open=true;
+      openDeviceText();
+      control('select').options=control('select').children;
+      prepareDeviceReview(byChat?'review_chat_approvals_inbox':'review_approvals_inbox',byChat?'':key);
+      if(byChat) control('select').value='friend';
+      await sendPhone(byChat?{contact:'friend',devices:[{device:key,paused:false,approval:prior,
+        history:{shared:false,sync_requested:false}}]}:{device:key,paused:false,approvals:[prior]});
+      const view=control('messages');
+      const buttons=(byChat?view.querySelector('article'):view).children.filter(node=>node.tag==='button');
+      assert.deepEqual(buttons.map(b=>b.textContent),['Prepare device list update']);
+      verified.verified=false;
+      buttons[0].click();
+      assert.ok(panel.open);
+      verified.verified=true;
+      buttons[0].click();
+      assert.ok(!panel.open && !el('history-copy').value && !el('history-request').value);
+      assert.equal(el('history-device').value,key);
+    }
+    device.querySelector('button').click();
+    assert.ok(!el('link-update-list').classList.contains('hidden'));
+    reviewManagedChats({currentTarget:el('link-update-list')});
+    assert.equal(el('history-contact').value,'list-only');
+    assert.equal(el('history-device').value,key);
+    assert.equal(calls.length,beforeUpdate+3);
+    transferPanel.open=false;
+    {
+      const setup=el('link-device-setup');
+      const manage=()=>device.querySelector('button').click();
+      for(const revoked of [true,false]){
+        const unavailable=deviceRow(key,revoked,!revoked);
+        el(revoked?'link-revoked':'link-roster').replaceChildren(unavailable);
+        unavailable.querySelector('button').click();
+        assert.equal(setup.children.length,0);
+      }
+      el('link-roster').replaceChildren(device);
+      manage();
+      const copy=setup.querySelector('button');
+      assert.equal(copy.textContent,'Choose contacts without texts');
+      copy.click();
+      transferPanel.toggle();
+      assert.equal(el('history-device').value,key);
+      assert.equal(el('history-contact').value,'contacts-only');
+      assert.equal(el('history-choices').querySelectorAll('input:checked').length,0);
+      assert.equal(el('history-request').value+el('history-owner-pass').value,'');
+      transferPanel.open=false;
+      const original=state.contacts;
+      state.contacts=[...original,...['one','two','three','four','removed-contact'].map(contact_id=>({contact_id,verified:true}))];
+      const selectRequest=()=>{
+        manage();
+        const details=setup.querySelector('details');
+        details.open=true;
+        const select=details.querySelector('label').querySelector('select');
+        const search=details.querySelector('input');
+        const next=details.querySelector('button');
+        assert.deepEqual(select.children.map(o=>o.value),['','friend','one','two','three','four']);
+        assert.ok(next.disabled);
+        select.value='one';
+        select.change();
+        search.value='FRIEND';
+        search.input();
+        assert.deepEqual(select.children.map(o=>o.value),['','friend']);
+        assert.ok(next.disabled && !select.value && !details.querySelector('code').textContent);
+        select.value='friend';
+        select.change();
+        assert.equal(details.querySelector('code').textContent,'friend');
+        assert.ok(!next.disabled);
+        return next;
+      };
+      state.network={active_mode:'relay_only'};
+      const old=selectRequest();
+      manage();
+      old.click();
+      assert.ok(!panel.open);
+      const stale=selectRequest();
+      showTransferDevices([key],[key]);
+      stale.click();
+      assert.ok(!panel.open);
+      showTransferDevices([key]);
+      const request=selectRequest();
+      verified.verified=false;
+      request.click();
+      assert.ok(!panel.open);
+      verified.verified=true;
+      request.click();
+      state.network.active_strict=true;
+      openDeviceText();
+      panel.toggle();
+      assert.notEqual(control('action').value,'send_approval_inbox');
+      state.network.active_strict=false;
+      selectRequest().click();
+      openDeviceText();
+      panel.toggle();
+      assert.equal(control('action').value,'send_approval_inbox');
+      assert.equal(control('select').value,'friend');
+      assert.equal(control('key').value,key);
+      assert.ok(!control('pass').value && !control('consent').checked && !control('input').value && !control('router').value);
+      assert.equal(setup.children.length,0);
+      assert.equal(calls.length,beforeUpdate+3);
+      state.contacts=original;
+      clearDeviceText();
+    }
+    panel.querySelectorAll=queryPhonePanel;
+    // A local chat review can prepare a private request for one active
+    // device. Opening it never sends an approval or grants history.
+    for(const routed of [true,false]){
+      state.network={active_mode:routed?'relay_only':'automatic'};
+      panel.open=true;
+      openDeviceText();
+      control('select').options=control('select').children;
+      control('select').value='friend';
+      choose('review_chat_approvals_inbox');
+      const entry={device:key,paused:false,approval:null,history:{shared:false,sync_requested:false}};
+      await sendPhone({contact:'friend',devices:[entry,{...entry,device:'cd'.repeat(32),paused:true}]});
+      const [active,paused]=control('messages').querySelectorAll('article');
+      assert.ok(!paused.querySelector('button'));
+      const prepare=active.querySelector('button');
+      assert.equal(prepare.textContent,'Use private inbox request');
+      const copyContact=active.children.find(node=>node.textContent==='Copy contact without texts');
+      assert.ok(copyContact);
+      const count=calls.length;
+      verified.verified=false;
+      copyContact.click();
+      assert.ok(!transferPanel.open);
+      prepare.click();
+      verified.verified=true;
+      if(routed){
+        state.network.active_strict=true;
+        prepare.click();
+        state.network.active_strict=false;
+      }
+      assert.equal(control('action').value,'review_chat_approvals_inbox');
+      control('pass').value=control('input').value=control('router').value='old';
+      control('consent').checked=true;
+      prepare.click();
+      assert.equal(control('action').value,routed?'send_approval_inbox':'approve_inbox');
+      assert.equal(control('key').value,key);
+      assert.equal(control('select').value,'friend');
+      assert.equal(control('pass').value+control('input').value+control('router').value,'');
+      assert.ok(!control('consent').checked && !el('link-scan-inbox-request').classList.contains('hidden'));
+      assert.equal(calls.length,count);
+    }
+    choose('review_chat_approvals_inbox');
+    await sendPhone({contact:'friend',devices:[{device:key,paused:false,approval:null,
+      history:{shared:false,sync_requested:false}}]});
+    const copy=control('messages').querySelector('article').children.find(node=>node.textContent==='Copy contact without texts');
+    panel.querySelectorAll=()=>ids.map(el);
+    other.verified=true;
+    const previous=calls.length;
+    el('history-owner-pass').value=el('history-request').value='old';
+    copy.click();
+    transferPanel.toggle();
+    assert.ok(transferPanel.open && !panel.open);
+    assert.equal(el('history-contact').value,'contacts-only');
+    assert.equal(el('history-device').value,key);
+    assert.equal(el('history-owner-pass').value+el('history-request').value,'');
+    assert.deepEqual(el('history-choices').querySelectorAll('input:checked').map(box=>box.value),['friend']);
+    await exportList('WBG-HISTORY-2:'+Buffer.alloc(168).toString('base64url'));
+    assert.equal(calls.length,previous);
+    const savedRelays=state.relayConnections;
+    const address='127.0.0.1:19410',router=address+'#'+'K'.repeat(42)+'Q';
+    state.network={active_mode:'relay_only'};
+    state.relayConnections={entries:[{address,saved:true,role:'primary',saved_spec:router}],restore_targets:[router]};
+    await exportList(fresh);
+    assert.deepEqual(calls.at(-1),{action:'history_export',account:'original',contact:'friend',contacts_only:true,
+      device:key,request:fresh,passphrase:'temporary',consent:true});
+    const [encrypted,invitation]=el('history-copy-qrs').children;
+    assert.ok(invitation && !invitation.open);
+    assert.equal(calls.length,previous+1);
+    encrypted.open=true;
+    encrypted.toggle();
+    invitation.open=true;
+    answer={router_qr:['verified']};
+    await invitation.toggle();
+    assert.equal(encrypted.open,false);
+    assert.deepEqual(calls.at(-1),{action:'router_invitation',account:'original',router});
+    assert.equal(invitation.querySelector('code').textContent,router);
+    assert.deepEqual(invitation.querySelector('canvas').frame,['verified']);
+    encrypted.open=true;
+    encrypted.toggle();
+    assert.equal(invitation.open,false);
+    await invitation.toggle();
+    assert.equal(invitation.querySelector('canvas').width,0);
+    assert.equal(invitation.querySelector('code').textContent,'');
+    invitation.open=true;
+    const delayed=invitation.toggle();
+    state.relayConnections.restore_targets=[];
+    await delayed;
+    assert.equal(invitation.querySelector('canvas').width,0);
+    assert.match(invitation.querySelector('p').textContent,/unavailable/);
+    const beforeStale=calls.length;
+    await invitation.toggle();
+    assert.equal(calls.length,beforeStale);
+    state.relayConnections.restore_targets=[router];
+    const afterClose=invitation.toggle();
+    transferPanel.open=false;
+    await afterClose;
+    assert.equal(invitation.querySelector('canvas').width,0);
+    assert.equal(el('history-copy').value,'encrypted-copy');
+    transferPanel.open=true;
+    await invitation.toggle();
+    const reviewCopy=invitation.querySelector('div').querySelector('button');
+    assert.equal(reviewCopy.textContent,'Use private inbox request');
+    const beforeCopyReview=calls.length;
+    verified.verified=false;
+    reviewCopy.click();
+    verified.verified=true;
+    state.relayConnections.restore_targets=[];
+    reviewCopy.click();
+    state.relayConnections.restore_targets=[router];
+    assert.ok(!panel.open);
+    reviewCopy.click();
+    assert.ok(panel.open);
+    showTransferDevices([key],[key]);
+    openDeviceText();
+    panel.toggle();
+    assert.notEqual(control('action').value,'send_approval_inbox');
+    assert.equal(el('history-copy').value,'encrypted-copy');
+    clearDeviceText();
+    showTransferDevices([key]);
+    await invitation.toggle();
+    reviewCopy.click();
+    assert.ok(!panel.open);
+    invitation.querySelector('div').querySelector('button').click();
+    assert.ok(panel.open);
+    openDeviceText();
+    control('select').options=control('select').children;
+    control('pass').value=control('input').value='old';
+    control('consent').checked=true;
+    panel.toggle();
+    assert.equal(control('action').value,'send_approval_inbox');
+    assert.equal(control('select').value,'friend');
+    assert.equal(control('key').value,key);
+    assert.equal(control('router').value,router);
+    assert.equal(control('input').value+control('pass').value,'');
+    assert.ok(!control('consent').checked && !el('link-scan-inbox-request').classList.contains('hidden'));
+    assert.equal(calls.length,beforeCopyReview+1);
+    control('input').value='private request';
+    await sendPhone({code:'approval',sent:true});
+    assert.equal(calls.at(-1).require_connected_pin,true);
+    clearDeviceText();
+    transferPanel.open=true;
+    selectTransferDevice(key,'contacts-only','friend');
+    for(const box of el('history-choices').querySelectorAll('input')) box.checked=['friend','other'].includes(box.value);
+    await exportList(fresh);
+    assert.deepEqual(calls.at(-1).additional,['other']);
+    {
+      const multi=el('history-copy-qrs').lastElementChild;
+      multi.open=true;
+      answer={router_qr:['verified']};
+      await multi.toggle();
+      const choices=multi.querySelector('div');
+      const select=choices.querySelector('label').querySelector('select');
+      const start=choices.querySelector('button');
+      const beforeBatch=calls.length;
+      assert.ok(start.disabled);
+      assert.deepEqual(select.children.map(item=>item.value),['','friend','other']);
+      select.value='other';
+      select.change();
+      assert.equal(choices.querySelector('code').textContent,'other');
+      assert.ok(!start.disabled);
+      start.click();
+      select.value='friend';
+      select.change();
+      openDeviceText();
+      panel.toggle();
+      assert.notEqual(control('action').value,'send_approval_inbox');
+      clearDeviceText();
+      select.value='other';
+      select.change();
+      start.click();
+      openDeviceText();
+      control('select').options=control('select').children;
+      panel.toggle();
+      assert.equal(control('select').value,'other');
+      assert.equal(control('key').value,key);
+      assert.equal(control('router').value,router);
+      assert.equal(control('action').value,'send_approval_inbox');
+      assert.ok(!control('pass').value && !control('consent').checked && !control('input').value);
+      assert.equal(calls.length,beforeBatch);
+      control('duration').value='one_day';
+      control('input').value='first request';
+      await sendPhone({code:'first approval',sent:false});
+      const retry=control('reply-here').querySelector('button');
+      assert.equal(retry.textContent,'Review approval again');
+      const sent=calls.length;
+      for(const [field,value] of [['select','friend'],['key','changed'],['router','other'],['duration','preview'],['input','replacement']]){
+        const saved=control(field).value;
+        control(field).value=value;
+        retry.click();
+        assert.equal(control('code').value,'first approval');
+        control(field).value=saved;
+      }
+      state.relayConnections.restore_targets=[];
+      retry.click();
+      state.relayConnections.restore_targets=[router];
+      const previousGeneration=state.vaultLockGeneration;
+      state.vaultLockGeneration='locked';
+      retry.click();
+      state.vaultLockGeneration=previousGeneration;
+      other.verified=false;
+      retry.click();
+      other.verified=true;
+      assert.equal(control('code').value,'first approval');
+      control('pass').value='old';
+      control('consent').checked=true;
+      retry.click();
+      assert.equal(calls.length,sent);
+      assert.equal(control('input').value,'first request');
+      assert.equal(control('duration').value,'one_day');
+      assert.ok(!control('pass').value && !control('consent').checked && !control('code').value);
+      await sendPhone({code:'first approval',sent:true});
+      assert.deepEqual(calls.at(-1),calls[sent-1]);
+      retry.click();
+      assert.equal(control('code').value,'first approval');
+      const row=control('messages').querySelector('article');
+      const next=row.querySelector('label').querySelector('select');
+      const review=row.querySelector('button');
+      assert.equal(review.textContent,'Review another request');
+      assert.ok(review.disabled);
+      assert.deepEqual(next.children.map(item=>item.value),['','friend']);
+      next.value='friend';
+      next.change();
+      assert.equal(row.querySelector('code').textContent,'friend');
+      assert.ok(!review.disabled);
+      const count=calls.length;
+      state.relayConnections.restore_targets=[];
+      review.click();
+      state.relayConnections.restore_targets=[router];
+      verified.verified=false;
+      review.click();
+      verified.verified=true;
+      control('key').value='changed';
+      review.click();
+      control('key').value=key;
+      assert.equal(control('select').value,'other');
+      assert.equal(control('code').value,'first approval');
+      control('pass').value='old';
+      control('consent').checked=true;
+      review.click();
+      assert.equal(control('select').value,'friend');
+      assert.equal(control('contact-id').textContent,'friend');
+      assert.equal(control('key').value,key);
+      assert.equal(control('router').value,router);
+      assert.equal(control('duration').value,'preview');
+      assert.ok(!control('consent').checked && !control('input').value && !control('pass').value);
+      assert.ok(!control('code').value && !control('router-qr').children.length);
+      assert.equal(calls.length,count);
+      control('input').value='second request';
+      await sendPhone({code:'second approval',sent:true});
+      assert.equal(calls.at(-1).require_connected_pin,true);
+      assert.equal(calls.at(-1).contact,'friend');
+      assert.equal(calls.at(-1).input,'second request');
+      review.click();
+      assert.equal(control('code').value,'second approval');
+      assert.equal(calls.length,count+1);
+    }
+    state.relayConnections=savedRelays;
+    panel.querySelectorAll=queryPhonePanel;
+    other.verified=false;
+    state.network=network;
+    state.activeContactId=null;
+    renderChatDeviceReviews();
+    clearDeviceText();
+  }
   Object.assign(state, {unlocked:true, pairedBrowser:true, deviceTextMode:'desktop_account',
     account:{account_id:'owner'}});
   state.contacts=[];
   el('link-owner').open=true;
   rosterRequest=new AbortController();
   const revokedId='1234abcd'.repeat(8);
-  const noticeText=()=>el('link-revoked').lastElementChild.lastElementChild.textContent;
+  const noticeRow=()=>el('link-revoked').lastElementChild;
+  const noticeText=()=>noticeRow().querySelector('p').textContent;
   renderRevocations([revokedId]);
   assert.equal(noticeText(),'Contact notice status unavailable.');
+  assert.equal(noticeRow().querySelector('details'),undefined);
   el('link-owner-password').value='unsent';
+  const pendingIds=Array.from('ABCDEFGHIJKLMNOPQ',ch=>'WBG0:'+ch.repeat(42)+'A');
+  state.contacts=pendingIds.slice(0,2).map(contact_id=>({contact_id,alias:'<b>Same</b>'}));
+  const beforePending=calls.length;
+  renderRevocations([revokedId],{[revokedId]:17});
+  assert.equal(calls.length,beforePending);
+  const notices=noticeRow().querySelector('details');
+  const noticeBody=notices.querySelector('div');
+  const pendingPage={account:'owner',device:revokedId,contacts:pendingIds.slice(0,16),more:true};
+  answer=pendingPage;
+  notices.open=true;
+  await notices.toggle();
+  assert.deepEqual(calls.at(-1),{path:deviceLinkPath,body:{action:'pending_notices',account:'owner',device:revokedId}});
+  const firstList=noticeBody.querySelector('ul');
+  assert.equal(firstList.children[0].querySelector('bdi').textContent,'<b>Same</b>');
+  assert.deepEqual(firstList.children.map(row=>row.querySelector('code').textContent),pendingIds.slice(0,16));
+  const nextContacts=noticeBody.querySelector('button');
+  answer={...pendingPage,contacts:pendingIds.slice(16),more:false};
+  await nextContacts.click();
+  assert.equal(calls.at(-1).body.after,pendingIds[15]);
+  assert.match(noticeBody.querySelector('p').textContent,/Page 2/);
+  assert.equal(noticeBody.querySelector('button').textContent,'Previous contacts');
+  assert.equal(noticeBody.querySelector('ul').children[0].querySelector('code').textContent,pendingIds[16]);
+  await nextContacts.click();
+  assert.equal(calls.length,beforePending+2);
+  answer={...pendingPage,device:'wrong'};
+  await noticeBody.querySelector('button').click();
+  assert.equal(noticeBody.querySelector('ul'),undefined);
+  assert.match(noticeBody.querySelector('p').textContent,/Could not load/);
+  answer=pendingPage;
+  const lateContacts=notices.toggle();
+  notices.open=false;
+  await notices.toggle();
+  await lateContacts;
+  assert.equal(noticeBody.childElementCount,0);
+  notices.open=true;
+  const changedOwner=notices.toggle();
+  state.account.account_id='different';
+  await changedOwner;
+  assert.equal(noticeBody.querySelector('ul'),undefined);
+  state.account.account_id='owner';
+  state.contacts=[];
   for (const [count,label] of [[2,'Awaiting confirmation from 2 contacts.'],
       [1,'Awaiting confirmation from 1 contact.'],[0,'No contact notices pending here.']]) {
     answer={account:'owner',revoked:[revokedId],pending_notice_contacts:{[revokedId]:count}};
@@ -4851,6 +7095,10 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
     assert.deepEqual(calls.at(-1),{path:deviceLinkPath,body:{action:'list'}});
     assert.equal(el('link-owner-password').value,'unsent');
   }
+  assert.equal(noticeRow().querySelector('details'),undefined);
+  const afterRefresh=calls.length;
+  await notices.toggle();
+  assert.equal(calls.length,afterRefresh);
   el('link-owner-password').value='';
   answer={account:'other',revoked:[]};
   await refreshNoticeStatus();
@@ -4864,6 +7112,112 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.equal(el('link-revoked').childElementCount,0);
   state.unlocked=true;
   rosterRequest=null;
+  {
+    const id='ab'.repeat(32), paused='cd'.repeat(32), expired='ef'.repeat(32);
+    const queryPanel=panel.querySelectorAll;
+    panel.querySelectorAll=()=>ids.map(el);
+    const until=Math.floor(Date.now()/1000)+120;
+    el('link-owner').open=true;
+    answer={account:'owner',account_qr:['account'],devices:Array.from({length:16},(_,i)=>i.toString(16).repeat(64))};
+    await loadApprovals();
+    assert.match(el('link-roster-label').textContent,/list is full.*Check the expired device ID/);
+    assert.equal(el('link-roster').childElementCount,16);
+    const finder=el('link-find'), search=el('link-find-input');
+    const find=value=>{search.value=value;search.input()};
+    const shown=list=>el(list).children.filter(row=>!row.classList.contains('hidden')).map(row=>row.dataset.device);
+    finder.open=true;
+    finder.toggle({currentTarget:finder});
+    find('FFFFFFFF');
+    assert.deepEqual(shown('link-roster'),['f'.repeat(64)]);
+    answer={account:'owner',account_qr:['account'],devices:[id,paused,expired],paused:[paused],
+      names:{[id]:'Travel phone',[paused]:id,[expired]:'Travel tablet'},revoked:[revokedId],
+      approval_deadlines:{[id]:until,[paused]:until,[expired]:until-150}};
+    await loadApprovals();
+    assert.ok(!finder.open && !search.value);
+    assert.doesNotMatch(el('link-roster-label').textContent,/list is full/);
+    assert.match(el('link-roster-label').textContent,/Show approval again/);
+    const pick=index=>el('link-roster').children[index].querySelector('button').click();
+    const review=el('link-reopen-review'), pass=el('link-reopen-password'), checked=el('link-reopen-checked');
+    const submitCode=()=>submitDeviceLink({preventDefault(){},currentTarget:{id:'link-reopen'}});
+    const beforeFind=calls.length;
+    finder.open=true;
+    finder.toggle({currentTarget:finder});
+    find('TRavel');
+    assert.deepEqual(shown('link-roster'),[id,expired]);
+    assert.deepEqual(shown('link-revoked'),[]);
+    find('WBG-LINK-DEVICE-1:'+id);
+    assert.deepEqual(shown('link-roster'),[id]);
+    assert.equal(el('link-roster').children[0].querySelector('code').textContent,groupedDeviceId(id));
+    assert.ok(el('link-management').classList.contains('hidden'));
+    pick(1);
+    assert.ok(el('link-management').classList.contains('hidden'));
+    pick(0);
+    assert.equal(el('link-revoke-id').textContent,id);
+    review.open=checked.checked=true;
+    pass.value='temporary';
+    find(groupedDeviceId(revokedId).toUpperCase().replaceAll(' ','-'));
+    assert.ok(!review.open && !checked.checked && !pass.value);
+    assert.equal(el('link-revoke-id').textContent,'');
+    assert.deepEqual(shown('link-roster'),[]);
+    assert.deepEqual(shown('link-revoked'),[revokedId]);
+    find('WBG-REQUEST-1:'+id);
+    assert.match(el('link-find-status').textContent,/No matching/);
+    el('link-find-clear').click();
+    assert.ok(!search.value && search.focused);
+    assert.deepEqual(shown('link-roster'),[id,paused,expired]);
+    find('cdcdcdcd');
+    assert.deepEqual(shown('link-roster'),[paused]);
+    finder.open=false;
+    finder.toggle({currentTarget:finder});
+    assert.ok(!search.value && !el('link-find-status').textContent);
+    assert.equal(el('link-roster').children[0].querySelector('code').textContent,id);
+    assert.equal(calls.length,beforeFind);
+    pick(0);
+    assert.equal(el('link-reopen-id').textContent,Array(8).fill('abababab').join(' '));
+    review.open=checked.checked=true;
+    pass.value='temporary';
+    pick(1);
+    assert.ok(!review.open && !checked.checked && !pass.value && review.classList.contains('hidden'));
+    pick(2);
+    assert.ok(review.classList.contains('hidden'));
+    pick(0);
+    review.open=true;
+    pass.value='temporary';
+    const before=calls.length;
+    await submitCode();
+    assert.equal(calls.length,before);
+    assert.equal(pass.value,'');
+    pass.value='temporary';
+    checked.checked=true;
+    approvalReview.timer();
+    assert.ok(!review.open && !checked.checked && !pass.value);
+    pick(0);
+    answer={...answer,approval:'proof',qr:['code'],expires_at:until};
+    review.open=checked.checked=true;
+    pass.value='temporary';
+    const late=submitCode();
+    review.open=false;
+    review.toggle({currentTarget:review});
+    review.open=true;
+    await late;
+    assert.equal(el('link-approval-code').value,'');
+    assert.ok(!checked.checked && !pass.value);
+    checked.checked=true;
+    pass.value='fresh';
+    await submitCode();
+    assert.deepEqual(calls[before+1],{path:deviceLinkPath,body:{action:'reopen_approval',
+      account:'owner',device:id,expires_at:until,passphrase:'fresh'}});
+    assert.equal(el('link-approval-code').value,'proof');
+    assert.deepEqual(el('link-owner-qr').frame,['code']);
+    ownerProofTimer();
+    assert.equal(el('link-owner-qr').width,0);
+    assert.equal(el('link-approval-code').value,'');
+    assert.match(el('link-code-label').textContent,/expired/);
+    panel.querySelectorAll=queryPanel;
+    clearOwnerProof();
+    cancelDeviceRevocation();
+    rosterRequest=null;
+  }
   const beforeDeviceSelection=calls.length;
   el('history-owner').open=el('link-owner').open=true;
   const accountPanel=el('link-account-source');
@@ -4946,6 +7300,23 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
     control('select').value='friend';
     choose('approve_inbox');
     assert.deepEqual(specs(),[loop.saved_spec]);
+    Object.assign(state,{pairedBrowser:false,deviceTextMode:'phone_owner',desktopInboxLan:true});
+    assert.deepEqual(connectedInboxRouters(),[loop.saved_spec]);
+    relays.restore_targets=[lan.saved_spec];
+    assert.deepEqual(connectedInboxRouters(),[]);
+    const previousNetwork=state.network;
+    state.network={active_mode:'relay_only'};
+    entries[1].android_lab_pin=true;
+    assert.deepEqual(connectedInboxRouters(),[lan.saved_spec]);
+    relays.restore_targets=[];
+    assert.deepEqual(connectedInboxRouters(),[]);
+    relays.restore_targets=[lan.saved_spec];
+    state.network={active_mode:'automatic'};
+    assert.deepEqual(connectedInboxRouters(),[]);
+    state.network=previousNetwork;
+    delete entries[1].android_lab_pin;
+    relays.restore_targets=live;
+    Object.assign(state,{pairedBrowser:true,deviceTextMode:'desktop_account'});
     state.desktopInboxLan=true;
     showConnectedInboxRouters();
     assert.deepEqual(specs(),[loop.saved_spec,lan.saved_spec]);
@@ -5062,6 +7433,7 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   showTransferDevices();
   assert.ok(approved.classList.contains('hidden'));
   const firstCopy=el('link-first-copy');
+  el('link-owner-result').classList.remove('hidden');
   el('link-owner-account').textContent='owner';
   el('link-approval-code').value='approval';
   el('history-owner').open=false;
@@ -5291,12 +7663,44 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   el('history-contact').value='contacts-only';
   otherHistoryContacts();
   assert.equal(mixedChoices.querySelectorAll('select').length,0);
+  const findName=el('history-names-search'), reviewNames=el('history-names-review');
+  const visibleNames=()=>mixedChoices.children.filter(row=>!row.classList.contains('hidden'))
+    .map(row=>row.querySelector('input').value);
+  findName.value='SAME NAME';
+  findName.input();
+  assert.deepEqual(visibleNames(),['primary-chat','extra-chat','just-name','untouched']);
+  findName.value='just-name';
+  findName.input();
+  assert.deepEqual(visibleNames(),['just-name']);
+  let prevented=false;
+  findName.keydown({key:'Enter',preventDefault(){prevented=true}});
+  assert.ok(prevented);
   mixedChoices.children[2].querySelector('input').checked=true;
+  mixedChoices.input();
+  findName.value='extra-chat';
+  findName.input();
+  assert.deepEqual(visibleNames(),['extra-chat','just-name']);
+  assert.match(el('history-names-count').textContent,/1 of 16 selected/);
+  reviewNames.click();
+  assert.deepEqual(visibleNames(),['just-name']);
+  assert.equal(findName.value,'');
   await sendCopy('WBG-HISTORY-2:request');
   assert.equal(calls.at(-1).contact,'just-name');
   assert.equal(calls.at(-1).contacts_only,true);
   assert.equal(calls.at(-1).additional,undefined);
   assert.equal(calls.at(-1).names_only,undefined);
+  const formerContacts=state.contacts;
+  state.contacts=Array.from({length:17},(_,i)=>({contact_id:'choice-'+i,verified:true}));
+  otherHistoryContacts();
+  const namesBoxes=mixedChoices.children.map(row=>row.querySelector('input'));
+  for(const box of namesBoxes.slice(0,16)) box.checked=true;
+  mixedChoices.input();
+  assert.ok(namesBoxes[16].disabled && !namesBoxes[15].disabled);
+  namesBoxes[0].checked=false;
+  mixedChoices.input();
+  assert.ok(!namesBoxes[16].disabled);
+  state.contacts=formerContacts;
+  otherHistoryContacts();
   const manageUpdate=el('link-update-list');
   el('link-management').classList.remove('hidden');
   manageUpdate.classList.remove('hidden');
@@ -5689,12 +8093,13 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.equal(control('messages').children[0].querySelector('code').textContent,'phone');
   control('pass').value='fresh';
   control('consent').checked=true;
-  answer={delivery_stopped:true,code:'sealed stop'};
+  answer={delivery_stopped:true,code:'sealed stop',inbox_stop_qrs:[['101']]};
   await submit();
   assert.deepEqual(calls.at(-1),{action:'stop_delivery_inbox',linked:false,account:'owner',device:'phone',contact:'friend',
     input:'',passphrase:'fresh',consent:true,inbox_consent:true,delivery_revision:'a'.repeat(64)});
   assert.match(control('status').textContent,/Delivery stopped/);
   assert.equal(control('code').value,'sealed stop');
+  assert.equal(control('qrs').querySelector('details').children[0].textContent,'Show QR code for stop notice');
   assert.match(control('status').textContent,/Apply stop notice/);
   assert.equal(control('submit').textContent,'Review delivery devices');
   showDeliveryDevices('friend',[{...originalRows[0],prepared:2}]);
@@ -5830,7 +8235,7 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.equal(calls.length,beforeReviewStop);
   choose('review_chat_approvals_inbox');
   await sendReview(mine);
-  const privateRequest=control('messages').children[2].lastElementChild;
+  const privateRequest=control('messages').children[2].children.find(node=>node.textContent==='Use private inbox request');
   assert.equal(privateRequest.textContent,'Use private inbox request');
   assert.equal(control('messages').children[1].lastElementChild.textContent,'Review stopping history sync');
   const beforePrivate=calls.length;
@@ -6132,8 +8537,27 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   // the panel must leave only sign-in, with no passphrase or new request.
   for (const mode of ['', 'desktop_link', 'setup']) {
     Object.assign(state,{pairedBrowser:mode!=='setup',deviceTextMode:mode,savedLinkPresent:false});
-    el('link-first-time').classList.remove('hidden');
     el('link-new').open=true;
+    renderLinkStart();
+    assert.ok(!el('link-first-time').classList.contains('hidden'));
+    assert.equal(el('link-resume').classList.contains('hidden'),!!mode);
+    assert.equal(el('link-switch-mode').classList.contains('hidden'),!mode);
+    assert.ok(el('link-alert-setup').classList.contains('hidden'));
+    assert.equal(el('link-password').enterkeyhint,mode?'next':'go');
+    const beforeEnrollment=calls.length;
+    el('link-password').value='temporary';
+    if (mode) {
+      for (const id of [undefined,'link-resume','link-resume-last','link-resume-update']) {
+        await submitDeviceLink({preventDefault(){},currentTarget:{id:'link-start'},submitter:id?{id}:undefined});
+        assert.equal(calls.length,beforeEnrollment);
+        assert.equal(el('link-password').value,'temporary');
+      }
+      assert.ok(el('link-confirm').focused);
+    }
+    el('link-confirm').value='different';
+    await submitDeviceLink({preventDefault(){},currentTarget:{id:'link-start'},submitter:{id:'link-request'}});
+    assert.equal(calls.length,beforeEnrollment);
+    assert.match(el('link-new-status').textContent,/same passphrase twice/);
     el('link-password').value=el('link-confirm').value='temporary';
     const finishAt=Math.floor(Date.now()/1000)+40;
     answer={device:'phone',request:'request',qr:['11'],expires_at:finishAt};
@@ -6142,6 +8566,9 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
     assert.equal(el('link-password').value+el('link-confirm').value,'');
     assert.equal(state.savedLinkPresent,!!mode);
     assert.equal(el('link-first-time').classList.contains('hidden'),!!mode);
+    assert.ok(!el('link-resume').classList.contains('hidden'));
+    assert.equal(el('link-password').enterkeyhint,'go');
+    assert.ok(el('link-switch-mode').classList.contains('hidden'));
     assert.match(el('link-new-status').textContent,/Compare the full device ID/);
     assert.equal(el('link-new-qr').width,128);
     assert.equal(el('link-deadline').textContent,'Finish before '+new Date(finishAt*1000).toLocaleString()+'.');
@@ -6171,10 +8598,33 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
     assert.equal(el('link-first-time').classList.contains('hidden'),!!mode);
   }
   el('link-password').value='temporary';
-  answer={device:'changed',request:'renewed',qr:['11'],renewed:true,expires_at:Math.floor(Date.now()/1000)+900};
+  const previousId='cd'.repeat(32), currentId='ab'.repeat(32);
+  answer={device:currentId,request:'renewed',qr:['11'],device_qr:['new-id'],renewed:true,
+    previous_device:previousId,expires_at:Math.floor(Date.now()/1000)+900};
   await submitDeviceLink({preventDefault(){},currentTarget:{id:'link-start'},submitter:{id:'link-resume'}});
   assert.match(el('link-new-status').textContent,/device ID changed/);
-  assert.equal(el('link-device-id').textContent,'changed');
+  assert.equal(el('link-device-id').textContent,currentId);
+  const oldReview=el('link-previous-review');
+  assert.ok(!oldReview.open && !oldReview.classList.contains('hidden'));
+  assert.equal(el('link-previous-id').textContent,Array(8).fill('cdcdcdcd').join(' '));
+  assert.deepEqual(el('link-device-source-qr').frame,['new-id']);
+  el('link-device-source').open=el('link-id-checked').checked=oldReview.open=true;
+  el('link-finish-password').value='temporary';
+  oldReview.toggle({currentTarget:oldReview});
+  assert.ok(!el('link-device-source').open && !el('link-id-checked').checked && !el('link-finish-password').value);
+  const beforeOldIdReview=calls.length;
+  el('link-finish-password').value='temporary';
+  el('link-original-id').value='owner';
+  el('link-proof').value='approval';
+  await submitDeviceLink({preventDefault(){},currentTarget:{id:'link-finish'}});
+  assert.equal(calls.length,beforeOldIdReview);
+  assert.equal(el('link-finish-password').value,'');
+  for (const bad of [{previous_device:currentId},{renewed:false},{previous_device:'bad'},{request:null}]) {
+    showPreviousDevice({...answer,...bad});
+    assert.ok(!oldReview.open && oldReview.classList.contains('hidden'));
+    assert.equal(el('link-previous-id').textContent,'');
+  }
+  showPreviousDevice(answer);
   const finishLink = async (id, result) => {
     answer = {device:'phone',account:'owner',...result};
     el('link-original-id').value='owner';
@@ -6187,17 +8637,27 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
     assert.ok(el('link-new-status').textContent.startsWith('Account link confirmed'));
   };
   const firstUpdate = {first_copy:{request:'WBG-HISTORY-2:fixture',qr:['11','11']}};
-  await finishLink('link-finish-only',firstUpdate);
+  const labPin='192.168.1.2:4567#'+'a'.repeat(42)+'A';
+  const forwardedPin=labPin.replace('192.168.1.2','127.0.0.1');
+  const labAgent=navigator.userAgent;
+  navigator.userAgent='WobbegongAndroidTest';
+  await finishLink('link-finish-only',{...firstUpdate,lab_router:labPin});
+  assert.ok(oldReview.classList.contains('hidden'));
+  assert.equal(el('link-previous-id').textContent,'');
+  assert.equal(calls.at(-1).path,deviceLinkPath);
+  assert.equal(linkedTextIdentity.labRouter,null);
   assert.ok(!reader.open && el('history-request-result').classList.contains('hidden'));
-  assert.ok(!('request_copy' in calls.at(-1)));
+  assert.ok(!('request_copy' in calls.at(-1).body));
+  navigator.userAgent=labAgent;
   await finishLink('link-finish-copy',{});
   assert.ok(reader.open && el('history-request-result').classList.contains('hidden'));
   assert.match(el('link-new-status').textContent,/retry the copy request/);
   const beforeLinkCopy=calls.length;
   await finishLink('link-finish-copy',firstUpdate);
   assert.equal(calls.length,beforeLinkCopy+1);
-  assert.deepEqual(calls.at(-1),{action:'finish',account:'owner',approval:'approval',
-    passphrase:'temporary',request_copy:true});
+  assert.deepEqual(calls.at(-1),{path:'/api/v1/android/finish-link',body:{action:'finish',account:'owner',approval:'approval',
+    passphrase:'temporary',request_copy:true}});
+  assert.equal(linkedTextIdentity.labRouter,null);
   assert.ok(reader.open && !el('history-request-result').classList.contains('hidden'));
   assert.ok(el('link-first-share').classList.contains('hidden'));
   assert.equal(el('history-request-code').value,firstUpdate.first_copy.request);
@@ -6206,12 +8666,37 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   for (const [scope,prefix] of [['single','WBG-CATCHUP-1:'],['group','WBG-SHARED-CHATS-1:']]) {
     const syncResult={first_copy:{request:prefix+'fixture',qr:['11']}};
     el('link-sync-options').open=true;
-    await finishLink('link-finish-'+scope,syncResult);
-    assert.deepEqual(calls.at(-1),{action:'finish',account:'owner',approval:'approval',
-      passphrase:'temporary',request_sync:scope,history_consent:true});
+    await finishLink('link-finish-'+scope,{...syncResult,lab_router:labPin});
+    assert.deepEqual(calls.at(-1),{path:'/api/v1/android/finish-link',body:{action:'finish',account:'owner',approval:'approval',
+      passphrase:'temporary',request_sync:scope,history_consent:true}});
+    assert.equal(linkedTextIdentity.labRouter,labPin);
     assert.equal(el('link-sync-options').open,false);
     assert.equal(el('history-request-code').value,syncResult.first_copy.request);
     assert.match(el('history-target-status').textContent,/Review sync for this device/);
+    if (scope==='single') {
+      // Import and enter inbox setup in the same session. No second
+      // sign-in, router submission or implicit permission is needed.
+      const beforeImport=calls.length;
+      el('history-sealed').value='encrypted';
+      el('history-target-pass').value='temporary';
+      answer={history:{contact:'first',alias:'Pilot',messages:[]},history_shared:true,
+        inbox:{state:'unconfigured'},contacts:[{contact:'first',alias:'Pilot',history_shared:true}],
+        refreshed:1,refreshed_unopened:{first:0}};
+      await transferLinkedHistory({preventDefault(){},submitter:{value:'history_import'}});
+      panel.open=false;
+      control('use-lab-router').focused=false;
+      el('history-inbox').children.find(node=>node.textContent==='Set up this inbox').click();
+      openDeviceText();
+      panel.toggle();
+      assert.equal(control('action').value,'send_request_inbox');
+      assert.equal(control('contact').value,'first');
+      assert.ok(control('use-lab-router').focused);
+      assert.equal(control('router').value+control('pass').value,'');
+      assert.equal(control('consent').checked,false);
+      assert.equal(calls.length,beforeImport+1);
+      assert.equal(calls.at(-1).action,'history_import');
+      clearDeviceText();
+    }
   }
   el('link-sync-options').open=true;
   await finishLink('link-finish-group',{});
@@ -6226,6 +8711,24 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   };
   const resumeData={device:'phone',account:'owner',contacts:[{contact:'first',alias:'Pilot'},
     {contact:'second',alias:'Pilot'}],unopened_chats:{first:1,second:1}};
+  const individualInboxes=()=>{
+    const picker=el('link-pick-inboxes').querySelector('details');
+    assert.ok(picker && !picker.open && picker.querySelector('summary').focused);
+    picker.open=true;
+    const form=picker.querySelector('div'), rows=form.querySelector('div');
+    const boxes=rows.querySelectorAll('input'), review=form.querySelector('button');
+    assert.ok(review.disabled && boxes.every(box=>!box.checked));
+    return {boxes,rows,review,search:form.querySelector('input')};
+  };
+  await reopen('link-resume',{...resumeData,device:hexId,device_qr:['device-id-code']});
+  assert.ok(!el('link-device-source').classList.contains('hidden') && !el('link-device-source').open);
+  assert.ok(el('link-pending').classList.contains('hidden'));
+  assert.equal(el('link-device-groups').textContent,groups);
+  el('link-device-source').open=true;
+  clearDeviceLinks();
+  assert.ok(!el('link-device-source').open && el('link-device-source').classList.contains('hidden'));
+  assert.equal(el('link-device-source-qr').width,0);
+  el('link-new').open=true;
   const replacement=el('link-replace-review');
   const tryReplacement=async ()=>{
     el('link-replace-password').value='temporary';
@@ -6257,8 +8760,19 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.match(el('link-new-status').textContent,/must approve/);
   clearDeviceLinks();
   el('link-new').open=true;
-  await reopen('link-resume',{...resumeData,inboxes:['second'],inbox_access:[
+  await reopen('link-resume',{...resumeData,lab_router:labPin,inboxes:['second'],inbox_access:[
     {contact:'second',expires_at:expiry,established:true,share_replies:true,needs_reapproval:true}]});
+  assert.equal(linkedTextIdentity.labRouter,labPin);
+  assert.equal(control('router').value,'');
+  control('contact').value='second';
+  choose('receive_inbox');
+  assert.ok(!control('scan-row').classList.contains('hidden'));
+  assert.ok(!control('use-lab-router').classList.contains('hidden'));
+  control('router').value='typed';
+  showSavedRouter();
+  assert.ok(control('use-lab-router').classList.contains('hidden'));
+  control('router').value=control('contact').value='';
+  showSavedRouter();
   const reviewAfterRestart=el('link-new-status').lastElementChild;
   assert.equal(reviewAfterRestart.textContent,'Review affected inboxes');
   const beforeResumeReview=calls.length;
@@ -6276,20 +8790,2493 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   searchFor('first');
   reviewAfterRestart.click();
   assert.equal(el('link-search').value,'first');
+  assert.equal(linkedTextIdentity.labRouter,null);
   searchFor('');
   assert.deepEqual(calls.at(-1),{path:'/api/v1/android/resume-inboxes',body:{passphrase:'temporary'}});
   assert.equal(reader.open,false);
   assert.equal(el('link-confirm').value,'');
-  const beforeMismatch=calls.length;
+  const beforeHiddenRequest=calls.length;
   el('link-password').value='temporary';
-  el('link-confirm').value='different';
+  el('link-confirm').value='temporary';
   await submitDeviceLink({preventDefault(){},currentTarget:{id:'link-start'},submitter:{id:'link-request'}});
-  assert.equal(calls.length,beforeMismatch);
-  assert.match(el('link-new-status').textContent,/same passphrase twice/);
+  assert.equal(calls.length,beforeHiddenRequest);
+  el('link-password').value=el('link-confirm').value='';
   const due=Math.floor(Date.now()/1000)+180;
-  await reopen('link-resume',{...resumeData,pending_update_expires_at:due});
+  // Only the explicit private sign-in can open one queue. A normal
+  // reopen, a second pending chat or a changed window must hide texts.
+  {
+    const pending={contact:'second',expires_at:due,first_unsent:true,reply_count:1};
+    const view={...pending,pending:true,can_reply:false,established:true,
+      queue_after:revision,reviewed_replies:['offline reply']};
+    const data={...resumeData,inboxes:['first','second'],pending_replies:[pending],
+      inbox_access:['first','second'].map(contact=>({contact,established:true,expires_at:due})),
+      inbox_routers:[{contact:'second',router:pin,expires_at:due}],reviewed_queue:view};
+    const queryQueuePanel=panel.querySelectorAll;
+    panel.querySelectorAll=()=>ids.map(el);
+    for(const client of ['desktop','android']){
+      Object.assign(state,{pairedBrowser:client==='desktop',deviceTextMode:client==='desktop'?'desktop_link':'setup'});
+      const search=control('queue-search'), rows=control('unconfirmed');
+      const filter=value=>{search.value=value; search.input();};
+      const exact='WBG0:'+'a'.repeat(42)+'A';
+      await reopen('link-resume-queue',{...data,reviewed_queue:undefined,
+        contacts:[{contact:'second',alias:exact},{contact:exact,alias:'Bay'}],
+        inboxes:[exact,'second'], inbox_access:[exact,'second'].map(contact=>({contact,established:true,expires_at:due})),
+        pending_replies:[pending,{...pending,contact:exact,first_unsent:false}]});
+      openDeviceText();
+      panel.toggle();
+      const opened=calls.length;
+      assert.ok(!control('queue-filter').classList.contains('hidden'));
+      filter(' bAY ');
+      assert.match(control('queue-count').textContent,/1 of 2/);
+      const firstRow=rows.children[0];
+      assert.match(firstRow.children.map(n=>n.textContent).join(' '),/awaits a receipt/);
+      assert.deepEqual(firstRow.children.filter(n=>n.tag==='button').map(n=>n.textContent),['View queued replies']);
+      filter('missing');
+      assert.equal(rows.children.length,0);
+      assert.match(control('queue-count').textContent,/No matching/);
+      firstRow.querySelector('button').click();
+      assert.notEqual(control('contact').value,exact);
+      filter(exact);
+      assert.equal(rows.children.length,1);
+      assert.equal(rows.children[0].querySelector('code').textContent,exact);
+      filter('second');
+      control('pass').value='old';
+      control('consent').checked=true;
+      rows.children[0].querySelector('button').click();
+      assert.equal(control('action').value,'review_queue_inbox');
+      assert.equal(control('contact').value,'second');
+      assert.equal(control('router').value+control('pass').value,'');
+      assert.ok(!control('consent').checked && !control('messages').children.length);
+      assert.equal(calls.length,opened);
+      filter('');
+      assert.equal(rows.children.length,2);
+      assert.ok(rows.children.some(row=>row.children.some(n=>n.textContent==='Select for retry')));
+      filter('Bay');
+      await reopen('link-resume',data);
+      assert.equal(search.value+control('queue-count').textContent,'');
+      assert.ok(control('queue-filter').classList.contains('hidden'));
+      assert.ok(!panel.open && !control('messages').children.length);
+      const before=calls.length;
+      await reopen('link-resume-queue',data);
+      assert.deepEqual(calls.at(-1),{path:'/api/v1/'+client+'/resume-inboxes',
+        body:{passphrase:'temporary',review_queue_if_single:true}});
+      assert.ok(panel.open);
+      openDeviceText();
+      panel.toggle();
+      assert.equal(calls.length,before+1);
+      assert.equal(control('contact').value,'second');
+      assert.equal(control('action').value,'review_queue_inbox');
+      assert.ok(!control('router').value && !control('consent').checked && !control('pass').value);
+      assert.equal(control('messages').children[0].children[1].textContent,'offline reply');
+      assert.ok(control('reply-here').children.some(b=>b.textContent==='Review send with saved router'));
+      assert.deepEqual(linkedTextIdentity.sealedChats,resumeData.unopened_chats);
+      const activity=control('activity-chats');
+      const firstActivity=()=>activity.children[0].querySelector('button');
+      assert.equal(firstActivity().textContent,'Read saved activity · 1 new text');
+      // This preview must never send the queued reply or consume a
+      // different chat's reminders, even when both aliases are identical.
+      linkedTextIdentity.unseenReplies=new Map([['second',2],['first',5]]);
+      firstActivity().click();
+      assert.ok(!reader.open);
+      assert.equal(firstActivity().textContent,'Read saved activity · 1 new text · 2 unseen linked replies');
+      control('reply-here').children.find(b=>b.textContent==='Review send with saved router').click();
+      assert.equal(control('submit').textContent,'Send reviewed replies');
+      assert.ok(control('outbox').classList.contains('hidden'));
+      control('pass').value='do not reuse';
+      control('consent').checked=true;
+      firstActivity().click();
+      assert.ok(!panel.open && reader.open && !control('pass').value && !control('consent').checked);
+      assert.equal(activity.children.length,0);
+      assert.equal(control('thread-messages').children.length,0);
+      reader.toggle();
+      assert.equal(el('history-saved-id').textContent,'second');
+      assert.match(el('history-enter-hint').textContent,/oldest unread activity/);
+      assert.equal(readerPass.value,'');
+      assert.equal(calls.length,before+1);
+      assert.equal(linkedTextIdentity.pending_replies[0].contact,'second');
+      assert.equal(linkedTextIdentity.unseenReplies.get('first'),5);
+      assert.equal(linkedTextIdentity.unseenReplies.get('second'),2);
+      assert.equal(control('messages').children.length,0);
+      reader.open=false;
+    }
+    {
+      await reopen('link-resume',{...data,unopened_chats:{first:1},unseen_replies:{second:1},
+        pending_replies:[{...pending,contact:'first'},pending]});
+      panel.open=true;
+      openDeviceText();
+      control('contact').value='first';
+      choose('check_inbox');
+      const activity=control('activity-chats');
+      assert.equal(activity.children.length,1);
+      selectExtra('second').checked=true;
+      showSavedRouter();
+      assert.equal(activity.children.length,2);
+      const update=activity.children[1];
+      assert.equal(update.querySelector('code').textContent,'second');
+      assert.equal(update.querySelector('button').textContent,'Read saved activity · 1 unseen linked reply');
+      const before=calls.length;
+      selectExtra('second').checked=false;
+      update.querySelector('button').click();
+      assert.ok(panel.open && !reader.open);
+      assert.equal(activity.children.length,1);
+      choose('receive_inbox');
+      assert.equal(activity.children.length,0);
+      control('contact').value='second';
+      choose('reply_inbox');
+      control('input').value='unsaved';
+      editDeviceTextInput();
+      activity.children[0].querySelector('button').click();
+      assert.ok(el('reply-exit').open && !reader.open);
+      el('reply-exit-keep').click();
+      assert.equal(control('input').value,'unsaved');
+      assert.equal(calls.length,before);
+      clearDeviceText();
+    }
+    // The general check can send drafts and retry delivered replies.
+    // Keep its local warning aligned with the entire selection, including
+    // a pending secondary chat without unread activity.
+    for(const client of ['desktop','android']){
+      Object.assign(state,{pairedBrowser:client==='desktop',deviceTextMode:client==='desktop'?'desktop_link':'setup'});
+      const retry={...pending,first_unsent:false,reply_count:3};
+      const both=[{...pending,contact:'first'},retry];
+      await reopen('link-resume',{...data,unopened_chats:{},pending_replies:both});
+      panel.open=true;
+      openDeviceText();
+      control('contact').value='first';
+      choose('check_inbox');
+      const box=control('outbox');
+      const rows=()=>box.children.filter(node=>node.tag==='div');
+      const keep=()=>box.querySelector('button');
+      assert.equal(rows().length,1);
+      assert.equal(rows()[0].querySelector('code').textContent,'first');
+      assert.match(rows()[0].querySelector('p').textContent,/One unsent draft/);
+      const stale=keep();
+      selectExtra('second').checked=true;
+      showSavedRouter();
+      const before=calls.length;
+      stale.click();
+      assert.equal(control('action').value,'check_inbox');
+      assert.ok(!control('activity-chats').children.length);
+      assert.equal(rows().length,2);
+      assert.equal(rows()[1].querySelector('code').textContent,'second');
+      assert.match(rows()[1].querySelector('p').textContent,/awaits a receipt.*2 unsent drafts/);
+      control('router').value=pin;
+      control('pass').value='old';
+      for(const id of ['consent','sync','background','remember','read-activity']) control(id).checked=true;
+      keep().click();
+      assert.equal(control('action').value,'receive_inbox');
+      assert.equal(control('contact').value,'first');
+      assert.deepEqual(additionalInboxes(),['second']);
+      assert.equal(control('router').value,pin);
+      assert.equal(control('pass').value,'');
+      for(const id of ['consent','sync','background','remember','read-activity']) assert.ok(!control(id).checked);
+      assert.ok(box.classList.contains('hidden') && !box.children.length);
+      assert.equal(calls.length,before);
+      control('pass').value='fresh';
+      control('consent').checked=true;
+      answer={checks:both.map(item=>({...item,pending:true,received:0,can_reply:false,established:true}))};
+      await submit();
+      assert.equal(calls.length,before+1);
+      assert.equal(calls.at(-1).action,'receive_inbox');
+      assert.deepEqual(calls.at(-1).additional,['second']);
+      assert.deepEqual(linkedTextIdentity.pending_replies.map(item=>item.contact),['first','second']);
+      choose('check_inbox');
+      selectExtra('second').checked=true;
+      showSavedRouter();
+      control('pass').value='old';
+      control('consent').checked=true;
+      linkedTextIdentity.pending_replies=linkedTextIdentity.pending_replies.slice(1);
+      keep().click();
+      assert.equal(control('action').value,'check_inbox');
+      assert.equal(control('pass').value,'');
+      assert.ok(!control('consent').checked);
+      assert.match(control('status').textContent,/pending replies changed/);
+      assert.equal(rows().length,1);
+      // The displayed queue changed between local review and approval.
+      // An ordinary check must not send the new drafts under stale consent.
+      linkedTextIdentity.pending_replies[0].reply_count++;
+      control('pass').value='old';
+      control('consent').checked=true;
+      await submit();
+      assert.equal(calls.length,before+1);
+      assert.equal(control('pass').value,'');
+      assert.ok(!control('consent').checked);
+      assert.match(control('status').textContent,/pending replies changed/);
+      assert.match(rows()[0].querySelector('p').textContent,/3 unsent drafts/);
+      control('router').value=pin;
+      control('pass').value='old';
+      control('consent').checked=true;
+      rows()[0].querySelector('button').click();
+      assert.equal(control('action').value,'review_queue_inbox');
+      assert.equal(control('contact').value,'second');
+      assert.deepEqual(additionalInboxes(),[]);
+      assert.equal(control('pass').value+control('router').value,'');
+      assert.ok(!control('consent').checked && !box.children.length);
+      assert.equal(calls.length,before+1);
+      choose('check_inbox');
+      keep().click();
+      assert.equal(control('single-display').value,'summary');
+      assert.equal(control('action').value,'receive_inbox');
+      linkedTextIdentity.pending_replies=[];
+      choose('check_inbox');
+      assert.ok(!box.children.length);
+      linkedTextIdentity.pending_replies=[retry];
+      linkedTextIdentity.renewals=[{contact:'second',expires_at:due+900}];
+      control('pass').value='old';
+      control('consent').checked=true;
+      await submit();
+      assert.equal(calls.length,before+1);
+      assert.ok(!control('pass').value && !control('consent').checked);
+      assert.ok(!rows()[0].querySelector('button'));
+      assert.match(rows()[0].children.at(-1).textContent,/paused until renewal/);
+      const locked=keep();
+      clearDeviceText();
+      locked.click();
+      assert.ok(!panel.open && calls.length===before+1);
+      assert.ok(!box.children.length);
+    }
+    // Local reading during a queue change must preserve the original
+    // preview, exact revision and editor. Only a later save can mutate it.
+    for(const client of ['desktop','android']) for(const edit of [true,false]){
+      Object.assign(state,{pairedBrowser:client==='desktop',deviceTextMode:client==='desktop'?'desktop_link':'setup'});
+      const start=async(overrides={})=>{
+        await reopen('link-resume-queue',{...data,unopened_chats:{first:1,second:1},...overrides});
+        openDeviceText();
+        panel.toggle();
+        const row=edit?control('messages').children[0]:control('reply-here');
+        row.children.find(b=>b.textContent===(edit?'Edit reply':'Queue another reply')).click();
+        control('input').value='unconfirmed change';
+        editDeviceTextInput();
+        control('pass').value='old';
+        control('consent').checked=true;
+      };
+      await start();
+      const thread=control('thread-messages');
+      const original=thread.children[0];
+      const open=()=>control('activity-chats').children[0].querySelector('button').click();
+      const read=()=>{
+        el('reply-activity-pass').value='local';
+        return el('reply-activity-form').submit({preventDefault(){}});
+      };
+      assert.ok(!control('draft-latest').classList.contains('hidden'));
+      const check=control('check-draft'), agree=el('reply-activity-consent');
+      assert.ok(!check.classList.contains('hidden'));
+      const before=calls.length;
+      open();
+      assert.ok(activityPrompt.open && !reader.open && !exitPrompt.open);
+      assert.ok(!control('pass').value && !control('consent').checked);
+      assert.ok(el('reply-activity-network').classList.contains('hidden'));
+      const page={history:{contact:'second',messages:[{body:'saved text'}],older:true},offset:0,
+        new_positions:[0],unopened:0};
+      answer=page;
+      await read();
+      assert.equal(calls.length,before+1);
+      assert.deepEqual(calls.at(-1),{action:'history_show',contact:'second',passphrase:'local',
+        first_activity:true,include_inbox:true});
+      assert.equal(thread.children[0],original);
+      assert.equal(original.children[1].textContent,'offline reply');
+      assert.equal(thread.children[1].children[1].children[1].textContent,'saved text');
+      assert.equal(savedUnreadLabel('first'),'1 new text');
+      assert.equal(savedUnreadLabel('second'),'');
+      control('draft-older').click();
+      answer={history:{contact:'second',messages:[{body:'old text'}]}};
+      await read();
+      assert.equal(calls.at(-1).offset,50);
+      assert.equal(thread.children.length,2);
+      assert.equal(thread.children[0],original);
+      assert.equal(thread.children[1].children[1].children[1].textContent,'old text');
+      assert.equal(control('input').value,'unconfirmed change');
+      assert.ok(!control('pass').value && !control('consent').checked);
+      // Receive while changing a queue. Only the saved page may change.
+      const quiet={expires_at:due,pending:true,first_unsent:true,established:true,can_reply:false,
+        queue_after:revision,reply_count:1,received:0,contacts:[{contact:'second',unopened:0}]};
+      control('pass').value='old';
+      control('consent').checked=true;
+      check.click();
+      assert.ok(activityPrompt.open && agree.required && !agree.checked);
+      assert.equal(el('reply-activity-router').textContent,pin);
+      assert.ok(!control('pass').value && !control('consent').checked);
+      const localCount=calls.length;
+      await read();
+      assert.equal(calls.length,localCount);
+      answer=quiet;
+      agree.checked=true;
+      await read();
+      assert.deepEqual(calls.at(-1),{action:'receive_inbox',linked:true,account:'owner',device:'phone',
+        contact:'second',router:pin,consent:true,inbox_consent:true,read_oldest_activity:true,passphrase:'local'});
+      assert.ok(!activityPrompt.open && !agree.checked);
+      assert.equal(thread.children[1].children[1].children[1].textContent,'old text');
+      assert.match(control('status').textContent,/No unread updates/);
+      check.click();
+      agree.checked=true;
+      answer={...quiet,received:1,opened:{contact:'second',offset:0,new_positions:[0],messages:[{body:'live text'}]}};
+      await read();
+      assert.equal(thread.children[0],original);
+      assert.equal(thread.children[1].children[1].children[1].textContent,'live text');
+      assert.equal(savedUnreadLabel('first'),'1 new text');
+      assert.equal(control('input').value,'unconfirmed change');
+      assert.ok(!control('router').value && !control('pass').value && !control('consent').checked);
+      control('pass').value='confirm';
+      control('consent').checked=true;
+      answer={...view,edited:edit,reply_count:edit?1:2,queue_after:'f'.repeat(64),
+        reviewed_replies:edit?['unconfirmed change']:['offline reply','unconfirmed change']};
+      await submit();
+      const saved=calls.at(-1);
+      assert.equal(saved.action,edit?'edit_queued_inbox':'queue_inbox');
+      assert.equal(saved.contact,'second');
+      assert.equal(saved.queue_after,revision);
+      assert.equal(saved.edit_position,edit?0:undefined);
+      assert.equal(saved.input,'unconfirmed change');
+      assert.equal(saved.router,'');
+      assert.ok(!thread.children.length);
+      // A local edit without a router gets a one-time receive, never
+      // a send or a saved address. Recheck the grant at confirmation.
+      const box=control('draft-address');
+      const entered='127.0.0.1:19410#'+'b'.repeat(42)+'A';
+      for(const change of ['grant','saved','lab','receive']){
+        await start({inbox_routers:[]});
+        const manual=box.querySelector('details');
+        assert.ok(manual && !box.classList.contains('hidden'));
+        manual.open=true;
+        const address=manual.querySelector('label').querySelector('textarea');
+        const review=manual.querySelector('button');
+        assert.equal(review.textContent,'Review receive only');
+        assert.equal(manual.children.filter(child=>child.tag==='button').length,1);
+        const count=calls.length;
+        for(const invalid of ['',labPin,entered.replace('19410','65536')]){
+          address.value=invalid;
+          address.input();
+          review.click();
+          assert.ok(!activityPrompt.open && !control('consent').checked && !control('pass').value);
+        }
+        address.value=entered;
+        address.input();
+        review.click();
+        assert.ok(activityPrompt.open && agree.required && !agree.checked && !manual.open);
+        assert.equal(el('reply-activity-router').textContent,entered);
+        assert.equal(address.value+control('router').value,'');
+        await read();
+        assert.equal(calls.length,count);
+        agree.checked=true;
+        if(change==='grant') linkedTextIdentity.inbox_access=data.inbox_access.map(item=>({...item}));
+        if(change==='saved') linkedTextIdentity.inbox_routers=[{...data.inbox_routers[0],router:entered}];
+        if(change==='lab') linkedTextIdentity.labRouter=labPin;
+        answer=quiet;
+        await read();
+        assert.ok(!activityPrompt.open && !agree.checked);
+        assert.equal(control('input').value,'unconfirmed change');
+        assert.equal(el('reply-activity-router').textContent+control('router').value,'');
+        assert.equal(calls.length,count+(change==='receive'?1:0));
+        if(change==='receive'){
+          assert.deepEqual(calls.at(-1),{action:'receive_inbox',linked:true,account:'owner',device:'phone',
+            contact:'second',router:entered,consent:true,inbox_consent:true,read_oldest_activity:true,passphrase:'local'});
+          control('pass').value='confirm';
+          control('consent').checked=true;
+          answer=view;
+          await submit();
+          assert.equal(calls.at(-1).action,edit?'edit_queued_inbox':'queue_inbox');
+          assert.equal(calls.at(-1).queue_after,revision);
+          assert.equal(calls.at(-1).router,'');
+          assert.ok(!box.childElementCount);
+        }
+      }
+      await start();
+      assert.ok(!box.childElementCount);
+      check.click();
+      agree.checked=true;
+      const initial=calls.length;
+      linkedTextIdentity.inbox_routers=[];
+      await read();
+      assert.equal(calls.length,initial);
+      assert.ok(!activityPrompt.open);
+      showDraftActions();
+      assert.ok(check.classList.contains('hidden'));
+      await start();
+      check.click();
+      agree.checked=true;
+      answer={...quiet,queue_after:'c'.repeat(64)};
+      await read();
+      assert.match(control('status').textContent,/queue changed/);
+      assert.ok(!activityPrompt.open && check.classList.contains('hidden'));
+      control('pass').value='confirm';
+      control('consent').checked=true;
+      const stale=calls.length;
+      await submit();
+      assert.equal(calls.length,stale);
+      assert.equal(control('input').value,'unconfirmed change');
+      await start();
+      open();
+      const count=calls.length;
+      linkedTextIdentity.pending_replies=[{...pending}];
+      await read();
+      assert.ok(!activityPrompt.open && !el('reply-activity-pass').value);
+      assert.equal(calls.length,count);
+      assert.equal(control('input').value,'unconfirmed change');
+      await start();
+      open();
+      answer=page;
+      const late=read();
+      const clock=Date.now;
+      try {
+        Date.now=()=>due*1000;
+        queueReviewExpiry.timer();
+        await late;
+      } finally { Date.now=clock; }
+      assert.ok(!activityPrompt.open && !el('reply-activity-pass').value && !control('input').value);
+      assert.ok(!thread.children.length && !replyQueue && !queueReviewExpiry);
+      assert.equal(savedUnreadLabel('second'),'1 new text');
+      clearDeviceText();
+    }
+    // A separate local unlock can read the selected chat alongside a
+    // new draft. Never submit the draft, router or old send consent.
+    for (const client of ['desktop','android']) {
+      Object.assign(state,{pairedBrowser:client==='desktop',deviceTextMode:client==='desktop'?'desktop_link':'setup'});
+      await reopen('link-resume',{...data,pending_replies:[],unopened_chats:{first:1,second:1},
+        unseen_replies:{first:2,second:1}});
+      panel.open=true;
+      openDeviceText();
+      control('contact').value='second';
+      choose('reply_inbox');
+      control('router').value=pin;
+      control('input').value='unfinished';
+      editDeviceTextInput();
+      const openActivity=()=>control('activity-chats').children[0].querySelector('button').click();
+      const read=()=>el('reply-activity-form').submit({preventDefault(){}});
+      const pass=el('reply-activity-pass');
+      // Read already-opened pages without an address. A different page
+      // or recipient must never replace the conversation being reviewed.
+      control('router').value='';
+      editDeviceTextInput();
+      const latest=control('draft-latest'), older=control('draft-older'), newer=control('draft-newer');
+      assert.ok(!latest.classList.contains('hidden') && control('check-draft').classList.contains('hidden'));
+      control('pass').value='old send';
+      control('consent').checked=true;
+      latest.click();
+      assert.ok(activityPrompt.open && !pass.value && !control('pass').value && !control('consent').checked);
+      assert.ok(el('reply-activity-network').classList.contains('hidden'));
+      const saved={history:{contact:'second',older:true,messages:[{body:'before'},{body:'last'}]}};
+      answer=saved;
+      pass.value='local';
+      await read();
+      assert.deepEqual(calls.at(-1),{action:'history_show',contact:'second',passphrase:'local',include_inbox:true,offset:0});
+      const last=control('thread-messages').children[1];
+      assert.ok(last.focused && !older.classList.contains('hidden') && newer.classList.contains('hidden'));
+      older.click();
+      assert.match(el('reply-activity-help').textContent,/page 2/);
+      for(const wrong of [{...saved,offset:0},{history:{...saved.history,contact:'first'}}]){
+        answer=wrong;
+        pass.value='retry';
+        await read();
+        assert.ok(activityPrompt.open && !pass.value && control('thread-messages').children[1]===last);
+      }
+      answer={history:{contact:'second',messages:[{body:'older'}],catch_up:true}};
+      pass.value='earlier';
+      await read();
+      assert.deepEqual(calls.at(-1),{action:'history_show',contact:'second',passphrase:'earlier',include_inbox:true,offset:50});
+      assert.match(control('thread-contact').textContent,/Saved page 2 · History incomplete/);
+      assert.ok(older.classList.contains('hidden') && !newer.classList.contains('hidden'));
+      newer.click();
+      answer=saved;
+      pass.value='recent';
+      await read();
+      assert.equal(calls.at(-1).offset,0);
+      assert.equal(control('input').value,'unfinished');
+      assert.equal(savedUnreadLabel('first'),'1 new text · 2 unseen linked replies');
+      control('router').value=pin;
+      resetDeviceTextAction({target:control('router')});
+      assert.equal(control('input').value,'unfinished');
+      assert.equal(control('thread-messages').children[1].children[1].textContent,'last');
+      clearDeviceThread();
+      const before=calls.length;
+      control('pass').value='old';
+      control('consent').checked=true;
+      openActivity();
+      assert.ok(activityPrompt.open && !reader.open && !exitPrompt.open);
+      assert.equal(el('reply-activity-contact').textContent,'second');
+      assert.ok(!control('pass').value && !control('consent').checked);
+      pass.value='cancel';
+      assert.ok(backWithinWorkspace());
+      assert.ok(!activityPrompt.open && !pass.value);
+      openActivity();
+      pass.value='stale';
+      control('contact').value='first';
+      await read();
+      assert.ok(!activityPrompt.open && !pass.value);
+      assert.equal(calls.length,before);
+      control('contact').value='second';
+      openActivity();
+      const page={history:{contact:'second',messages:[{body:'incoming'},{outgoing:true,body:'other phone'}]},
+        offset:0,new_positions:[0],other_device_positions:[1],linked_reply_position:1,
+        unopened:0,unseen_replies:{first:0,second:0}};
+      answer={...page,history:{...page.history,contact:'first'}};
+      pass.value='retry';
+      await read();
+      assert.ok(activityPrompt.open && !pass.value && !control('thread-messages').children.length);
+      answer=page;
+      pass.value='fresh';
+      await read();
+      assert.deepEqual(calls.at(-1),{action:'history_show',contact:'second',passphrase:'fresh',
+        first_activity:true,include_inbox:true});
+      assert.equal(calls.length,before+2);
+      assert.ok(!activityPrompt.open && !pass.value && !control('pass').value && !control('consent').checked);
+      const rows=control('thread-messages').children;
+      assert.ok(rows[0].focused && !rows[1].focused);
+      assert.equal(rows[1].children[0].textContent,'You · Another linked device');
+      assert.equal(control('input').value,'unfinished');
+      assert.equal(control('router').value,pin);
+      assert.equal(savedUnreadLabel('second'),'');
+      assert.equal(savedUnreadLabel('first'),'1 new text · 2 unseen linked replies');
+      const check=control('check-draft');
+      const agree=el('reply-activity-consent');
+      const start=calls.length;
+      const chat={contact:'second',alias:'Pilot',unopened:0};
+      const quiet={expires_at:due,received:0,established:true,can_reply:true,pending:false,
+        contacts:[chat],unseen_replies:{second:0}};
+      const arrived={...quiet,received:1,opened:{contact:'second',offset:0,older:false,
+        messages:[{outgoing:true,body:'other device'},{body:'new arrival'}],
+        linked_reply_position:0,other_device_positions:[0],new_positions:[1]}};
+      assert.ok(!check.classList.contains('hidden'));
+      control('pass').value='old send';
+      control('consent').checked=true;
+      check.click();
+      assert.equal(el('reply-activity-router').textContent,pin);
+      assert.ok(activityPrompt.open && agree.required && !agree.checked && !pass.value);
+      assert.ok(!control('consent').checked && !control('pass').value);
+      pass.value='read only';
+      await read();
+      assert.equal(calls.length,start);
+      agree.checked=true;
+      control('router').value=pin+'changed';
+      await read();
+      assert.equal(calls.length,start);
+      assert.ok(!activityPrompt.open && !pass.value && !agree.checked);
+      control('router').value=pin;
+      check.click();
+      answer=quiet;
+      pass.value='read only';
+      agree.checked=true;
+      await read();
+      assert.deepEqual(calls.at(-1),{action:'receive_inbox',linked:true,account:'owner',device:'phone',
+        contact:'second',router:pin,consent:true,inbox_consent:true,read_oldest_activity:true,passphrase:'read only'});
+      assert.ok(!activityPrompt.open && !pass.value && !agree.checked);
+      assert.equal(control('thread-messages').children[0],rows[0]);
+      assert.match(control('status').textContent,/No unread updates/);
+      check.click();
+      answer={...arrived,opened:{...arrived.opened,contact:'first'}};
+      pass.value='wrong page';
+      agree.checked=true;
+      await read();
+      assert.ok(activityPrompt.open && !pass.value && !agree.checked);
+      assert.equal(control('thread-messages').children[0],rows[0]);
+      answer=arrived;
+      pass.value='again';
+      agree.checked=true;
+      const pendingRead=read();
+      await read();
+      await pendingRead;
+      assert.equal(calls.length,start+3);
+      assert.ok(!activityPrompt.open && !control('consent').checked && !control('pass').value);
+      assert.equal(control('input').value,'unfinished');
+      assert.equal(control('router').value,pin);
+      assert.equal(savedUnreadLabel('first'),'1 new text · 2 unseen linked replies');
+      const updated=control('thread-messages').children;
+      assert.ok(updated[0].focused && updated[1].classList.contains('new-text'));
+      assert.equal(updated[0].children[0].textContent,'You · Another linked device');
+      assert.equal(updated[1].children[1].textContent,'new arrival');
+      check.click();
+      pass.value='interrupted';
+      agree.checked=true;
+      answer={...arrived,opened:{...arrived.opened,messages:[{body:'late'}],new_positions:[0]}};
+      const interrupted=read();
+      assert.ok(backWithinWorkspace());
+      await interrupted;
+      assert.equal(control('thread-messages').children[0],updated[0]);
+      assert.equal(control('input').value,'unfinished');
+      assert.ok(!el('reply-activity-router').textContent && !agree.checked && !pass.value);
+      linkedTextIdentity.unseenReplies.set('second',1);
+      showReplyActivity();
+      openActivity();
+      pass.value='late';
+      const late=read();
+      clearDeviceText();
+      await late;
+      assert.ok(!activityPrompt.open && !pass.value && !control('thread-messages').children.length);
+      assert.equal(savedUnreadLabel('second'),'1 unseen linked reply');
+    }
+    // A private sign-in can open the queue while offline. Only an
+    // explicit choice may carry a matching history address forward.
+    {
+      const matched=async (unsent=true,until=due,inboxes=[])=>{
+        await reopen('link-resume-queue',{...data,
+          contacts:data.contacts.map(chat=>({...chat,history_shared:true})),
+          pending_replies:[{...pending,first_unsent:unsent}],
+          reviewed_queue:{...view,first_unsent:unsent},inbox_routers:inboxes,
+          history_routers:[{contact:'first',router:pin+'-other',inbox_until:due},
+            {contact:'second',router:pin,inbox_until:until}]});
+        openDeviceText();
+        panel.toggle();
+        assert.equal(control('router').value,'');
+        assert.equal(control('contact').value,'second');
+        return control('reply-here').children.find(b=>b.textContent.startsWith('Review '));
+      };
+      assert.equal(await matched(true,due+1),undefined);
+      const preferred=await matched(true,due,[{contact:'second',router:pin+'-inbox',expires_at:due}]);
+      assert.equal(preferred.textContent,'Review send with saved router');
+      // Rereading a queue while signed in replaces the grant object.
+      // Only a fresh vault match may bind the saved address to it.
+      for (const [router,until,allowed] of [[undefined,due,false],[pin+'-other',due,false],
+          [pin,due+1,false],[pin,due,true]]) {
+        const old=await matched();
+        const before=calls.length;
+        control('pass').value='reread';
+        control('consent').checked=true;
+        answer={...view,inbox_until:until,matching_history_router:router};
+        await submit();
+        assert.equal(calls.length,before+1);
+        assert.equal(calls.at(-1).action,'review_queue_inbox');
+        assert.equal(calls.at(-1).router,'');
+        assert.equal(calls.at(-1).reviewed_until,due);
+        assert.equal(control('router').value,'');
+        const offer=control('reply-here').children.find(b=>b.textContent==='Review send with matching history router');
+        assert.equal(!!offer,allowed);
+        old.click();
+        assert.equal(control('router').value,'');
+        if (allowed) {
+          offer.click();
+          assert.equal(control('router').value,pin);
+          assert.ok(!control('pass').value && !control('consent').checked);
+          assert.equal(calls.length,before+1);
+        }
+      }
+      const stale=await matched();
+      assert.equal(stale.textContent,'Review send with matching history router');
+      linkedTextIdentity.history_routers[1].router=pin+'-changed';
+      stale.click();
+      assert.equal(control('action').value,'review_queue_inbox');
+      assert.equal(control('router').value,'');
+      const retry=await matched(false);
+      assert.equal(retry.textContent,'Review retry with matching history router');
+      control('reply-here').children.find(b=>b.textContent.startsWith('Check for receipt')).click();
+      assert.equal(control('action').value,'receive_inbox');
+      assert.equal(control('router').value,pin);
+      assert.equal(control('single-display').value,'summary');
+      await matched();
+      control('messages').children.find(b=>b.textContent.startsWith('Renew and keep')).click();
+      assert.equal(control('action').value,'send_renewal_inbox');
+      assert.equal(control('router').value,pin);
+      assert.match(control('consent-label').textContent,/Keep the reviewed unsent replies/);
+      for(const changed of ['history','inbox','share','none']){
+        const send=await matched();
+        const before=calls.length;
+        control('pass').value='old';
+        control('consent').checked=true;
+        send.click();
+        assert.equal(calls.length,before);
+        assert.ok(!control('pass').value && !control('consent').checked);
+        assert.equal(control('submit').textContent,'Send reviewed replies');
+        assert.equal(control('router').value,pin);
+        if(changed==='history') linkedTextIdentity.history_routers=linkedTextIdentity.history_routers.map(h=>({...h}));
+        if(changed==='inbox') linkedTextIdentity.inbox_routers.push({contact:'second',expires_at:due,router:pin});
+        if(changed==='share') linkedTextIdentity.contacts.find(c=>c.contact==='second').history_shared=false;
+        control('pass').value='fresh';
+        control('consent').checked=true;
+        answer={delivered:true,pending:false,can_reply:true,expires_at:due,messages:[],received:0};
+        await submit();
+        if(changed==='none'){
+          assert.equal(calls.length,before+1);
+          const sent=calls.at(-1);
+          assert.equal(sent.action,'check_inbox');
+          assert.equal(sent.router,pin);
+          assert.equal(sent.queue_after,revision);
+          assert.equal(sent.contact,'second');
+          assert.ok(!sent.history_consent && !sent.additional && !sent.background_consent && !sent.remember_router);
+        } else {
+          assert.equal(calls.length,before);
+          assert.equal(control('action').value,'review_queue_inbox');
+          assert.equal(control('router').value,'');
+        }
+      }
+    }
+    // A private queue remains offline until a separate review and fresh
+    // consent. Match the actual grant, even when two chats share an alias.
+    {
+      const lab={...data,inbox_routers:[],lab_router:labPin,lab_background_inboxes:['second']};
+      const button=label=>control('reply-here').children.find(b=>b.textContent===label);
+      const openLab=async(extra={})=>{
+        await reopen('link-resume-queue',{...lab,...extra});
+        openDeviceText();
+        panel.toggle();
+        assert.equal(control('router').value,'');
+        return button('Review send with lab router');
+      };
+      const androidAgent=navigator.userAgent;
+      navigator.userAgent='WobbegongAndroidTest';
+      assert.ok(!await openLab());
+      navigator.userAgent=androidAgent;
+      assert.ok(!await openLab({lab_background_inboxes:['first']}));
+      assert.ok(!await openLab({inbox_routers:data.inbox_routers}));
+      assert.ok(button('Review send with saved router'));
+      assert.ok(!await openLab({contacts:data.contacts.map(c=>({...c,history_shared:true})),
+        history_routers:[{contact:'second',router:pin,inbox_until:due}]}));
+      assert.ok(button('Review send with matching history router'));
+      const cancel=await openLab();
+      const count=calls.length;
+      control('pass').value='old';
+      control('consent').checked=true;
+      cancel.click();
+      assert.equal(control('submit').textContent,'Send reviewed replies');
+      assert.equal(control('router').value,labPin);
+      assert.ok(!control('pass').value && !control('consent').checked);
+      button('Keep queued').click();
+      assert.equal(control('router').value,'');
+      assert.equal(calls.length,count);
+      await openLab({pending_replies:[{...pending,first_unsent:false}],reviewed_queue:{...view,first_unsent:false}});
+      assert.ok(button('Review retry with lab router'));
+      button('Check for receipt · Receive only with lab router').click();
+      assert.equal(control('router').value,labPin);
+      assert.equal(control('action').value,'receive_inbox');
+      assert.equal(control('single-display').value,'summary');
+      assert.ok(!control('consent').checked && !control('pass').value);
+      const recovery=()=>el('link-copy-review').querySelector('article')?.querySelector('button');
+      // A completed receive in the editor returns just this chat's receipts.
+      // A submitted head could be removed by a receipt, so never offer it.
+      for(const unsent of [false,true]){
+        const head={...pending,first_unsent:unsent,reply_count:2};
+        await openLab({copy_reviews:['first','second'],lab_background_inboxes:['first','second'],
+          pending_replies:[head],reviewed_queue:{...view,...head,reviewed_replies:['original','follow-up']}});
+        control('messages').children[1].children.find(b=>b.textContent==='Edit reply').click();
+        const check=control('check-draft');
+        assert.equal(check.classList.contains('hidden'),!unsent);
+        if(!unsent) continue;
+        check.click();
+        assert.equal(el('reply-activity-router').textContent,labPin);
+        el('reply-activity-pass').value='receive';
+        el('reply-activity-consent').checked=true;
+        answer={...head,pending:true,established:true,queue_after:revision,received:0,contacts:[{contact:'second'}]};
+        await el('reply-activity-form').submit({preventDefault(){}});
+        assert.equal(calls.at(-1).action,'receive_inbox');
+        assert.equal(calls.at(-1).router,labPin);
+        assert.equal(control('router').value,'');
+        assert.deepEqual(linkedTextIdentity.copiedInboxes.map(item=>item.contact),['first']);
+        assert.equal(control('input').value,'follow-up');
+      }
+      for(const until of [undefined,due+1,due]){
+        await openLab({copy_reviews:['second']});
+        const old=recovery();
+        assert.ok(old);
+        control('pass').value='reread';
+        control('consent').checked=true;
+        answer={...view,lab_inbox_until:until};
+        await submit();
+        assert.equal(calls.at(-1).router,'');
+        assert.equal(calls.at(-1).reviewed_until,due);
+        assert.equal(!!button('Review send with lab router'),until===due);
+        assert.equal(!!recovery(),until===due);
+        old.click();
+        assert.equal(control('action').value,'review_queue_inbox');
+      }
+      for(const change of ['pin','grant','renewal','conflict']){
+        await openLab({copy_reviews:['second']});
+        control('pass').value='local';
+        control('consent').checked=true;
+        answer={...view,lab_inbox_until:due};
+        const inflight=submit();
+        if(change==='pin') linkedTextIdentity.labRouter=pin;
+        if(change==='grant') linkedTextIdentity.inbox_access[1]={...linkedTextIdentity.inbox_access[1]};
+        if(change==='renewal') linkedTextIdentity.renewals=[{contact:'second',expires_at:due+900}];
+        if(change==='conflict') linkedTextIdentity.inbox_routers=data.inbox_routers;
+        await inflight;
+        assert.ok(!recovery() && !button('Review send with lab router'),change);
+      }
+      // Local changes never return receipts or finish an interrupted
+      // receive. Rebind only an existing reminder for this exact inbox.
+      for(const kind of ['copy','interrupted','neither']){
+        linkedCheckInterrupted=kind==='interrupted';
+        await openLab({copy_reviews:kind==='copy'?['second']:[]});
+        const start=calls.length;
+        const change=async(label,result)=>{
+          control('messages').children[0].children.find(b=>b.textContent===label).click();
+          control('pass').value='local';
+          control('consent').checked=true;
+          answer={...result,lab_inbox_until:due};
+          await submit();
+          assert.equal(calls.at(-1).router,'');
+          assert.equal(!!recovery(),kind!=='neither');
+        };
+        await change('Edit reply',{...view,edited:true});
+        await change('Review removal',{...view,removed:true,pending:false,can_reply:true,
+          reviewed_replies:[],reply_count:0,queue_after:undefined});
+        assert.equal(calls.length,start+2);
+        if(kind==='neither') continue;
+        assert.ok(recovery().textContent.startsWith(kind==='copy'?'Review receive only':'Review for missed texts'));
+        recovery().click();
+        assert.equal(calls.length,start+2);
+        assert.equal(control('action').value,'receive_inbox');
+        assert.equal(control('contact').value,'second');
+        assert.equal(control('router').value,labPin);
+        assert.ok(!control('pass').value && !control('consent').checked && !control('background').checked);
+      }
+      for(const change of ['pin','grant','route','renewal','none']){
+        const send=await openLab();
+        const before=calls.length;
+        send.click();
+        if(change==='pin') linkedTextIdentity.labRouter=pin;
+        if(change==='grant') linkedTextIdentity.inbox_access[1]={...linkedTextIdentity.inbox_access[1]};
+        if(change==='route') linkedTextIdentity.inbox_routers=data.inbox_routers;
+        if(change==='renewal') linkedTextIdentity.renewals=[{contact:'second',expires_at:due+900}];
+        control('pass').value='fresh';
+        control('consent').checked=true;
+        answer={delivered:true,pending:false,can_reply:true,expires_at:due,messages:[],received:0};
+        await submit();
+        if(change==='none'){
+          assert.equal(calls.length,before+1);
+          const sent=calls.at(-1);
+          assert.equal(sent.action,'check_inbox');
+          assert.equal(sent.router,labPin);
+          assert.equal(sent.queue_after,revision);
+          assert.equal(sent.contact,'second');
+          assert.ok(!sent.history_consent && !sent.additional && !sent.background_consent && !sent.remember_router);
+        }else{
+          assert.equal(calls.length,before);
+          assert.equal(control('router').value,'');
+          assert.equal(control('action').value,'review_queue_inbox');
+        }
+      }
+    }
+    // An unsent draft can wait for new information. A receive-only
+    // review must not carry a send revision, another chat or old consent.
+    for(const [client,route,change] of [
+      ['desktop','manual'],['android','manual'],['desktop','saved'],['android','saved'],
+      ['desktop','history'],['android','lab'],['android','lab','grant'],
+      ['desktop','saved','receipt'],['android','history','count'],['android','manual','router']]){
+      Object.assign(state,{pairedBrowser:client==='desktop',deviceTextMode:client==='desktop'?'desktop_link':'setup'});
+      const address=route==='lab'?labPin:'127.0.0.1:19410#'+'b'.repeat(42)+'A';
+      const history=route==='history';
+      await reopen('link-resume-queue',{...data,pending_replies:[{...pending}],
+        contacts:data.contacts.map(c=>({...c,history_shared:history})),
+        inbox_routers:route==='saved'?[{contact:'second',router:address,expires_at:due}]:[],
+        history_routers:history?[{contact:'second',router:address,inbox_until:due}]:[],
+        lab_router:route==='lab'?address:undefined,lab_background_inboxes:route==='lab'?['second']:[]});
+      openDeviceText();
+      panel.toggle();
+      const before=calls.length;
+      const actions=control('reply-here');
+      const source=route==='manual'?actions.querySelector('details'):actions;
+      if(route==='manual'){
+        source.open=true;
+        source.querySelector('label').querySelector('textarea').value=address;
+      }
+      control('pass').value='stale';
+      control('consent').checked=true;
+      source.children.find(b=>b.textContent.startsWith('Check for new texts · Receive only')).click();
+      assert.equal(calls.length,before);
+      assert.equal(control('action').value,'receive_inbox');
+      assert.equal(control('single-display').value,'summary');
+      assert.equal(control('contact').value,'second');
+      assert.equal(control('router').value,address);
+      assert.ok(!control('pass').value && !control('consent').checked && !control('messages').children.length);
+      if(change==='grant') linkedTextIdentity.inbox_access[1]={...linkedTextIdentity.inbox_access[1]};
+      if(change==='receipt') linkedTextIdentity.pending_replies[0].first_unsent=false;
+      if(change==='count') linkedTextIdentity.pending_replies[0].reply_count++;
+      if(change==='router') control('router').value=address.replace('19410','19411');
+      control('pass').value='fresh';
+      control('consent').checked=true;
+      answer={...pending,pending:true,established:true,received:1,summary_only:true,can_reply:false};
+      await submit();
+      if(change){
+        assert.equal(calls.length,before);
+        assert.match(control('status').textContent,/selection changed/);
+        continue;
+      }
+      assert.equal(calls.length,before+1);
+      const request=calls.at(-1);
+      assert.equal(request.action,'receive_inbox');
+      assert.equal(request.router,address);
+      assert.equal(request.contact,'second');
+      assert.ok(request.summary_only && !request.queue_after && !request.input && !request.additional &&
+        !request.history_consent && !request.background_consent && !request.remember_router);
+      assert.match(control('status').textContent,/Chat left closed/);
+      assert.ok(linkedTextIdentity.pending_replies.find(p=>p.contact==='second').first_unsent);
+      assert.ok(actions.children.some(b=>b.textContent==='View queued replies'));
+    }
+    // Supply an address without unlocking the local queue a second time.
+    // Only an explicit confirmation can release this exact revision.
+    for(const client of ['desktop','android']){
+      Object.assign(state,{pairedBrowser:client==='desktop',deviceTextMode:client==='desktop'?'desktop_link':'setup'});
+      const address='127.0.0.1:19410#'+'b'.repeat(42)+'A';
+      for(const change of ['cancel','grant','queue','contact','address','saved','send','retry']){
+        const retry=change==='retry';
+        await reopen('link-resume-queue',{...data,inbox_routers:[],
+          pending_replies:[{...pending,first_unsent:!retry}],
+          reviewed_queue:{...view,first_unsent:retry?undefined:true}});
+        openDeviceText();
+        panel.toggle();
+        const before=calls.length;
+        const manual=control('reply-here').querySelector('details');
+        assert.ok(manual);
+        manual.open=true;
+        const router=manual.querySelector('label').querySelector('textarea');
+        assert.ok(!manual.querySelector('a'));
+        const review=manual.children.find(b=>b.textContent===(retry?'Review retry':'Review send'));
+        assert.equal(review.textContent,retry?'Review retry':'Review send');
+        if(retry) assert.match(manual.querySelector('p').textContent,/may already have arrived/);
+        for(const invalid of ['','127.0.0.1:19410',address.replace('127.0.0.1','192.168.1.3')]){
+          router.value=invalid;
+          review.click();
+          assert.equal(control('action').value,'review_queue_inbox');
+          assert.equal(control('router').value,'');
+        }
+        control('pass').value='old';
+        control('consent').checked=true;
+        router.value=address;
+        review.click();
+        assert.equal(calls.length,before);
+        assert.equal(control('router').value,address);
+        assert.equal(control('submit').textContent,retry?'Retry reviewed replies':'Send reviewed replies');
+        assert.ok(!control('pass').value && !control('consent').checked);
+        if(change==='cancel'){
+          control('reply-here').children.find(b=>b.textContent==='Keep queued').click();
+          review.click();
+          assert.equal(control('router').value,'');
+          assert.equal(calls.length,before);
+          continue;
+        }
+        if(change==='grant') linkedTextIdentity.inbox_access[1]={...linkedTextIdentity.inbox_access[1]};
+        if(change==='queue') linkedTextIdentity.pending_replies[0].reply_count++;
+        if(change==='contact') control('contact').value='first';
+        if(change==='address') control('router').value=address.replace('19410','19411');
+        if(change==='saved') linkedTextIdentity.inbox_routers=data.inbox_routers;
+        control('pass').value='fresh';
+        control('consent').checked=true;
+        answer={delivered:true,pending:false,can_reply:true,expires_at:due,messages:[],received:0};
+        await submit();
+        if(change==='send'||retry){
+          assert.equal(calls.length,before+1);
+          const sent=calls.at(-1);
+          assert.equal(sent.action,'check_inbox');
+          assert.equal(sent.contact,'second');
+          assert.equal(sent.queue_after,revision);
+          assert.equal(sent.router,address);
+          assert.ok(!sent.history_consent && !sent.additional && !sent.background_consent && !sent.remember_router);
+        }else{
+          assert.equal(calls.length,before);
+          assert.equal(control('action').value,'review_queue_inbox');
+        }
+      }
+    }
+    panel.querySelectorAll=queryQueuePanel;
+    for(const changed of [
+      {pending_replies:[pending,{...pending,contact:'first'}]},
+      {reviewed_queue:{...view,contact:'first'}},
+      {reviewed_queue:{...view,expires_at:due+1}},
+      {reviewed_queue:{...view,queue_after:null}},
+      {renewals:[{contact:'second',expires_at:due}]},
+      {reviewed_queue:undefined}
+    ]){
+      await reopen('link-resume-queue',{...data,...changed});
+      openDeviceText();
+      panel.toggle();
+      assert.equal(control('messages').children.length,0);
+      assert.ok(!control('reply-here').children.length);
+    }
+    await reopen('link-resume-queue',data);
+    linkedTextIdentity.inbox_access=linkedTextIdentity.inbox_access.map(entry=>({...entry}));
+    openDeviceText();
+    panel.toggle();
+    assert.equal(control('messages').children.length,0);
+    await reopen('link-resume-queue',data);
+    const stale=panel.toggle;
+    await reopen('link-resume',data);
+    panel.open=true;
+    openDeviceText();
+    stale();
+    assert.equal(control('messages').children.length,0);
+    await reopen('link-resume-queue',{...data,pending_replies:[]});
+    assert.ok(!panel.open);
+    assert.match(el('link-new-status').textContent,/No pending replies/);
+  }
+  // Unlocking for a receive-only review must never release a draft, open
+  // unread texts, connect, or carry authorization into the second step.
+  {
+    const previous=panel.querySelectorAll;
+    panel.querySelectorAll=()=>ids.map(el);
+    const pair=['first','second'];
+    const profile=()=>({...resumeData,inboxes:pair,receive_groups:[pair],
+      inbox_access:pair.map(contact=>({contact,expires_at:due,established:true})),
+      pending_replies:[{contact:'second',expires_at:due,first_unsent:true,reply_count:1}],
+      inbox_routers:pair.map(contact=>({contact,router:pin,expires_at:due}))});
+    const review=data=>reopen('link-resume-receive',data);
+    const choices=()=>el('link-receive-choices').children.map(row=>row.querySelector('button'));
+    const emptyLink={device:'phone',account:'owner',contacts:[]};
+    // Composing starts with a local recipient choice, even for a single
+    // match. Do not read a message or send a queued reply on sign-in.
+    for(const client of ['desktop','android']){
+      Object.assign(state,{pairedBrowser:client==='desktop',deviceTextMode:client==='desktop'?'desktop_link':'setup'});
+      const before=calls.length;
+      const ids=['first','second','draft','waiting','expired','paused','renewing','new'];
+      const data={...profile(),inboxes:ids,
+        inbox_access:ids.map(contact=>({contact,expires_at:contact==='expired'?1:due,
+          setup:contact==='waiting'?{kind:'requested',duration:'preview',approve_by:due-10}:undefined,
+          established:contact!=='waiting',needs_reapproval:contact==='paused'})),
+        renewals:[{contact:'renewing',expires_at:due+120}],
+        pending_replies:[{contact:'draft',expires_at:due,first_unsent:true,reply_count:1}]};
+      await reopen('link-resume-write',data);
+      assert.ok(el('link-directory').open && el('link-write-only').checked && !panel.open && !reader.open);
+      assert.deepEqual(directory.querySelectorAll('article').map(row=>row.querySelector('code').textContent).sort(),
+        ['first','new','second']);
+      assert.deepEqual(linkedTextIdentity.sealedChats,resumeData.unopened_chats);
+      searchFor('Pilot');
+      assert.equal(directory.querySelectorAll('article').length,2);
+      const stale=actionFor('Write a message');
+      searchFor('second');
+      stale.click();
+      assert.ok(!panel.open && el('link-add-chat').classList.contains('hidden'));
+      const changed=actionFor('Write a message');
+      linkedTextIdentity.inbox_access=linkedTextIdentity.inbox_access.map(row=>({...row}));
+      changed.click();
+      assert.ok(!panel.open);
+      searchFor('second');
+      actionFor('Write a message').click();
+      assert.ok(panel.open);
+      openDeviceText();
+      panel.toggle();
+      assert.equal(control('action').value,'reply_inbox');
+      assert.equal(control('contact').value,'second');
+      assert.equal(control('input').value+control('pass').value,'');
+      assert.ok(control('input').focused && !control('consent').checked && !reader.open);
+      assert.equal(calls.length,before+1);
+      assert.deepEqual(calls.at(-1),{path:'/api/v1/'+client+'/resume-inboxes',body:{passphrase:'temporary'}});
+      await reopen('link-resume-write',emptyLink);
+      assert.ok(panel.open && !el('link-write-only').checked && !reader.open);
+      openDeviceText();
+      panel.toggle();
+      assert.equal(control('action').value,'request_inbox');
+      assert.equal(control('contact').value+control('router').value+control('pass').value,'');
+      assert.ok(!control('consent').checked && !additionalInboxes().length);
+      assert.match(el('link-new-status').textContent,/No request has been sent/);
+      assert.equal(calls.length,before+2);
+
+      await reopen('link-resume-write',{...data,inbox_routers:[{contact:'draft',router:pin,expires_at:due}]});
+      const blockedRow=term=>{
+        searchFor(term);
+        const details=directory.querySelector('details');
+        assert.ok(details.open && !directory.querySelector('article'));
+        const row=details.querySelector('article');
+        assert.equal(row.querySelector('code').textContent,term);
+        assert.ok(!row.children.some(node=>node.textContent==='Write a message'));
+        return row;
+      };
+      const queued=blockedRow('draft').querySelector('button');
+      assert.equal(queued.textContent,'View queued replies');
+      assert.ok(blockedRow('waiting').children.some(node=>node.textContent==='Wait for setup'));
+      assert.equal(blockedRow('paused').querySelector('button').textContent,'Renew this inbox');
+      queued.click();
+      assert.ok(!panel.open);
+      blockedRow('draft').querySelector('button').click();
+      openDeviceText();
+      panel.toggle();
+      assert.equal(control('action').value,'review_queue_inbox');
+      assert.equal(control('contact').value,'draft');
+      assert.equal(control('router').value+control('pass').value,'');
+      assert.ok(!control('consent').checked && !reader.open);
+      assert.equal(calls.length,before+3);
+
+      const known='WBG0:'+'k'.repeat(42)+'A', fresh='WBG0:'+'d'.repeat(42)+'A';
+      await reopen('link-resume-write',{...emptyLink,contacts:[{contact:known,alias:'Pilot'}]});
+      assert.ok(directory.querySelector('details').open);
+      assert.equal(blockedRow(known).querySelector('button').textContent,'Set up this inbox');
+      const add=el('link-add-chat');
+      for(const term of [known,known.toLowerCase(),fresh.slice(0,-1)]){
+        searchFor(term);
+        assert.ok(add.classList.contains('hidden'));
+      }
+      searchFor(fresh);
+      assert.ok(!add.classList.contains('hidden'));
+      add.querySelector('button').click();
+      openDeviceText();
+      panel.toggle();
+      assert.equal(control('action').value,'request_inbox');
+      assert.equal(control('contact').value,fresh);
+      assert.ok(!control('consent').checked && !reader.open);
+      assert.equal(calls.length,before+4);
+    }
+    for(const client of ['desktop','android']){
+      Object.assign(state,{pairedBrowser:client==='desktop',deviceTextMode:client==='desktop'?'desktop_link':'setup'});
+      const before=calls.length;
+      await reopen('link-resume',emptyLink);
+      assert.ok(!panel.open && !reader.open);
+      await review(emptyLink);
+      assert.ok(panel.open && !reader.open);
+      openDeviceText();
+      panel.toggle();
+      assert.equal(control('action').value,'request_inbox');
+      assert.equal(control('contact').value+control('router').value+control('pass').value,'');
+      assert.equal(control('duration').value,'preview');
+      assert.ok(!control('consent').checked && !control('sync').checked);
+      assert.deepEqual(additionalInboxes(),[]);
+      assert.match(el('link-new-status').textContent,/No request has been sent/);
+      assert.match(control('status').textContent,/Compare the full contact ID/);
+      await reopen('link-resume-sync',emptyLink);
+      assert.ok(reader.open && el('history-start-sharing').open && !panel.open);
+      const pass=el('history-target-pass'), title=el('history-sharing-title');
+      assert.equal(pass.value+el('history-request-code').value,'');
+      pass.value='fresh';
+      title.focused=false;
+      let prevented=false;
+      pass.keydown({key:'Enter',isComposing:true});
+      assert.ok(!title.focused);
+      pass.keydown({key:'Enter',preventDefault(){prevented=true}});
+      assert.ok(prevented && title.focused);
+      assert.equal(pass.value,'fresh');
+      for(const button of ['link-resume-sync','link-resume-receive','link-resume-write']){
+        await reopen(button,{...emptyLink,pending_update_expires_at:due});
+        assert.ok(!reader.open && !panel.open);
+        const pending=el('link-first-share').querySelector('button');
+        assert.ok(pending.focused && pending.textContent==='Continue pending update');
+        assert.equal(pass.value+el('history-request-code').value,'');
+        assert.equal(el('history-qr').width,0);
+        assert.ok(!el('history-start-sharing').open);
+      }
+      assert.equal(calls.length,before+6);
+      for(const call of calls.slice(before)) assert.deepEqual(call,
+        {path:'/api/v1/'+client+'/resume-inboxes',body:{passphrase:'temporary'}});
+    }
+    await review({...emptyLink,closed_inboxes:[{contact:'first',expires_at:due}]});
+    assert.ok(!panel.open && !reader.open);
+    await review({...emptyLink,revoked:true});
+    assert.ok(!panel.open && !reader.open);
+    await review(emptyLink);
+    linkedTextIdentity.pendingUpdateUntil=due*1000;
+    openDeviceText();
+    // The first menu entry is request_inbox even before the callback.
+    // A late callback must leave a more recent selection alone.
+    control('action').value='sync_history';
+    panel.toggle();
+    assert.equal(control('action').value,'sync_history');
+    const confirm=async()=>{
+      control('pass').value='fresh';
+      control('consent').checked=true;
+      answer={checks:pair.map(contact=>({contact,expires_at:due,established:true,received:0,
+        pending:contact==='second',can_reply:contact!=='second',
+        ...(contact==='second'?{reply_count:1,first_unsent:true}:{})}))};
+      await submit();
+    };
+    for(const client of ['desktop','android']){
+      Object.assign(state,{pairedBrowser:client==='desktop',deviceTextMode:client==='desktop'?'desktop_link':'setup'});
+      const before=calls.length;
+      await review(profile());
+      assert.deepEqual(calls.at(-1),{path:'/api/v1/'+client+'/resume-inboxes',body:{passphrase:'temporary'}});
+      assert.ok(panel.open);
+      openDeviceText();
+      panel.toggle();
+      assert.equal(calls.length,before+1);
+      assert.equal(control('action').value,'receive_inbox');
+      assert.equal(control('contact').value,'first');
+      assert.deepEqual(additionalInboxes(),['second']);
+      assert.equal(control('router').value,pin);
+      assert.equal(control('pass').value,'');
+      for(const id of ['consent','remember','background','sync','read-activity']) assert.ok(!control(id).checked);
+      assert.deepEqual(linkedTextIdentity.sealedChats,resumeData.unopened_chats);
+      await confirm();
+      assert.equal(calls.length,before+2);
+      assert.equal(calls.at(-1).action,'receive_inbox');
+      assert.deepEqual(calls.at(-1).additional,['second']);
+      assert.deepEqual(linkedTextIdentity.pending_replies.map(item=>item.contact),['second']);
+    }
+    // A directory review is local until confirmed. Start with independent
+    // route groups, then match names or exact IDs within those groups.
+    {
+      const directory=el('link-directory'), picker=el('link-search-receive');
+      const entries=[...pair,'waiting','renewing','paused','unrelated','elsewhere'];
+      const data=()=>({...profile(),inboxes:entries,receive_groups:[entries.slice(0,6)],
+        contacts:entries.map(contact=>({contact,alias:contact==='unrelated'?'Other':'Pilot'})),
+        inbox_access:entries.map(contact=>({contact,expires_at:due,established:contact!=='waiting',
+          needs_reapproval:contact==='paused'})),renewals:[{contact:'renewing',expires_at:due+100}]});
+      const begin=async()=>{
+        await reopen('link-resume',data());
+        directory.open=true;
+        searchFor('Pilot');
+        assert.ok(!picker.open && !picker.classList.contains('hidden'));
+        picker.open=true;
+        const menus=picker.children.filter(child=>child.tag==='div');
+        const boxes=menu=>menu.querySelector('div').querySelectorAll('input');
+        assert.deepEqual(menus.map(menu=>boxes(menu).map(box=>box.value)),[pair,['elsewhere']]);
+        const first=menus[0], button=first.querySelector('button');
+        assert.ok(button.disabled && boxes(first).every(box=>!box.checked));
+        for(const box of boxes(first)) box.checked=true;
+        first.querySelector('div').change();
+        return button;
+      };
+      const old=await begin();
+      searchFor('Other');
+      old.click();
+      assert.ok(!panel.open);
+      const pick=await begin();
+      const before=calls.length;
+      control('input').value='local draft';
+      pick.click();
+      assert.ok(!panel.open && control('input').value==='local draft');
+      control('input').value='';
+      pick.click();
+      openDeviceText(); panel.toggle();
+      assert.equal(calls.length,before);
+      assert.equal(control('action').value,'receive_inbox');
+      assert.deepEqual([control('contact').value,...additionalInboxes()],pair);
+      assert.ok(!control('pass').value && !control('consent').checked && !control('background').checked);
+      linkedTextIdentity.inbox_access[0]={...linkedTextIdentity.inbox_access[0]};
+      await confirm();
+      assert.equal(calls.length,before);
+      assert.match(control('status').textContent,/selection changed/);
+      (await begin()).click();
+      openDeviceText(); panel.toggle();
+      picker.open=false;
+      directory.open=false;
+      linkedTextIdentity.showReceiveChoices=true;
+      const count=calls.length;
+      await confirm();
+      assert.equal(calls.length,count+1);
+      const sent=calls.at(-1);
+      assert.equal(sent.action,'receive_inbox');
+      assert.deepEqual([sent.contact,...sent.additional],pair);
+      assert.ok(!sent.input && !sent.queue_after && !sent.read_activity_for && !sent.read_new_if_single);
+      assert.ok(linkedTextIdentity.pending_replies.some(item=>item.contact==='second' && item.first_unsent));
+      assert.ok(!control('reply-here').children.some(node=>node.textContent.includes('Review next') ||
+        node.querySelector('summary')?.textContent.includes('Unchecked since sign-in')));
+      searchFor('');
+      assert.ok(!picker.children.length);
+    }
+    // Receipt checks can acknowledge new texts, but must never retry a
+    // submitted reply or select a chat that only has unsent drafts.
+    const receiptRows=()=>control('receipt-choices').querySelectorAll('article');
+    const receiptProfile=()=>{
+      const all=['first','draft','second','waiting','old','renewing'];
+      return {...profile(),inboxes:all,receive_groups:[all],
+        inbox_access:all.map(contact=>({contact,expires_at:due,established:contact!=='waiting'})),
+        pending_replies:all.map(contact=>({contact,expires_at:contact==='old'?due-1:due,
+          first_unsent:contact==='draft',reply_count:contact==='second'?2:1})),
+        renewals:[{contact:'renewing',expires_at:due+900}]};
+    };
+    const startReceipts=async data=>{
+      await reopen('link-resume-queue',data);
+      assert.ok(panel.open);
+      openDeviceText();
+      panel.toggle();
+      return receiptRows().map(row=>row.querySelector('button'));
+    };
+    for(const client of ['desktop','android']){
+      Object.assign(state,{pairedBrowser:client==='desktop',deviceTextMode:client==='desktop'?'desktop_link':'setup'});
+      const buttons=await startReceipts(receiptProfile());
+      assert.deepEqual(buttons.map(b=>b.textContent),['Review receipt check for 2 chats']);
+      assert.deepEqual(receiptRows()[0].children.filter(n=>n.tag==='code').map(n=>n.textContent),pair);
+      const count=calls.length;
+      control('pass').value='old';
+      control('consent').checked=true;
+      buttons[0].click();
+      assert.equal(calls.length,count);
+      assert.equal(control('action').value,'receive_inbox');
+      assert.equal(control('contact').value,'first');
+      assert.deepEqual(additionalInboxes(),['second']);
+      assert.equal(control('router').value,pin);
+      assert.equal(control('pass').value,'');
+      for(const id of ['consent','remember','background','sync','read-activity']) assert.ok(!control(id).checked);
+      control('pass').value='fresh';
+      control('consent').checked=true;
+      answer={checks:pair.map(contact=>({contact,expires_at:due,established:true,received:0,
+        pending:contact==='second',can_reply:contact==='first',reply_count:contact==='second'?1:0,first_unsent:true}))};
+      await submit();
+      assert.equal(calls.length,count+1);
+      assert.equal(calls.at(-1).action,'receive_inbox');
+      assert.deepEqual(calls.at(-1).additional,['second']);
+      assert.ok(!receiptRows().length);
+      assert.ok(linkedTextIdentity.pending_replies.some(row=>row.contact==='second' && row.first_unsent));
+      assert.ok(linkedTextIdentity.pending_replies.some(row=>row.contact==='draft' && row.first_unsent));
+    }
+    const different=receiptProfile();
+    different.inbox_routers[1].router=pin+'x';
+    const separate=await startReceipts(different);
+    assert.equal(separate.length,2);
+    separate[1].click();
+    assert.equal(control('contact').value,'second');
+    assert.equal(control('single-display').value,'summary');
+    assert.deepEqual(additionalInboxes(),[]);
+    const labReceipts={...receiptProfile(),inbox_routers:[],lab_router:labPin,lab_background_inboxes:pair};
+    const [together]=await startReceipts(labReceipts);
+    separate[0].click();
+    assert.notEqual(control('action').value,'receive_inbox');
+    together.click();
+    assert.equal(control('router').value,labPin);
+    const beforeReceiptChange=calls.length;
+    linkedTextIdentity.pending_replies.find(item=>item.contact==='second').first_unsent=true;
+    await confirm();
+    assert.equal(calls.length,beforeReceiptChange);
+    assert.ok(!control('pass').value && !control('consent').checked);
+    assert.match(control('status').textContent,/selection changed/);
+    assert.deepEqual(receiptRows().map(row=>row.querySelector('code').textContent),['first']);
+    const [oldReceipt]=await startReceipts(receiptProfile());
+    linkedTextIdentity.renewals.push({contact:'first',expires_at:due+60});
+    oldReceipt.click();
+    assert.match(control('status').textContent,/Pending replies or access changed/);
+    assert.deepEqual(receiptRows().map(row=>row.querySelector('code').textContent),['second']);
+    const now=Date.now;
+    const [expires]=await startReceipts({...profile(),inbox_routers:[],receive_groups:[],
+      pending_replies:[{contact:'first',expires_at:due,reply_count:1,first_unsent:false}]});
+    const beforeExpiry=calls.length;
+    assert.equal(deadlines.get(savedInboxDeadline),due*1000);
+    Date.now=()=>due*1000;
+    savedInboxDeadline();
+    assert.ok(!receiptRows().length && control('receipt-choices').classList.contains('hidden'));
+    expires.click();
+    assert.equal(calls.length,beforeExpiry);
+    Date.now=now;
+    const labPair={...profile(),inbox_routers:[],lab_router:labPin,lab_background_inboxes:pair};
+    for(const [extra,expected] of [[{lab_background_inboxes:['first']},''],
+        [{inbox_routers:profile().inbox_routers.slice(0,1)},''],[{},labPin]]){
+      await review({...labPair,...extra});
+      openDeviceText();
+      panel.toggle();
+      assert.equal(control('router').value,expected);
+      assert.deepEqual(additionalInboxes(),['second']);
+      assert.ok(!control('pass').value && !control('consent').checked && !control('background').checked);
+    }
+    control('router').value=pin;
+    const beforeChange=calls.length;
+    await confirm();
+    assert.equal(calls.length,beforeChange);
+    assert.match(control('status').textContent,/selection changed/);
+    await review({...profile(),inbox_routers:profile().inbox_routers.slice(0,1)});
+    openDeviceText();
+    panel.toggle();
+    assert.equal(control('router').value,'');
+    assert.deepEqual(additionalInboxes(),['second']);
+    control('router').value=pin;
+    resetDeviceTextAction({target:control('router')});
+    linkedTextIdentity.inbox_access[1]={...linkedTextIdentity.inbox_access[1]};
+    const before=calls.length;
+    await confirm();
+    assert.equal(calls.length,before);
+    assert.match(control('status').textContent,/selection changed/);
+    const split=profile();
+    split.inbox_access[0].needs_reapproval=true;
+    split.inbox_routers[1].router=pin+'x';
+    await review(split);
+    assert.ok(!panel.open);
+    assert.equal(el('link-new-status').querySelector('button').textContent,'Review affected inboxes');
+    assert.deepEqual(choices().map(b=>b.textContent),['Review 1 inbox','Review 1 inbox']);
+    const stale=choices()[0];
+    await review({...profile(),receive_groups:[]});
+    stale.click();
+    assert.ok(!panel.open);
+    assert.equal(choices().length,2);
+    choices()[1].click();
+    openDeviceText();
+    panel.toggle();
+    assert.equal(control('contact').value,'second');
+    assert.equal(control('single-display').value,'summary');
+    assert.deepEqual(additionalInboxes(),[]);
+    showSavedInboxes();
+    assert.equal(choices().length,2);
+    // Different saved routes each need a new review. Count completed
+    // grants only for this unlock and keep interrupted checks on the list.
+    {
+      const other=pin.replace('48021','48022');
+      const separate=()=>({...profile(),receive_groups:[],inbox_routers:[
+        {contact:'first',router:pin,expires_at:due},{contact:'second',router:other,expires_at:due}]});
+      const remaining=()=>control('reply-here').querySelector('details');
+      const collect=async(interrupted=false)=>{
+        control('pass').value='fresh';
+        control('consent').checked=true;
+        const draft=control('contact').value==='second';
+        answer={summary_only:true,established:true,received:0,expires_at:due,wait_interrupted:interrupted,
+          can_reply:!draft,pending:draft,reply_count:draft?1:0,first_unsent:draft};
+        await submit();
+      };
+      const firstReview=async()=>{
+        await review(separate());
+        choices()[0].click();
+        openDeviceText();
+        panel.toggle();
+        assert.equal(control('router').value,pin);
+        await collect();
+        const list=remaining();
+        assert.equal(list.querySelector('summary').textContent,'Unchecked since sign-in (1)');
+        list.open=true;
+        const row=list.querySelector('article');
+        assert.equal(row.querySelector('code').textContent,'second');
+        return row.querySelector('button');
+      };
+      const next=await firstReview();
+      const count=calls.length;
+      next.click();
+      assert.equal(calls.length,count);
+      assert.equal(control('contact').value,'second');
+      assert.equal(control('router').value,other);
+      assert.equal(control('single-display').value,'summary');
+      assert.ok(!control('pass').value && !control('consent').checked && !control('sync').checked);
+      await collect(true);
+      const list=remaining();
+      assert.equal(list.querySelector('summary').textContent,'Unchecked since sign-in (1)');
+      list.open=true;
+      list.querySelector('article').querySelector('button').click();
+      await collect();
+      assert.match(control('status').textContent,/All ready inboxes checked since sign-in/);
+      assert.ok(!remaining());
+      assert.ok(calls.slice(count).every(b=>b.action==='receive_inbox' && b.router===other &&
+        !b.queue_after && !b.history_consent && !b.input && !b.additional));
+      assert.equal(linkedTextIdentity.pending_replies[0].contact,'second');
+      const changed=await firstReview();
+      linkedTextIdentity.inbox_access[1]={...linkedTextIdentity.inbox_access[1]};
+      changed.click();
+      assert.match(control('status').textContent,/Inbox access changed/);
+      assert.equal(control('contact').value,'first');
+    }
+    const five=[...pair,'third','fourth','fifth'];
+    const fiveReady=()=>({...profile(),inboxes:five,contacts:five.map(contact=>({contact,alias:'Pilot'})),receive_groups:[five],
+      inbox_access:five.map(contact=>({contact,expires_at:due,established:true}))});
+    await review(fiveReady());
+    assert.deepEqual(choices().map(b=>b.textContent),['Review 4 inboxes','Review 1 inbox']);
+    {
+      const {boxes,rows,review:choose,search}=individualInboxes();
+      const count=calls.length;
+      boxes[0].checked=true;
+      rows.change();
+      search.value='FIFTH';
+      search.input();
+      assert.deepEqual(rows.children.filter(label=>!label.classList.contains('hidden'))
+        .map(label=>label.querySelector('code').textContent),['first','fifth']);
+      boxes[4].checked=true;
+      rows.change();
+      choose.click();
+      openDeviceText();
+      panel.toggle();
+      assert.equal(control('action').value,'receive_inbox');
+      assert.deepEqual([control('contact').value,...additionalInboxes()],['first','fifth']);
+      assert.ok(!control('pass').value && !control('consent').checked && !control('background').checked);
+      assert.equal(calls.length,count);
+      const checkedInbox=contact=>({contact,expires_at:due,established:true,received:1,
+        can_reply:contact!=='second',pending:contact==='second'});
+      const collectSelected=async result=>{
+        control('router').value=pin;
+        control('pass').value='fresh';
+        control('consent').checked=true;
+        answer=result;
+        await submit();
+      };
+      const follow=label=>control('reply-here').children.find(b=>b.textContent===label);
+      const remaining='Review next 3 inboxes · Receive only';
+      await collectSelected({checks:[checkedInbox('first'),{contact:'fifth',failed:true}]});
+      assert.match(control('status').textContent,/1 of 5 inboxes checked/);
+      assert.ok(!follow(remaining));
+      follow('Recheck 1 inbox · Receive only').click();
+      assert.equal(control('contact').value,'fifth');
+      assert.equal(control('single-display').value,'summary');
+      await collectSelected({...checkedInbox('fifth'),summary_only:true});
+      assert.match(control('status').textContent,/2 of 5 inboxes checked/);
+      follow(remaining).click();
+      assert.equal(calls.length,count+2);
+      assert.deepEqual([control('contact').value,...additionalInboxes()],five.slice(1,4));
+      assert.ok(!control('pass').value && !control('consent').checked && control('summary').checked);
+      await collectSelected({checks:five.slice(1,4).map(checkedInbox)});
+      assert.match(control('status').textContent,/5 of 5 inboxes checked/);
+      assert.ok(!control('reply-here').children.some(b=>/^Review (next|last)/.test(b.textContent)));
+      assert.deepEqual(linkedTextIdentity.pending_replies.map(item=>item.contact),['second']);
+      assert.deepEqual(calls.slice(count).map(b=>[b.contact,...(b.additional||[])]),
+        [['first','fifth'],['fifth'],five.slice(1,4)]);
+      assert.ok(calls.slice(count).every(b=>b.action==='receive_inbox' && !b.history_consent &&
+        !b.background_consent && !b.queue_after && !b.input));
+      // The same verified key can have two saved addresses. A one-chat
+      // selection may only continue within the five displayed together.
+      const six=[...five,'sixth'];
+      await review({...fiveReady(),inboxes:six,receive_groups:[six],
+        contacts:six.map(contact=>({contact,alias:'Pilot'})),
+        inbox_access:six.map(contact=>({contact,expires_at:due,established:true})),
+        inbox_routers:six.map(contact=>({contact,expires_at:due,router:contact==='sixth' ? pin+'x' : pin}))});
+      const one=individualInboxes();
+      assert.equal(one.boxes.length,5);
+      one.boxes[4].checked=true;
+      one.rows.change();
+      one.review.click();
+      openDeviceText();
+      panel.toggle();
+      await collectSelected({...checkedInbox('fifth'),summary_only:true});
+      assert.match(control('status').textContent,/1 of 5 inboxes checked/);
+      const singleCount=calls.length;
+      follow('Review next 4 inboxes · Receive only').click();
+      assert.deepEqual([control('contact').value,...additionalInboxes()],five.slice(0,4));
+      linkedTextIdentity.inbox_access.find(item=>item.contact==='third').expires_at=1;
+      await confirm();
+      assert.equal(calls.length,singleCount);
+      assert.ok(!control('consent').checked && !control('pass').value);
+      await review(fiveReady());
+      const stalePick=individualInboxes();
+      for(const i of [0,1,2,4]) stalePick.boxes[i].checked=true;
+      stalePick.rows.change();
+      assert.ok(stalePick.boxes[3].disabled);
+      linkedTextIdentity.inbox_access[4].expires_at=1;
+      stalePick.review.click();
+      assert.ok(!panel.open && !el('link-pick-inboxes').children.length);
+      await review({...fiveReady(),receive_groups:[five.slice(0,3),five.slice(3)]});
+      assert.ok(!el('link-pick-inboxes').children.length);
+      const conflict=fiveReady();
+      conflict.inbox_routers[1].router=pin+'x';
+      await review(conflict);
+      stalePick.review.click();
+      assert.ok(!panel.open && !el('link-pick-inboxes').children.length);
+    }
+    const unavailable=profile();
+    unavailable.inbox_access[0].expires_at=1;
+    unavailable.renewals=[{contact:'second',expires_at:due+900}];
+    await review(unavailable);
+    assert.ok(!panel.open && !choices().length);
+    assert.match(el('link-new-status').textContent,/No inbox is ready/);
+    // A renewal can remain valid after the original inbox expires. A
+    // matching address alone cannot combine independent confirmations.
+    const renewing=()=>({...resumeData,confirmation_groups:[pair],
+      renewals:pair.map(contact=>({contact,expires_at:due+900,
+        setup:{approve_by:due,duration:'one_day',needs_reapproval:false}})),
+      inbox_routers:profile().inbox_routers,pending_replies:profile().pending_replies});
+    const openConfirmation=()=>{
+      choices()[0].click();
+      openDeviceText();
+      panel.toggle();
+    };
+    // Search can narrow a renewal group, never join unrelated requests
+    // with the same name, deadline and address. No old grant is required.
+    {
+      const section=el('link-search-confirm'), directory=el('link-directory');
+      const members=['skip',...pair], all=[...members,'separate','paused'];
+      const find=async(groups=[members],conflict=false)=>{
+        await reopen('link-resume',{...renewing(),confirmation_groups:groups,
+          contacts:all.map(contact=>({contact,alias:'Pilot'})),
+          renewals:all.map(contact=>({contact,expires_at:due+900,
+            setup:{approve_by:due,duration:'one_day',needs_reapproval:contact==='paused'}})),
+          inbox_routers:all.map(contact=>({contact,expires_at:due,
+            router:conflict && contact==='second'?pin+'x':pin}))});
+        directory.open=true;
+        searchFor('pilot');
+      };
+      const select=()=>{
+        assert.ok(!section.open && !section.classList.contains('hidden'));
+        section.open=true;
+        const menu=section.querySelector('div'), choices=menu.querySelector('div');
+        const boxes=choices.querySelectorAll('input');
+        assert.deepEqual(boxes.map(box=>box.value),members);
+        assert.ok(boxes.every(box=>!box.checked));
+        assert.ok(choices.children.every(row=>row.querySelector('span').textContent.startsWith('Finish by ')));
+        for(const box of boxes.slice(1)) box.checked=true;
+        choices.change();
+        return menu.querySelector('button');
+      };
+      await find([]);
+      assert.ok(section.classList.contains('hidden'));
+      await find([pair],true);
+      assert.ok(section.classList.contains('hidden'));
+      await find([members,[...members]]);
+      assert.ok(section.classList.contains('hidden'));
+      await find([[...members,'paused']]);
+      const stale=select();
+      searchFor('first');
+      stale.click();
+      assert.ok(!panel.open && section.classList.contains('hidden'));
+      for(const change of ['filter','replaced','confirmed']){
+        await find();
+        const before=calls.length;
+        select().click();
+        openDeviceText(); panel.toggle();
+        assert.equal(control('action').value,'fetch_inbox');
+        assert.deepEqual([control('contact').value,...additionalInboxes()],pair);
+        assert.equal(control('router').value,pin);
+        assert.ok(!control('pass').value && !control('consent').checked && !control('after-renewal').checked);
+        assert.equal(calls.length,before);
+        if(change==='filter') searchFor('first');
+        if(change==='replaced') linkedTextIdentity.renewals[1]={...linkedTextIdentity.renewals[1]};
+        await collect([{contact:'first',accepted:false},{contact:'second',accepted:true,
+          inbox:{state:'pending',expires_at:due+900,first_unsent:true,reply_count:1}}]);
+        if(change!=='confirmed'){
+          assert.equal(calls.length,before);
+          assert.match(control('status').textContent,/selection changed/);
+          continue;
+        }
+        assert.equal(calls.length,before+1);
+        const sent=calls.at(-1);
+        assert.equal(sent.action,'fetch_inbox');
+        assert.deepEqual([sent.contact,...sent.additional],pair);
+        assert.ok(!sent.receive_after_renewal && !sent.input && !sent.queue_after);
+        assert.match(control('status').textContent,/Confirmed 1 of 2/);
+        assert.ok(linkedTextIdentity.pending_replies.some(item=>item.contact==='second' && item.first_unsent));
+        control('reply-here').children.find(b=>b.textContent==='Review pending confirmations').click();
+        assert.equal(control('contact').value,'first');
+        assert.deepEqual(additionalInboxes(),[]);
+        linkedTextIdentity.renewals=linkedTextIdentity.renewals.map(row=>({...row}));
+        await collect([]);
+        assert.equal(calls.length,before+1);
+        assert.match(control('status').textContent,/selection changed/);
+      }
+    }
+    for(const client of ['desktop','android']){
+      Object.assign(state,{pairedBrowser:client==='desktop',deviceTextMode:client==='desktop'?'desktop_link':'setup'});
+      const before=calls.length;
+      await review(renewing());
+      assert.ok(!panel.open && choices()[0].focused);
+      assert.deepEqual(choices().map(b=>b.textContent),['Review 2 confirmations']);
+      assert.deepEqual(el('link-receive-choices').children[0].children.filter(n=>n.tag==='code').map(n=>n.textContent),pair);
+      openConfirmation();
+      assert.equal(calls.length,before+1);
+      assert.deepEqual(calls.at(-1),{path:'/api/v1/'+client+'/resume-inboxes',body:{passphrase:'temporary'}});
+      assert.equal(control('action').value,'fetch_inbox');
+      assert.equal(control('contact').value,'first');
+      assert.deepEqual(additionalInboxes(),['second']);
+      assert.equal(control('router').value,pin);
+      assert.equal(control('pass').value,'');
+      for(const id of ['consent','remember','after-renewal','background','sync']) assert.ok(!control(id).checked);
+      if(client==='desktop') linkedTextIdentity.renewals[1].setup.needs_reapproval=true;
+      await collect(pair.map(contact=>({contact,accepted:false})));
+      if(client==='desktop'){
+        assert.equal(calls.length,before+1);
+        assert.ok(!control('consent').checked && !control('pass').value);
+        assert.match(control('status').textContent,/selection changed/);
+        assert.deepEqual(choices().map(b=>b.textContent),['Review 1 confirmation']);
+      }else{
+        assert.equal(calls.length,before+2);
+        assert.equal(calls.at(-1).action,'fetch_inbox');
+        assert.deepEqual(calls.at(-1).additional,['second']);
+        assert.ok(!calls.at(-1).receive_after_renewal && !calls.at(-1).remember_router);
+        assert.equal(linkedTextIdentity.pending_replies[0].first_unsent,true);
+      }
+    }
+    await review({...renewing(),confirmation_groups:[]});
+    assert.deepEqual(choices().map(b=>b.textContent),['Review 1 confirmation','Review 1 confirmation']);
+    await review({...renewing(),confirmation_groups:[pair,[...pair]]});
+    assert.equal(choices().length,2);
+    const conflict=renewing();
+    conflict.inbox_routers[1].router=pin+'x';
+    await review(conflict);
+    assert.equal(choices().length,2);
+    const clock=Date.now;
+    await review(renewing());
+    const staleReview=choices()[0];
+    openConfirmation();
+    const beforeRouterExpiry=calls.length;
+    Date.now=()=>due*1000;
+    savedInboxDeadline();
+    assert.equal(choices()[0].textContent,'Review 2 confirmations');
+    assert.notEqual(choices()[0],staleReview);
+    assert.equal(control('router').value,pin);
+    await collect([]);
+    assert.equal(calls.length,beforeRouterExpiry);
+    assert.equal(control('router').value+control('pass').value,'');
+    assert.ok(!control('consent').checked);
+    choices()[0].click();
+    assert.equal(control('router').value,'');
+    Date.now=clock;
+    await review({...renewing(),inbox_routers:renewing().inbox_routers.slice(0,1)});
+    openConfirmation();
+    assert.equal(control('router').value,'');
+    const beforeRenewalExpiry=calls.length;
+    Date.now=()=>(due+900)*1000;
+    await collect([]);
+    Date.now=clock;
+    assert.equal(calls.length,beforeRenewalExpiry);
+    assert.ok(!control('pass').value && !control('consent').checked && !choices().length);
+    // A ready inbox must not hide another contact's renewal. Keeping both
+    // on the same router must not include either chat in the other action.
+    const readyAndRenewing=()=>({...profile(),renewals:renewing().renewals.slice(1)});
+    for(const client of ['desktop','android']){
+      Object.assign(state,{pairedBrowser:client==='desktop',deviceTextMode:client==='desktop'?'desktop_link':'setup'});
+      const before=calls.length;
+      await review(readyAndRenewing());
+      assert.ok(!panel.open && choices()[0].focused);
+      assert.deepEqual(choices().map(b=>b.textContent),['Review 1 inbox','Review 1 confirmation']);
+      assert.deepEqual(el('link-receive-choices').children.map(row=>row.querySelector('code').textContent),pair);
+      const previousRenewal=choices()[1];
+      choices()[0].click();
+      openDeviceText();
+      panel.toggle();
+      assert.equal(control('action').value,'receive_inbox');
+      assert.equal(control('contact').value,'first');
+      assert.deepEqual(additionalInboxes(),[]);
+      await review(readyAndRenewing());
+      previousRenewal.click();
+      assert.ok(!panel.open);
+      choices()[1].click();
+      openDeviceText();
+      panel.toggle();
+      assert.equal(control('action').value,'fetch_inbox');
+      assert.equal(control('contact').value,'second');
+      assert.deepEqual(additionalInboxes(),[]);
+      assert.equal(control('pass').value,'');
+      assert.ok(!control('consent').checked && !control('after-renewal').checked);
+      assert.equal(calls.length,before+2);
+      await collect([{contact:'second',accepted:false}]);
+      assert.equal(calls.at(-1).action,'fetch_inbox');
+      assert.equal(calls.at(-1).contact,'second');
+      assert.ok(!calls.at(-1).additional && !calls.at(-1).receive_after_renewal);
+      assert.ok(linkedTextIdentity.pending_replies[0].first_unsent);
+    }
+    const pausedConfirmation=readyAndRenewing();
+    pausedConfirmation.renewals[0].setup.needs_reapproval=true;
+    await review(pausedConfirmation);
+    assert.ok(panel.open && !choices().length);
+    openDeviceText();
+    panel.toggle();
+    assert.equal(control('action').value,'receive_inbox');
+    assert.equal(control('contact').value,'first');
+    assert.deepEqual(additionalInboxes(),[]);
+    const newContacts=pair.map((alias,i)=>({alias,contact:'WBG0:'+String(i).repeat(42)+'A'}));
+    const copiedContacts={device:'phone',account:'owner',contacts:newContacts};
+    const picker=el('link-new-inboxes');
+    for(const client of ['desktop','android']){
+      Object.assign(state,{pairedBrowser:client==='desktop',deviceTextMode:client==='desktop'?'desktop_link':'setup'});
+      const before=calls.length;
+      await review(copiedContacts);
+      assert.equal(calls.length,before+1);
+      assert.deepEqual(calls.at(-1),{path:'/api/v1/'+client+'/resume-inboxes',body:{passphrase:'temporary'}});
+      assert.ok(!panel.open && picker.open && picker.querySelector('summary').focused);
+      assert.match(el('link-new-status').textContent,/No request has been sent/);
+      const form=picker.querySelector('div'), options=form.querySelector('div');
+      const boxes=options.querySelectorAll('input');
+      assert.deepEqual(boxes.map(box=>box.value),newContacts.map(item=>item.contact));
+      assert.ok(boxes.every(box=>!box.checked) && form.querySelector('button').disabled);
+      boxes[1].checked=true;
+      options.change();
+      form.querySelector('button').click();
+      openDeviceText();
+      panel.toggle();
+      assert.equal(control('action').value,'request_inbox');
+      assert.equal(control('contact').value,newContacts[1].contact);
+      assert.ok(!control('pass').value && !control('consent').checked);
+      assert.equal(calls.length,before+1);
+      await reopen('link-resume',copiedContacts);
+      assert.ok(!picker.open && !panel.open);
+      await review({...copiedContacts,renewals:[{contact:newContacts[0].contact,expires_at:due}]});
+      assert.ok(!picker.open && !panel.open);
+    }
+    // Resume only the vault's pending group, in picker order. Sign-in
+    // cannot supply consent or select the lab router for an unverified pin.
+    const pendingSetup=()=>({...resumeData,inboxes:pair,setup_checks:[pair],lab_router:labPin,
+      inbox_access:[...pair].reverse().map(contact=>({contact,expires_at:due,established:false,
+        setup:{kind:'requested',duration:'preview',approve_by:due,shared_route:false}}))});
+    // A renewal can outlive the old inbox. Keep it separate from both a
+    // pending pair and an active chat, even when everyone has the same name.
+    const setupAndRenewal=()=>({...pendingSetup(),
+      contacts:[...resumeData.contacts,{contact:'third',alias:'Pilot'}],
+      renewals:[{...renewing().renewals[0],contact:'third'}]});
+    const allReviews=()=>{
+      const data=setupAndRenewal();
+      data.contacts.push({contact:'fourth',alias:'Pilot'});
+      data.inboxes=[...data.inboxes,'fourth'];
+      data.inbox_access.push({contact:'fourth',expires_at:due,established:true});
+      return data;
+    };
+    const reviewIds=()=>el('link-receive-choices').children.map(row=>
+      row.children.filter(node=>node.tag==='code').map(node=>node.textContent));
+    for(const client of ['desktop','android']){
+      Object.assign(state,{pairedBrowser:client==='desktop',deviceTextMode:client==='desktop'?'desktop_link':'setup'});
+      const before=calls.length;
+      await review(setupAndRenewal());
+      assert.ok(!panel.open && choices()[0].focused);
+      assert.deepEqual(reviewIds(),[pair,['third']]);
+      const oldWait=choices()[0];
+      await review(allReviews());
+      oldWait.click();
+      assert.ok(!panel.open && !reader.open);
+      assert.deepEqual(choices().map(b=>b.textContent),['Review 1 inbox','Wait for setup · 2 inboxes','Review 1 confirmation']);
+      assert.deepEqual(reviewIds(),[['fourth'],pair,['third']]);
+      choices()[1].click();
+      openDeviceText();
+      panel.toggle();
+      assert.ok(control('wait-for-setup').checked && !control('wait-for-text').checked);
+      assert.equal(control('action').value,'receive_inbox');
+      assert.equal(control('contact').value,'first');
+      assert.deepEqual(additionalInboxes(),['second']);
+      assert.equal(control('pass').value+control('router').value,'');
+      assert.ok(!control('consent').checked && !control('background').checked);
+      assert.equal(calls.length,before+2);
+      control('router').value=pin;
+      if(client==='desktop') linkedTextIdentity.inbox_access[0].established=true;
+      await confirm();
+      if(client==='desktop'){
+        assert.equal(calls.length,before+2);
+        assert.ok(!control('consent').checked && !control('pass').value);
+      }else{
+        assert.equal(calls.length,before+3);
+        assert.equal(calls.at(-1).contact,'first');
+        assert.deepEqual(calls.at(-1).additional,['second']);
+        assert.ok(calls.at(-1).wait_for_setup && !calls.at(-1).background_consent);
+      }
+    }
+    for(const client of ['desktop','android']){
+      Object.assign(state,{pairedBrowser:client==='desktop',deviceTextMode:client==='desktop'?'desktop_link':'setup'});
+      const before=calls.length;
+      await review(pendingSetup());
+      assert.ok(panel.open);
+      openDeviceText();
+      panel.toggle();
+      assert.equal(calls.length,before+1);
+      assert.deepEqual(calls.at(-1),{path:'/api/v1/'+client+'/resume-inboxes',body:{passphrase:'temporary'}});
+      assert.equal(control('action').value,'receive_inbox');
+      assert.equal(control('contact').value,'first');
+      assert.deepEqual(additionalInboxes(),['second']);
+      assert.ok(control('wait-for-setup').checked && !control('wait-for-text').checked);
+      assert.equal(control('pass').value+control('router').value,'');
+      for(const id of ['consent','remember','background','sync']) assert.ok(!control(id).checked);
+      control('router').value=pin;
+      if(client==='desktop') linkedTextIdentity.inbox_access[0].setup.checkGroup=[...pair];
+      await confirm();
+      if(client==='desktop'){
+        assert.equal(calls.length,before+1);
+        assert.match(control('status').textContent,/selection changed/);
+        assert.ok(!control('pass').value && !control('consent').checked);
+      }else{
+        assert.equal(calls.length,before+2);
+        assert.ok(calls.at(-1).wait_for_setup && !calls.at(-1).background_consent);
+        assert.equal(calls.at(-1).action,'receive_inbox');
+        assert.deepEqual(calls.at(-1).additional,['second']);
+      }
+    }
+    await review({...pendingSetup(),setup_checks:[]});
+    assert.ok(!panel.open && !choices().length);
+    assert.match(el('link-new-status').textContent,/Choose a group under Finish inbox setup/);
+    const rows=el('link-waiting-inboxes').children;
+    assert.deepEqual(rows.map(row=>row.querySelector('code').textContent),pair);
+    rows[1].children.find(node=>node.textContent==='Wait for setup · 1 inbox').click();
+    openDeviceText();
+    panel.toggle();
+    assert.equal(control('contact').value,'second');
+    assert.ok(control('wait-for-setup').checked);
+    const expiringReady=allReviews();
+    expiringReady.inbox_access[2].expires_at=due-1;
+    await review(expiringReady);
+    const expiredReadyChoice=choices()[0];
+    assert.equal(deadlines.get(savedInboxDeadline),(due-1)*1000);
+    Date.now=()=>(due-1)*1000;
+    savedInboxDeadline();
+    expiredReadyChoice.click();
+    assert.deepEqual(reviewIds(),[pair,['third']]);
+    assert.ok(!panel.open);
+    Date.now=clock;
+    const mixed=pendingSetup();
+    mixed.inbox_access[0].established=true;
+    await review(mixed);
+    assert.ok(!panel.open);
+    assert.deepEqual(reviewIds(),[['second'],['first']]);
+    const staleSetup=choices()[1];
+    linkedTextIdentity.inbox_access[1].expires_at=1;
+    staleSetup.click();
+    assert.ok(!panel.open);
+    showRouterGroups();
+    assert.deepEqual(reviewIds(),[['second']]);
+    assert.ok(!panel.open);
+    choices()[0].click();
+    openDeviceText();
+    panel.toggle();
+    assert.equal(control('contact').value,'second');
+    assert.deepEqual(additionalInboxes(),[]);
+    assert.ok(!control('wait-for-setup').checked);
+    // History grants can exist without live inboxes. A shared name or
+    // address alone must never authorize combining two such chats.
+    const shared=()=>({...resumeData,contacts:pair.map(contact=>({contact,alias:'Pilot',history_shared:true})),
+      setup_groups:[pair],history_routers:pair.map(contact=>({contact,router:pin}))});
+    for(const client of ['desktop','android']){
+      Object.assign(state,{pairedBrowser:client==='desktop',deviceTextMode:client==='desktop'?'desktop_link':'setup'});
+      const before=calls.length;
+      await review(shared());
+      assert.ok(!panel.open && !picker.open);
+      assert.deepEqual(choices().map(b=>b.textContent),['Review setup for 2 chats']);
+      assert.deepEqual(el('link-receive-choices').children[0].children.filter(n=>n.tag==='code').map(n=>n.textContent),pair);
+      choices()[0].click();
+      openDeviceText();
+      panel.toggle();
+      assert.equal(calls.length,before+1);
+      assert.deepEqual(calls.at(-1),{path:'/api/v1/'+client+'/resume-inboxes',body:{passphrase:'temporary'}});
+      assert.equal(control('action').value,'send_request_inbox');
+      assert.equal(control('contact').value,'first');
+      assert.deepEqual(additionalInboxes(),['second']);
+      assert.equal(control('router').value,pin);
+      assert.equal(control('pass').value,'');
+      for(const id of ['consent','remember','background','sync']) assert.ok(!control(id).checked);
+      if(client==='desktop') linkedTextIdentity.setup_groups=[];
+      control('pass').value='fresh';
+      control('consent').checked=true;
+      answer={requests:pair.map(contact=>({contact,sent:true,expires_at:due,
+        inbox:{state:'waiting',expires_at:due,setup:freshSetup}}))};
+      await submit();
+      if(client==='desktop'){
+        assert.equal(calls.length,before+1);
+        assert.match(control('status').textContent,/selection changed/);
+        assert.ok(!control('pass').value && !control('consent').checked);
+      }else{
+        assert.equal(calls.length,before+2);
+        assert.equal(calls.at(-1).action,'send_request_inbox');
+        assert.deepEqual(calls.at(-1).additional,['second']);
+        assert.equal(calls.at(-1).inbox_consent,true);
+        assert.equal(calls.at(-1).history_consent,undefined);
+        assert.equal(choices().length,0);
+      }
+    }
+    await review({...shared(),setup_groups:[]});
+    assert.deepEqual(choices().map(b=>b.textContent),['Review setup for 1 chat','Review setup for 1 chat']);
+    const conflicting=shared();
+    conflicting.history_routers[1].router='127.0.0.1:9999';
+    await review(conflicting);
+    assert.equal(choices().length,2);
+    await review({...shared(),contacts:[...shared().contacts,...newContacts]});
+    assert.ok(!picker.open && !picker.classList.contains('hidden') && choices()[0].focused);
+    choices()[0].click();
+    linkedTextIdentity.contacts[0].history_shared=false;
+    openDeviceText();
+    panel.toggle();
+    assert.match(control('status').textContent,/Access changed/);
+    await review({...shared(),renewals:[{contact:'first',expires_at:due}]});
+    assert.ok(!panel.open && !choices().length);
+    await review({...shared(),closed_inboxes:[{contact:'second',expires_at:1}]});
+    assert.deepEqual(choices().map(b=>b.textContent),['Review setup for 1 chat']);
+    await reopen('link-resume',shared());
+    assert.ok(!panel.open && !choices().length);
+    const syncReview=data=>reopen('link-resume-sync',data);
+    const sharedFive=()=>({...resumeData,setup_groups:[five],
+      contacts:five.map(contact=>({contact,alias:'Pilot',history_shared:true})),
+      history_routers:five.map(contact=>({contact,router:pin}))});
+    // History uses the original device's grants, even if the same chats
+    // have live inboxes on a different route. Never widen a filtered retry.
+    {
+      const saved=el('link-directory'), sync=el('link-search-sync');
+      const all=[...'abcdef'].map(c=>'WBG0:'+c.repeat(42)+'A');
+      const selected=[all[0],all[4]];
+      const query=[all[4],all[5],all[0]].join(',');
+      const data=()=>({...sharedFive(),contacts:all.map((contact,i)=>({contact,alias:'Pilot',history_shared:i<5})),
+        setup_groups:[all.slice(0,5)],history_routers:all.slice(0,5).map(contact=>({contact,router:pin})),
+        inboxes:all,receive_groups:[all],inbox_access:all.map(contact=>({contact,expires_at:due,established:true})),
+        inbox_routers:all.map(contact=>({contact,router:pin+'2',expires_at:due})),
+        pending_replies:[{contact:all[4],expires_at:due,first_unsent:true,reply_count:1}]});
+      const choose=async()=>{
+        await syncReview(data());
+        saved.open=true;
+        searchFor(query);
+        assert.ok(!sync.open && !sync.classList.contains('hidden'));
+        sync.open=true;
+        const form=sync.querySelector('div'), rows=form.querySelector('div'), button=form.querySelector('button');
+        const boxes=rows.querySelectorAll('input');
+        assert.deepEqual(boxes.map(item=>item.value),selected);
+        assert.ok(button.disabled && boxes.every(box=>!box.checked));
+        boxes.forEach(box=>box.checked=true);
+        rows.change();
+        assert.equal(button.textContent,'Review 2 chats');
+        return button;
+      };
+      const old=await choose();
+      searchFor(all[1]);
+      old.click();
+      assert.ok(!panel.open);
+      const stale=await choose();
+      stale.click();
+      openDeviceText(); panel.toggle();
+      const before=calls.length;
+      linkedTextIdentity.setup_groups=[all.slice(0,3),all.slice(3,5)];
+      await confirm();
+      assert.equal(calls.length,before);
+      assert.match(control('status').textContent,/Sharing changed/);
+      for(const changed of [false,true]){
+        const review=await choose();
+        const start=calls.length;
+        review.click();
+        openDeviceText(); panel.toggle();
+        assert.equal(calls.length,start);
+        assert.equal(control('action').value,'sync_history');
+        assert.deepEqual([control('contact').value,...additionalInboxes()],selected);
+        assert.equal(control('router').value,pin);
+        assert.ok(control('summary').checked && !control('pass').value && !control('consent').checked);
+        control('pass').value='fresh'; control('consent').checked=true;
+        answer={contacts:data().contacts,histories:[{contact:all[0],sync:'current'},{contact:all[4],sync:'more'}]};
+        await submit();
+        assert.equal(calls.length,start+1);
+        assert.equal(calls.at(-1).action,'sync_history');
+        assert.deepEqual([calls.at(-1).contact,...calls.at(-1).additional],selected);
+        assert.ok(calls.at(-1).history_consent && !calls.at(-1).read_activity_for && !calls.at(-1).input);
+        const actions=control('reply-here');
+        actions.children.find(b=>b.textContent==='Review history sync').click();
+        assert.equal(control('contact').value,all[4]);
+        assert.deepEqual(additionalInboxes(),[]);
+        assert.ok(!control('pass').value && !control('consent').checked && control('single-display').value==='summary');
+        if(changed) linkedTextIdentity.history_routers.find(item=>item.contact===all[4]).router=pin+'3';
+        control('pass').value='fresh'; control('consent').checked=true;
+        answer={contacts:data().contacts,sync:'current',summary_only:true};
+        await submit();
+        assert.equal(calls.length,start+(changed?1:2));
+        assert.ok(!actions.children.some(b=>/^Review (next|last)/.test(b.textContent)));
+        assert.ok(linkedTextIdentity.pending_replies.some(row=>row.contact===all[4] && row.first_unsent));
+      }
+      const split=data();
+      split.history_routers[0].router=pin+'3';
+      await reopen('link-resume',split);
+      saved.open=true;
+      searchFor(query);
+      assert.equal(sync.children.filter(row=>row.tag==='div').length,2);
+      await reopen('link-resume',{...data(),inboxes:[],inbox_access:[],inbox_routers:[],
+        pending_replies:[],receive_groups:[]});
+      saved.open=true;
+      searchFor(query);
+      const setupRows=el('link-matches').querySelectorAll('article');
+      const setups=setupRows.flatMap(row=>row.children.filter(n=>/^Set up \d+ inboxes$/.test(n.textContent)));
+      assert.deepEqual(setups.map(b=>b.textContent),['Set up 2 inboxes','Set up 2 inboxes']);
+      const count=calls.length;
+      setups[0].click();
+      openDeviceText(); panel.toggle();
+      assert.equal(control('action').value,'send_request_inbox');
+      assert.deepEqual([control('contact').value,...additionalInboxes()].sort(),selected);
+      assert.equal(calls.length,count);
+      saved.open=false;
+      searchFor('');
+      assert.ok(!sync.children.length && !sync.open);
+    }
+    // Select nonadjacent chats from search, including one beyond the
+    // first four. A history grant cannot group pending inbox checks.
+    {
+      const setup=el('link-search-setup'), wait=el('link-search-wait');
+      const targets=[five[1],five[4]];
+      const pending=()=>({...sharedFive(),inboxes:five,setup_checks:[five],
+        inbox_access:five.map(contact=>({contact,expires_at:due,established:false,
+          setup:{...freshSetup,shared_route:true}}))});
+      const find=async data=>{
+        await reopen('link-resume',data);
+        el('link-directory').open=true;
+        searchFor('Pilot');
+      };
+      const pick=section=>{
+        assert.ok(!section.open && !section.classList.contains('hidden'));
+        section.open=true;
+        const form=section.querySelector('div'), rows=form.querySelector('div');
+        const boxes=rows.querySelectorAll('input');
+        assert.deepEqual(boxes.map(box=>box.value),five);
+        assert.ok(boxes.every(box=>!box.checked));
+        boxes[1].checked=boxes[4].checked=true;
+        rows.change();
+        form.querySelector('button').click();
+        openDeviceText(); panel.toggle();
+        assert.deepEqual([control('contact').value,...additionalInboxes()],targets);
+        assert.ok(!control('pass').value && !control('consent').checked && !control('background').checked);
+      };
+      await find({...sharedFive(),pending_update_expires_at:due});
+      assert.ok(setup.classList.contains('hidden'));
+      await find({...sharedFive(),setup_groups:[]});
+      assert.ok(setup.classList.contains('hidden'));
+      await find({...pending(),setup_checks:[]});
+      assert.equal(wait.children.filter(n=>n.tag==='div').length,5);
+      assert.ok(setup.classList.contains('hidden'));
+      const split=pending();
+      split.history_routers[0].router=pin+'3';
+      await find(split);
+      assert.equal(wait.children.filter(n=>n.tag==='div').length,2);
+      for(const section of [setup,wait]) for(const change of ['filter','grant','router','confirm']){
+        await find(section===setup?sharedFive():pending());
+        const before=calls.length;
+        pick(section);
+        assert.equal(calls.length,before);
+        assert.equal(control('action').value,section===setup?'send_request_inbox':'receive_inbox');
+        if(section===wait) assert.ok(control('wait-for-setup').checked && control('summary').checked);
+        if(change==='filter') searchFor('no match');
+        if(change==='router') linkedTextIdentity.history_routers.find(h=>h.contact===targets[1]).router=pin+'2';
+        if(change==='grant'){
+          if(section===setup) linkedTextIdentity.pendingUpdateUntil=due*1000;
+          else linkedTextIdentity.inbox_access[4].established=true;
+        }
+        control('router').value=pin;
+        await sendReview(section===setup
+          ? {requests:targets.map(contact=>({contact,sent:true,expires_at:due,
+              inbox:{state:'waiting',expires_at:due,setup:freshSetup}}))}
+          : {checks:targets.map(contact=>({contact,established:true,expires_at:due,received:0,can_reply:true}))});
+        if(change==='confirm'){
+          assert.equal(calls.length,before+1);
+          const req=calls.at(-1);
+          assert.deepEqual([req.contact,...req.additional],targets);
+          assert.equal(!!req.wait_for_setup,section===wait);
+          assert.ok(!req.background_consent && !req.history_consent && !req.input);
+          assert.ok(!req.read_activity_for && !req.read_new_if_single && !req.read_activity_if_single &&
+            !req.read_linked_replies_if_single);
+        }else{
+          assert.equal(calls.length,before);
+          assert.match(control('status').textContent,/selection changed/);
+          assert.ok(!control('pass').value && !control('consent').checked);
+        }
+      }
+      // A wait can span different approval windows. Only compatible
+      // requests can be recovered together, and never by a stale button.
+      const recoverable=(routed,deadline=due-30)=>{
+        const data=pending();
+        data.setup_checks=[[...five].reverse()];
+        for(const item of data.inbox_access) Object.assign(item.setup,
+          {shared_route:routed,approve_by:deadline,duration:'preview'});
+        if(!routed){
+          data.contacts=five.map(contact=>({contact,alias:'Pilot'}));
+          data.setup_groups=data.history_routers=[];
+        }
+        return data;
+      };
+      const recovery=()=>{
+        wait.open=true;
+        const form=wait.querySelector('div'), rows=form.querySelector('div');
+        const boxes=rows.querySelectorAll('input');
+        const button=()=>form.children.at(-1).querySelector('button');
+        assert.ok(!button());
+        const choose=(...indices)=>{
+          boxes.forEach((box,i)=>box.checked=indices.includes(i));
+          rows.change();
+          return button();
+        };
+        return choose;
+      };
+      const splitDeadline=recoverable(false);
+      // The restart shortcut must not inherit a narrowed search or its
+      // selected recipients. A previously rendered recovery cannot run.
+      const shortcut=el('link-choose-waiting');
+      await find(sharedFive());
+      assert.ok(shortcut.classList.contains('hidden'));
+      await find(recoverable(false));
+      assert.ok(!shortcut.classList.contains('hidden'));
+      const staleChoice=recovery()(1,2);
+      const beforeShortcut=calls.length;
+      linkedTextIdentity.writeOnly=true;
+      el('link-search').value='fifth';
+      control('input').value='unsent';
+      choosePendingInboxes();
+      assert.equal(el('link-search').value,'fifth');
+      assert.equal(control('input').value,'unsent');
+      control('input').value='';
+      choosePendingInboxes();
+      assert.equal(el('link-search').value,'');
+      assert.ok(wait.open && wait.querySelector('summary').focused && !el('link-write-only').checked);
+      const allPending=wait.querySelector('div').querySelector('div').querySelectorAll('input');
+      assert.deepEqual(allPending.map(box=>box.value),five);
+      assert.ok(allPending.every(box=>!box.checked));
+      staleChoice.click();
+      assert.ok(!panel.open && calls.length===beforeShortcut);
+      splitDeadline.inbox_access[4].setup.approve_by--;
+      await find(splitDeadline);
+      const chooseRecovery=recovery();
+      const oldCode=chooseRecovery(1);
+      assert.equal(oldCode.textContent,'Review private request code');
+      assert.ok(!chooseRecovery(1,4));
+      oldCode.click();
+      assert.ok(!panel.open);
+      const splitRoute=recoverable(true);
+      splitRoute.setup_groups=[five.slice(0,3),five.slice(3)];
+      await find(splitRoute);
+      assert.ok(!recovery()(1,4));
+      const privateMissed=recoverable(false,1);
+      for(const item of privateMissed.inbox_access) item.setup.duration='one_day';
+      await find(privateMissed);
+      const missedGroup=el('link-waiting-inboxes').children.flatMap(row=>row.children)
+        .find(node=>node.textContent==='Renew missed setup privately · 4 inboxes');
+      assert.ok(missedGroup);
+      const beforeMissed=calls.length;
+      missedGroup.click();
+      openDeviceText(); panel.toggle();
+      assert.equal(control('action').value,'renew_inbox');
+      assert.equal(additionalInboxes().length,3);
+      assert.match(control('help').textContent,/private code/);
+      assert.equal(calls.length,beforeMissed);
+      for(const action of ['request_inbox','send_request_inbox','send_renewal_inbox','renew_inbox']){
+        const routed=action.startsWith('send_'), missed=action.includes('renew');
+        const deadline=missed?1:due-30;
+        for(const change of ['filter','replacement','window','router','confirm']){
+          const data=recoverable(routed,deadline);
+          if(missed) for(const item of data.inbox_access) item.setup.duration='one_day';
+          await find(data);
+          const before=calls.length;
+          if(change==='confirm') choosePendingInboxes();
+          const button=recovery()(1,2,4);
+          assert.equal(button.textContent,!routed && missed?'Renew missed setup privately · 3 inboxes':
+            !routed?'Review 3 private request codes':
+            missed?'Renew missed setup for 3 inboxes':'Review retry for 3 requests');
+          button.click();
+          openDeviceText(); panel.toggle();
+          const selected=[five[1],five[4],five[2]];
+          assert.deepEqual([control('contact').value,...additionalInboxes()],selected);
+          assert.equal(control('action').value,action);
+          assert.equal(control('duration').disabled,!missed);
+          assert.ok(!control('pass').value && !control('router').value && !control('consent').checked);
+          control('router').value=pin;
+          resetDeviceTextAction({target:control('router')});
+          assert.equal(calls.length,before);
+          if(change==='filter') searchFor('first');
+          if(change==='replacement') linkedTextIdentity.inbox_access[2]={...linkedTextIdentity.inbox_access[2]};
+          if(change==='window') linkedTextIdentity.inbox_access[4].setup.approve_by++;
+          if(change==='router'){
+            if(routed) linkedTextIdentity.history_routers[4].router=pin+'2';
+            else linkedTextIdentity.inbox_access[4].setup.checkGroup=[...five];
+          }
+          await sendReview({requests:selected.map((contact,i)=>({contact,expires_at:due,
+            ...(routed?{sent:true}:{code:'WBG-DEVICE-TEXT-1:'+'abc'[i].repeat(1366)}),
+            ...(missed?{setup:{approve_by:due-10,duration:'preview',needs_reapproval:false}}:
+              {inbox:{state:'waiting',expires_at:due,setup:{kind:'requested',approve_by:deadline,
+                shared_route:routed,duration:'preview'}}})}))});
+          if(change==='confirm'){
+            assert.equal(calls.length,before+1);
+            const sent=calls.at(-1);
+            assert.equal(sent.action,action);
+            assert.deepEqual([sent.contact,...sent.additional],selected);
+            assert.equal(missed?sent.missed_setup_until:sent.reviewed_until,deadline);
+            assert.ok(!sent.history_consent && !sent.wait_for_setup && !sent.remember_router);
+            if(!routed) assert.deepEqual(control('messages').children.map(row=>row.querySelector('code').textContent),selected);
+            if(!routed && missed){
+              assert.equal(sent.reviewed_until,undefined);
+              assert.deepEqual(linkedTextIdentity.renewals.map(item=>item.contact),selected);
+              for(const i of [0,2,1]){
+                control('messages').children[i].querySelector('button').click();
+                assert.equal(control('code').value,'WBG-DEVICE-TEXT-1:'+'abc'[i].repeat(1366));
+                assert.ok(control('status').textContent.endsWith(selected[i]));
+              }
+              assert.equal(calls.length,before+1);
+            }
+          }else{
+            assert.equal(calls.length,before);
+            assert.match(control('status').textContent,/selection changed/);
+            assert.ok(!control('pass').value && !control('consent').checked);
+          }
+        }
+      }
+      await find(pending());
+      searchFor('fifth');
+      wait.open=true;
+      const single=wait.querySelector('div');
+      const choice=single.querySelector('div');
+      const only=choice.querySelectorAll('input');
+      assert.deepEqual(only.map(node=>node.value),['fifth']);
+      only[0].checked=true;
+      choice.change();
+      single.querySelector('button').click();
+      openDeviceText(); panel.toggle();
+      assert.equal(control('contact').value,'fifth');
+      assert.ok(!additionalInboxes().length && control('wait-for-setup').checked);
+      assert.equal(control('single-display').value,'summary');
+      el('link-directory').open=false;
+    }
+    // Existing delivery stays separate from requests for more shared chats.
+    {
+      const more=el('link-more-inboxes');
+      const started=()=>({...sharedFive(),inboxes:pair,inbox_access:[
+        {contact:'first',expires_at:due,established:true},pendingSetup().inbox_access[0]],
+        closed_inboxes:[{contact:'fourth',expires_at:1}]});
+      for(const client of ['desktop','android']){
+        Object.assign(state,{pairedBrowser:client==='desktop',deviceTextMode:client==='desktop'?'desktop_link':'setup'});
+        await reopen('link-resume',started());
+        assert.ok(!more.open && !more.classList.contains('hidden'));
+        more.open=true;
+        const form=more.querySelector('div'), rows=form.querySelector('div');
+        const boxes=rows.querySelectorAll('input'), choose=form.querySelector('button');
+        assert.deepEqual(boxes.map(box=>box.value),['third','fifth']);
+        assert.ok(choose.disabled && boxes.every(box=>!box.checked));
+        const count=calls.length;
+        boxes.forEach(box=>box.checked=true);
+        rows.change();
+        choose.click();
+        openDeviceText();
+        panel.toggle();
+        assert.equal(calls.length,count);
+        assert.equal(control('action').value,'send_request_inbox');
+        assert.deepEqual([control('contact').value,...additionalInboxes()],['third','fifth']);
+        assert.equal(control('router').value,pin);
+        assert.ok(!control('consent').checked && !control('pass').value);
+        if(client==='desktop') linkedTextIdentity.setup_groups=[five.slice(0,3),five.slice(3)];
+        control('pass').value='fresh';
+        control('consent').checked=true;
+        answer={requests:['third','fifth'].map(contact=>({contact,sent:true,expires_at:due,
+          inbox:{state:'waiting',expires_at:due,setup:freshSetup}}))};
+        await submit();
+        if(client==='desktop'){
+          assert.equal(calls.length,count);
+          assert.match(control('status').textContent,/selection changed/);
+        }else{
+          assert.equal(calls.length,count+1);
+          const req=calls.at(-1);
+          assert.equal(req.action,'send_request_inbox');
+          assert.deepEqual([req.contact,...req.additional],['third','fifth']);
+          assert.ok(req.inbox_consent && !req.history_consent && !req.background_consent);
+          assert.ok(!more.children.length && more.classList.contains('hidden'));
+        }
+      }
+      await reopen('link-resume',{...started(),pending_update_expires_at:due});
+      assert.ok(!more.children.length && more.classList.contains('hidden'));
+      await reopen('link-resume',{...started(),setup_groups:[]});
+      assert.equal(more.children.filter(node=>node.tag==='div').length,2);
+      clearDeviceLinks();
+      assert.ok(!more.children.length && !more.open && more.classList.contains('hidden'));
+      el('link-new').open=true;
+    }
+    for(const [open,action] of [[review,'send_request_inbox'],[syncReview,'sync_history']]){
+      await open({...sharedFive(),setup_groups:[five.slice(0,3),five.slice(3)]});
+      assert.ok(!el('link-pick-inboxes').children.length);
+      await open(sharedFive());
+      const count=calls.length;
+      const custom=individualInboxes();
+      custom.boxes[0].checked=custom.boxes[4].checked=true;
+      custom.rows.change();
+      assert.equal(custom.review.textContent,'Review 2 chats');
+      custom.review.click();
+      openDeviceText();
+      panel.toggle();
+      assert.equal(control('action').value,action);
+      assert.deepEqual([control('contact').value,...additionalInboxes()],['first','fifth']);
+      assert.equal(control('router').value,pin);
+      assert.ok(!control('consent').checked && !control('pass').value);
+      linkedTextIdentity.setup_groups=[five.slice(0,3),five.slice(3)];
+      await confirm();
+      assert.equal(calls.length,count);
+      assert.ok(!control('consent').checked && !control('pass').value);
+    }
+    {
+      const reviewButton=label=>control('reply-here').children.find(b=>b.textContent===label);
+      const sync=async result=>{
+        control('pass').value='fresh';
+        control('consent').checked=true;
+        answer={contacts:sharedFive().contacts,...result};
+        await submit();
+      };
+      for(const stale of [false,true]){
+        await syncReview(sharedFive());
+        const custom=individualInboxes();
+        custom.boxes[0].checked=custom.boxes[4].checked=true;
+        custom.rows.change();
+        custom.review.click();
+        openDeviceText();
+        panel.toggle();
+        await sync({histories:[{contact:'first',sync:'current'},{contact:'fifth',failed:true}]});
+        assert.match(control('status').textContent,/1 of 5 shared chats synced/);
+        assert.ok(!reviewButton('Review next 3 shared chats'));
+        reviewButton('Review history sync').click();
+        assert.equal(control('contact').value,'fifth');
+        await sync({sync:'current',summary_only:true});
+        assert.match(control('status').textContent,/2 of 5 shared chats synced/);
+        const count=calls.length;
+        reviewButton('Review next 3 shared chats').click();
+        assert.equal(calls.length,count);
+        assert.equal(control('action').value,'sync_history');
+        assert.deepEqual([control('contact').value,...additionalInboxes()],five.slice(1,4));
+        assert.ok(!control('pass').value && !control('consent').checked && control('summary').checked);
+        if(stale){
+          linkedTextIdentity.setup_groups=[five.slice(0,3),five.slice(3)];
+          await confirm();
+          assert.equal(calls.length,count);
+        }else{
+          await sync({histories:five.slice(1,4).map(contact=>({contact,sync:'current'}))});
+          assert.match(control('status').textContent,/5 of 5 shared chats synced/);
+          assert.ok(!control('reply-here').children.some(b=>/^Review (next|last)/.test(b.textContent)));
+        }
+      }
+    }
+    for(const client of ['desktop','android']){
+      Object.assign(state,{pairedBrowser:client==='desktop',deviceTextMode:client==='desktop'?'desktop_link':'setup'});
+      const before=calls.length;
+      await syncReview({...profile(),...shared()});
+      assert.deepEqual(calls.at(-1),{path:'/api/v1/'+client+'/resume-inboxes',body:{passphrase:'temporary'}});
+      assert.ok(panel.open);
+      openDeviceText();
+      panel.toggle();
+      assert.equal(calls.length,before+1);
+      assert.equal(control('action').value,'sync_history');
+      assert.equal(control('contact').value,'first');
+      assert.deepEqual(additionalInboxes(),['second']);
+      assert.equal(control('router').value,pin);
+      assert.equal(control('pass').value,'');
+      assert.ok(control('summary').checked);
+      for(const id of ['consent','remember','background','extended','wait','read-activity']) assert.ok(!control(id).checked);
+      assert.deepEqual(linkedTextIdentity.sealedChats,resumeData.unopened_chats);
+      control('pass').value='fresh';
+      control('consent').checked=true;
+      answer={histories:pair.map(contact=>({contact,sync:'current'})),contacts:shared().contacts};
+      await submit();
+      assert.equal(calls.length,before+2);
+      assert.equal(calls.at(-1).action,'sync_history');
+      assert.deepEqual(calls.at(-1).additional,['second']);
+      assert.equal(calls.at(-1).read_activity_if_single,undefined);
+      assert.deepEqual(linkedTextIdentity.pending_replies.map(item=>item.contact),['second']);
+    }
+    await syncReview({...shared(),setup_groups:[]});
+    assert.ok(!panel.open);
+    assert.deepEqual(choices().map(b=>b.textContent),['Review sync for 1 chat','Review sync for 1 chat']);
+    choices()[1].click();
+    openDeviceText();
+    panel.toggle();
+    assert.equal(control('contact').value,'second');
+    assert.deepEqual(additionalInboxes(),[]);
+    assert.equal(control('single-display').value,'summary');
+    const splitHistory=shared();
+    splitHistory.history_routers[1].router='127.0.0.1:9999';
+    await syncReview(splitHistory);
+    assert.ok(!panel.open && choices().length===2);
+    await syncReview({...shared(),history_routers:shared().history_routers.slice(0,1)});
+    openDeviceText();
+    panel.toggle();
+    assert.equal(control('router').value,'');
+    assert.deepEqual(additionalInboxes(),['second']);
+    await syncReview(shared());
+    linkedTextIdentity.contacts[1].history_shared=false;
+    openDeviceText();
+    panel.toggle();
+    assert.match(control('status').textContent,/Access changed/);
+    await syncReview(shared());
+    openDeviceText();
+    panel.toggle();
+    linkedTextIdentity.history_routers[1].router='127.0.0.1:9999';
+    const staleCount=calls.length;
+    control('pass').value='fresh';
+    control('consent').checked=true;
+    await submit();
+    assert.equal(calls.length,staleCount);
+    assert.match(control('status').textContent,/Sharing changed/);
+    await syncReview(resumeData);
+    assert.ok(!panel.open && !choices().length && reader.open && el('history-start-sharing').open);
+    assert.equal(el('history-target-pass').value+el('history-request-code').value,'');
+    assert.equal(el('history-view').children.length,0);
+    assert.match(el('link-new-status').textContent,/No shared history/);
+    await syncReview({...shared(),revoked:true});
+    assert.ok(!panel.open && !reader.open && !choices().length);
+    await review({...profile(),revoked:true});
+    assert.ok(!panel.open && !choices().length);
+    await reopen('link-resume',profile());
+    assert.ok(!panel.open && !choices().length);
+    panel.querySelectorAll=previous;
+  }
+  // One unlock can recover a pending transfer, never a saved message.
+  // The reader's asynchronous picker must retain a bound, non-first ID.
+  const transfer={request:'WBG-CATCHUP-1:original',contact:'second',qr:['11'],expires_at:due};
+  const withUpdate={...resumeData,pending_update_expires_at:due,pending_update:transfer};
+  for (const client of ['desktop','android']) {
+    Object.assign(state,{pairedBrowser:client==='desktop',deviceTextMode:client==='desktop'?'desktop_link':'setup'});
+    const before=calls.length;
+    await reopen('link-resume-update',withUpdate);
+    assert.deepEqual(calls.at(-1),{path:'/api/v1/'+client+'/resume-inboxes',
+      body:{passphrase:'temporary',reopen_update:true}});
+    assert.ok(reader.open);
+    reader.toggle();
+    assert.equal(calls.length,before+1);
+    assert.equal(el('history-request-code').value,transfer.request);
+    assert.equal(el('history-saved-id').textContent,'second');
+    assert.equal(el('history-request-contact').textContent,'second');
+    assert.equal(el('history-view').children.length,0);
+    assert.equal(el('history-target-pass').value,'');
+    assert.equal(linkedTextIdentity.sealedChats.first,1);
+    assert.equal(linkedTextIdentity.sealedChats.second,1);
+    assert.ok(el('link-first-share').classList.contains('hidden'));
+  }
+  await reopen('link-resume-update',withUpdate);
+  const delayedUpdate=reader.toggle;
+  await reopen('link-resume-update',{...withUpdate,pending_update:{...transfer,contact:'missing'}});
+  delayedUpdate();
+  reader.toggle();
+  assert.equal(el('history-request-code').value,'');
+  assert.equal(el('history-qr').width,0);
+  for (const invalid of [resumeData,{...withUpdate,pending_update_expires_at:due-1},
+      {...withUpdate,pending_update_expires_at:1,pending_update:{...transfer,expires_at:1}},
+      {...withUpdate,revoked:true}]) {
+    await reopen('link-resume-update',invalid);
+    assert.ok(!reader.open);
+    assert.equal(el('history-request-code').value,'');
+    assert.equal(el('history-qr').width,0);
+  }
+  await reopen('link-resume',withUpdate);
   const updateReminder=el('link-first-share').querySelector('button');
   assert.equal(updateReminder.textContent,'Continue pending update');
+  assert.equal(el('link-first-share').children.filter(node=>node.tag==='button').length,1);
   assert.equal(el('history-request-code').value,'');
   const beforeReminder=calls.length;
   el('history-target-pass').value='stale';
@@ -6312,8 +11299,8 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   reader.open=false;
   updateReminder.click();
   assert.equal(reader.open,false);
-  // Restart mid-renewal. Only current inbox addresses can group
-  // confirmations. Neither shared history nor a draft authorizes delivery.
+  // Older renewals have no recorded group. Only current inbox addresses
+  // can group these confirmations. Shared history cannot authorize delivery.
   const renewingIds=['first','second','other','expired','old-pin','history-only'];
   const pendingGroup={...resumeData,inboxes:[],renewals:renewingIds.map(contact=>({
     contact,expires_at:contact==='expired'?1:expiry+86400})),
@@ -6374,6 +11361,1890 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.equal(calls.length,beforeConfirm);
   showSavedInboxes();
   assert.equal(inboxGroups.children.length,0);
+  // A new renewal batch can outlive its old inbox addresses. Equal
+  // deadlines and the lab pin do not put unrelated requests into it.
+  {
+    const profile={...pendingGroup,lab_router:labPin,inbox_routers:[],history_routers:[]};
+    const openPending=async data=>{
+      await reopen('link-resume',data);
+      panel.open=true;
+      openDeviceText();
+    };
+    await openPending(profile);
+    assert.equal(inboxGroups.children.length,0);
+    const grouped={...profile,confirmation_groups:[['first','second','expired']]};
+    await openPending(grouped);
+    assert.equal(reviewConfirmations().textContent,'Review 2 confirmations');
+    assert.match(inboxGroups.children[0].children[1].textContent,/Requested together/);
+    const beforePick=calls.length;
+    const pick=()=>{
+      control('pass').value=control('router').value='old';
+      for(const id of ['consent','after-renewal','remember']) control(id).checked=true;
+      reviewConfirmations().click();
+      assert.equal(control('action').value,'fetch_inbox');
+      assert.equal(control('contact').value,'first');
+      assert.deepEqual(additionalInboxes(),['second']);
+      assert.equal(control('pass').value+control('router').value,'');
+      for(const id of ['consent','after-renewal','remember']) assert.ok(!control(id).checked);
+      assert.ok(!control('use-lab-router').classList.contains('hidden'));
+      assert.ok(!control('scan-row').classList.contains('hidden'));
+      assert.equal(calls.length,beforePick);
+    };
+    pick();
+    linkedTextIdentity.renewals[1]={...linkedTextIdentity.renewals[1]};
+    await collect(neitherConfirmed);
+    assert.equal(calls.length,beforePick);
+    assert.equal(control('pass').value+control('router').value,'');
+    assert.match(control('status').textContent,/selection changed/);
+    pick();
+    Date.now=()=>(expiry+86400)*1000;
+    await collect(neitherConfirmed);
+    Date.now=beforeDeadline;
+    assert.equal(calls.length,beforePick);
+    assert.equal(inboxGroups.children.length,0);
+    showSavedInboxes();
+    pick();
+    await collect([{contact:'first',accepted:true,inbox:{state:'waiting',expires_at:expiry+86400}},
+      neitherConfirmed[1]]);
+    assert.equal(calls.length,beforePick+1);
+    assert.equal(calls.at(-1).action,'fetch_inbox');
+    assert.deepEqual(calls.at(-1).additional,['second']);
+    assert.ok(!calls.at(-1).receive_after_renewal && !calls.at(-1).remember_router);
+    assert.equal(inboxGroups.children.length,0);
+    assert.ok(linkedTextIdentity.renewals.some(item=>item.contact==='second'));
+    await openPending({...grouped,inbox_routers:[hint('first'),hint('second')]});
+    assert.equal(inboxGroups.children.length,1);
+    reviewConfirmations().click();
+    assert.equal(control('router').value,pin);
+    Date.now=()=>expiry*1000;
+    savedInboxDeadline();
+    assert.equal(reviewConfirmations().textContent,'Review 2 confirmations');
+    reviewConfirmations().click();
+    assert.equal(control('router').value,'');
+    Date.now=beforeDeadline;
+    // One live address can be chosen for the same renewal batch after
+    // reopening. It cannot authorize fetching an unrelated confirmation.
+    const partial={...grouped,inboxes:['first','second'],inbox_routers:[hint('first',labPin)],
+      inbox_access:[{contact:'first',established:true,expires_at:expiry}]};
+    const pickPartial=async()=>{
+      await openPending(partial);
+      assert.equal(reviewConfirmations().textContent,'Review 2 confirmations');
+      reviewConfirmations().click();
+      assert.equal(control('router').value,'');
+      assert.equal(control('use-router').textContent,'Use matching inbox router');
+      assert.equal(control('router-saved').textContent,labPin);
+      assert.ok(!matchingSetupRouter(['first','other'],'fetch_inbox'));
+      useSavedRouter(true);
+      assert.equal(control('router').value,labPin);
+      assert.ok(!control('consent').checked && !control('after-renewal').checked);
+      assert.deepEqual(additionalInboxes(),['second']);
+    };
+    await pickPartial();
+    linkedTextIdentity.inbox_access[0]={...linkedTextIdentity.inbox_access[0]};
+    const beforePartial=calls.length;
+    await sendReview({confirmations:neitherConfirmed});
+    assert.equal(calls.length,beforePartial);
+    assert.match(control('status').textContent,/confirmation or saved router changed/);
+    await pickPartial();
+    Date.now=()=>expiry*1000;
+    await sendReview({confirmations:neitherConfirmed});
+    Date.now=beforeDeadline;
+    assert.equal(calls.length,beforePartial+1);
+    assert.equal(control('router').value+control('pass').value,'');
+    await pickPartial();
+    await sendReview({confirmations:neitherConfirmed});
+    assert.equal(calls.at(-1).action,'fetch_inbox');
+    assert.deepEqual(calls.at(-1).additional,['second']);
+    assert.equal(calls.at(-1).router,labPin);
+    assert.ok(!calls.at(-1).receive_after_renewal && !calls.at(-1).remember_router);
+  }
+  // While reading an older page, a delayed expiry timer must not turn a
+  // reply tap into a request or mark any additional text as read.
+  {
+    const ids=['first','second','queued','renewing','manual'];
+    const profile={...resumeData,inboxes:ids,setup_groups:[ids.slice(0,4)],
+      contacts:ids.map(contact=>({contact,history_shared:contact!=='manual'})),
+      inbox_access:ids.map(contact=>({contact,established:true,expires_at:contact==='second'?expiry+2:expiry})),
+      pending_replies:[{contact:'queued',expires_at:expiry,reply_count:1,first_unsent:true}],
+      renewals:[{contact:'renewing',expires_at:expiry+30}],
+      inbox_routers:[{contact:'first',router:pin,expires_at:expiry}]};
+    await reopen('link-resume',profile);
+    const before=calls.length;
+    const box=el('history-inbox');
+    const find=label=>box.children.find(node=>node.textContent===label);
+    const open=(contact,state='ready',expires_at=expiry)=>{
+      panel.open=false;
+      reader.open=true;
+      el('history-saved').value=contact;
+      const history={...savedPage,contact};
+      showLinkedHistory(history,50);
+      showSavedInbox({history,history_shared:contact!=='manual',inbox:{state,expires_at}});
+    };
+    open('first');
+    const oldTimer=readerDeadline;
+    const original=el('history-view').lastElementChild;
+    const oldReply=find('Reply from this device');
+    Date.now=()=>expiry*1000;
+    oldReply.click();
+    assert.ok(find('Request a new inbox') && !find('Set up 2 inboxes'));
+    assert.ok(!panel.open && !find('Reply from this device') && !find('Renew this inbox'));
+    assert.equal(deadlines.get(readerDeadline),(expiry+2)*1000);
+    const stale=find('Request a new inbox');
+    Date.now=()=>(expiry+2)*1000;
+    readerDeadline();
+    oldTimer();
+    stale.click();
+    assert.ok(!panel.open && find('Set up 2 inboxes'));
+    assert.equal(historyOffset,50);
+    assert.equal(el('history-view').lastElementChild,original);
+    assert.equal(linkedTextIdentity.sealedChats.first,1);
+    assert.equal(calls.length,before);
+    find('Set up 2 inboxes').click();
+    openDeviceText();
+    panel.toggle();
+    assert.equal(control('action').value,'send_request_inbox');
+    assert.equal(control('contact').value,'first');
+    assert.deepEqual(additionalInboxes(),['second']);
+    assert.equal(control('router').value+control('pass').value,'');
+    assert.ok(!control('consent').checked && !control('remember').checked);
+    open('queued','pending');
+    assert.ok(!find('Request a new inbox') && !find('Set up 2 inboxes'));
+    assert.match(box.children[0].textContent,/Reopen the saved link/);
+    open('renewing');
+    assert.ok(!find('Request a new inbox'));
+    open('first','unavailable');
+    assert.ok(!find('Request a new inbox'));
+    open('first','ready',expiry-1);
+    assert.ok(!find('Request a new inbox'));
+    open('first');
+    const replaced=find('Request a new inbox');
+    linkedTextIdentity.inbox_access[0]={...linkedTextIdentity.inbox_access[0],expires_at:expiry+60};
+    replaced.click();
+    assert.ok(!panel.open && !find('Request a new inbox'));
+    open('manual');
+    find('Request a new inbox').click();
+    openDeviceText();
+    panel.toggle();
+    assert.equal(control('action').value,'request_inbox');
+    assert.equal(control('contact').value,'manual');
+    assert.equal(control('router').value+control('pass').value,'');
+    assert.equal(calls.length,before);
+    Date.now=beforeDeadline;
+  }
+  // A running directory must switch from renew to a fresh request at
+  // expiry. A filtered-out chat may become eligible a little later.
+  {
+    const ids=['first','second','manual','queued','renewing','closed','incomplete'];
+    const profile={...resumeData,inboxes:ids,
+      contacts:ids.map(contact=>({contact,history_shared:contact!=='manual'})),
+      setup_groups:[ids.filter(id=>id!=='manual')],unopened_chats:{},
+      inbox_access:ids.slice(0,-1).map(contact=>({contact,expires_at:contact==='second'?expiry+1:expiry,
+        established:contact!=='second',share_replies:true,
+        setup:contact==='second'?{kind:'requested',approve_by:expiry-1,duration:'preview_with_replies',shared_route:true}:undefined})),
+      inbox_routers:[{contact:'first',router:pin,expires_at:expiry}],
+      pending_replies:[{contact:'queued',expires_at:expiry,reply_count:1,first_unsent:true}],
+      renewals:[{contact:'renewing',expires_at:expiry+40}],
+      closed_inboxes:[{contact:'closed',expires_at:expiry+30}]};
+    await reopen('link-resume',profile);
+    el('link-directory').open=true;
+    panel.open=true;
+    openDeviceText();
+    searchFor('first');
+    const before=calls.length;
+    const old=actionFor('Renew this inbox');
+    assert.ok(old && !actionFor('Request a new inbox'));
+    assert.equal(deadlines.get(directoryDeadline),expiry*1000);
+    control('input').value='draft';
+    Date.now=()=>expiry*1000;
+    directoryDeadline();
+    old.click();
+    assert.equal(control('input').value,'draft');
+    assert.ok(!actionFor('Write a message') && !actionFor('Review inbox'));
+    assert.ok(actionFor('Request a new inbox') && !actionFor('Set up 2 inboxes'));
+    assert.equal(deadlines.get(directoryDeadline),(expiry+1)*1000);
+    Date.now=()=>(expiry+1)*1000;
+    directoryDeadline();
+    assert.equal(el('link-search').value,'first');
+    assert.deepEqual(newSharedInboxes(),['first','second']);
+    assert.equal(initialSetup('second'),null);
+    control('input').value='';
+    for (const id of ['queued','renewing','closed','incomplete']) {
+      searchFor(id);
+      assert.ok(!actionFor('Request a new inbox') && !actionFor('Set up this inbox'));
+      if (id==='renewing') assert.ok(actionFor('Check for confirmation'));
+    }
+    searchFor('manual');
+    actionFor('Request a new inbox').click();
+    assert.equal(control('action').value,'request_inbox');
+    assert.equal(control('router').value,'');
+    searchFor('second');
+    actionFor('Set up 2 inboxes').click();
+    assert.equal(control('action').value,'send_request_inbox');
+    assert.equal(control('contact').value,'second');
+    assert.deepEqual(additionalInboxes(),['first']);
+    assert.equal(control('router').value+control('pass').value,'');
+    assert.equal(control('duration').value,'preview');
+    assert.ok(!control('duration').disabled && !control('consent').checked);
+    const prepare=()=>{
+      control('duration').value='one_day';
+      resetDeviceTextAction({target:control('duration')});
+      control('router').value=labPin;
+      resetDeviceTextAction({target:control('router')});
+      assert.equal(control('duration').value,'one_day');
+      control('pass').value='temporary';
+      control('consent').checked=true;
+    };
+    prepare();
+    const prior=linkedTextIdentity.inbox_access[0];
+    linkedTextIdentity.inbox_access[0]={...prior,expires_at:expiry+500};
+    await submit();
+    assert.equal(calls.length,before);
+    assert.match(control('status').textContent,/selection changed/);
+    assert.equal(control('pass').value+control('router').value,'');
+    linkedTextIdentity.inbox_access[0]=prior;
+    // Only the second selected chat has a history address. Use it
+    // explicitly for the group, even when both old inboxes just expired.
+    linkedTextIdentity.history_routers=[{contact:'first',router:forwardedPin}];
+    searchFor('second');
+    actionFor('Set up 2 inboxes').click();
+    assert.equal(control('router').value,'');
+    assert.equal(control('use-router').textContent,'Use matching history router');
+    assert.equal(control('router-saved').textContent,forwardedPin);
+    control('pass').value='old';
+    control('consent').checked=true;
+    useSavedRouter(true);
+    assert.equal(control('router').value,forwardedPin);
+    assert.equal(control('pass').value,'');
+    assert.ok(!control('consent').checked && !control('remember').checked);
+    assert.equal(calls.length,before);
+    control('duration').value='one_day';
+    resetDeviceTextAction({target:control('duration')});
+    control('pass').value='temporary';
+    control('consent').checked=true;
+    answer={requests:['second','first'].map(contact=>({contact,sent:true,expires_at:expiry+86400}))};
+    await submit();
+    assert.equal(calls.length,before+1);
+    assert.equal(calls.at(-1).action,'send_request_inbox');
+    assert.equal(calls.at(-1).router,forwardedPin);
+    assert.equal(calls.at(-1).inbox_duration,'one_day');
+    assert.deepEqual(calls.at(-1).additional,['first']);
+    assert.ok(!calls.at(-1).reviewed_until && !calls.at(-1).history_consent && !calls.at(-1).remember_router);
+    assert.deepEqual(newSharedInboxes(),[]);
+    assert.ok(!actionFor('Request a new inbox'));
+    Date.now=beforeDeadline;
+    el('link-directory').open=false;
+    searchFor('');
+  }
+  // Preserve sharing only for the exact inbox grants under review.
+  // Expanding a group must not opt an additional chat into reply copies.
+  {
+    const ids=['first','second','third'];
+    const profile={...resumeData,contacts:ids.map(contact=>({contact,history_shared:true})),
+      inboxes:ids,setup_groups:[ids],receive_groups:[ids],renewal_groups:[ids.slice(0,2)],
+      inbox_access:ids.map(contact=>({contact,established:true,expires_at:expiry,share_replies:contact!=='third'}))};
+    const warning=control('renewal-sharing');
+    const notices=()=>warning.children.map(node=>node.textContent).join(' ');
+    const keep=()=>warning.querySelector('button');
+    const duration=control('duration');
+    const change=value=>{duration.value=value;resetDeviceTextAction({target:duration});};
+    const open=async ()=>{
+      await reopen('link-resume',profile);
+      panel.open=true;
+      openDeviceText();
+      inboxGroups.children.flatMap(row=>row.children).find(b=>b.textContent==='Review renewal for 2 chats').click();
+    };
+    await open();
+    const before=calls.length;
+    assert.match(notices(),/Stop sharing · first, second/);
+    assert.equal(duration.value,'preview');
+    control('pass').value='temporary';
+    control('consent').checked=true;
+    keep().click();
+    assert.equal(duration.value,'preview_with_replies');
+    assert.ok(!control('consent').checked && !control('pass').value);
+    assert.match(notices(),/Keep sharing · first, second/);
+    const third=control('choices').querySelectorAll('input').find(box=>box.value==='third');
+    third.checked=true;
+    control('choices').change();
+    assert.equal(duration.value,'preview');
+    assert.deepEqual(additionalInboxes(),['second','third']);
+    assert.match(notices(),/Stop sharing · first, second.*Keep sharing off · third.*separately/);
+    assert.ok(!keep());
+    change('one_day_with_replies');
+    assert.match(notices(),/Ask to start sharing · third/);
+    third.checked=false;
+    control('choices').change();
+    change('one_day');
+    keep().click();
+    const access=linkedTextIdentity.inbox_access;
+    access[1]={...access[1],needs_reapproval:true};
+    control('router').value=forwardedPin;
+    resetDeviceTextAction({target:control('router')});
+    assert.equal(duration.value,'one_day_with_replies');
+    control('pass').value='temporary';
+    control('consent').checked=true;
+    await submit();
+    assert.equal(calls.length,before);
+    assert.match(control('status').textContent,/sharing changed/);
+    assert.equal(duration.value,'one_day');
+    assert.ok(!control('consent').checked && !control('pass').value && !keep());
+    assert.match(notices(),/Leave sharing off · second/);
+    await open();
+    change('day_with_setup');
+    keep().click();
+    assert.equal(duration.value,'day_with_setup_and_replies');
+    control('router').value=forwardedPin;
+    resetDeviceTextAction({target:control('router')});
+    assert.equal(calls.length,before+1);
+    control('pass').value='temporary';
+    control('consent').checked=true;
+    answer={requests:ids.slice(0,2).map(contact=>({contact,sent:true,expires_at:expiry+86400}))};
+    await submit();
+    assert.equal(calls.at(-1).inbox_duration,'day_with_setup_and_replies');
+    assert.deepEqual(calls.at(-1).additional,['second']);
+    assert.equal(warning.children.length,0);
+    await open();
+    choose('renew_inbox');
+    keep().click();
+    control('router').value=forwardedPin;
+    resetDeviceTextAction({target:control('router')});
+    assert.equal(duration.value,'preview_with_replies');
+    choose('receive_inbox');
+    assert.equal(warning.children.length,0);
+    assert.ok(!keepSharingReview);
+  }
+  // Private renewals need matching inbox keys but no history grants.
+  {
+    const ids=['first','second','draft','pending','other','waiting'];
+    const profile={...resumeData,lab_router:labPin,inboxes:ids,unopened_chats:{},
+      contacts:ids.map(contact=>({contact,history_shared:false})),
+      inbox_access:ids.map(contact=>({contact,established:contact!=='waiting',expires_at:expiry})),
+      receive_groups:[ids.slice(0,4)],renewal_groups:[],setup_groups:[],
+      pending_replies:[{contact:'draft',expires_at:expiry,reply_count:1,first_unsent:true}],
+      renewals:[{contact:'pending',expires_at:expiry}]};
+    const open=async(routers)=>{
+      await reopen('link-resume',{...profile,inbox_routers:routers || []});
+      panel.open=true;
+      openDeviceText();
+      inboxGroups.children.flatMap(row=>row.children).find(b=>/^Review private renewal for 2 chats/.test(b.textContent)).click();
+      assert.equal(control('action').value,'renew_inbox');
+      assert.equal(control('contact').value,'first');
+      assert.deepEqual(additionalInboxes(),['second']);
+      for(const id of ids.slice(2)) assert.ok(!selectExtra(id));
+      assert.ok(!routerGrants('renew_inbox',['first','other']));
+      assert.equal(routerGrants('renew_inbox',['first','second']).length,2);
+      assert.ok(!control('pass').value && !control('consent').checked);
+      assert.equal(control('router').value,'');
+      if(routers) return;
+      control('duration').value='one_day';
+      resetDeviceTextAction({target:control('duration')});
+      control('router').value=labPin;
+      resetDeviceTextAction({target:control('router')});
+    };
+    await open();
+    const before=calls.length;
+    linkedTextIdentity.inbox_access[1]={...linkedTextIdentity.inbox_access[1]};
+    await sendReview({});
+    assert.equal(calls.length,before);
+    assert.match(control('status').textContent,/selection changed/);
+    const first={contact:'first',router:labPin,expires_at:expiry};
+    const second={...first,contact:'second'};
+    const pick=()=>{
+      assert.equal(control('use-router').textContent,'Use matching inbox router');
+      assert.equal(control('router-saved').textContent,labPin);
+      useSavedRouter();
+      assert.equal(control('router').value,'');
+      control('pass').value='discard';
+      control('consent').checked=true;
+      useSavedRouter(true);
+      assert.equal(control('router').value,labPin);
+      assert.ok(!control('pass').value && !control('consent').checked);
+      control('duration').value='one_day';
+      resetDeviceTextAction({target:control('duration')});
+      assert.ok(pickedSetupRouter);
+    };
+    for(const routes of [[{...first,expires_at:expiry-1}], [{...first,contact:'other'}],
+        [first,{...second,router:labPin.replace('4567','4568')}],[{...first,router:labPin.replace('4567','4568')}]]) {
+      await open(routes);
+      assert.ok(!offeredSetupRouter && !control('router-saved').textContent);
+    }
+    await open([second]);
+    pick();
+    linkedTextIdentity.inbox_routers[0]={...second};
+    const beforeChange=calls.length;
+    await sendReview({});
+    assert.equal(calls.length,beforeChange);
+    assert.match(control('status').textContent,/saved router changed/);
+    assert.equal(control('router').value+control('pass').value,'');
+    await open([first,second]);
+    pick();
+    selectExtra('second').checked=false;
+    control('choices').dispatchEvent(new Event('change'));
+    assert.ok(!pickedSetupRouter && !control('router').value);
+    const requests=ids.slice(0,2).map((contact,i)=>({contact,expires_at:expiry+86400,
+      code:'WBG-DEVICE-TEXT-1:'+(i?'c':'d').repeat(1366),inbox_request_qrs:[['a'],['b'],['c'],['d']],
+      setup:{duration:'one_day',approve_by:expiry-20,needs_reapproval:false}}));
+    // A roster change must not force private inboxes onto a history route
+    // or include an unaffected chat, a draft or a pending renewal.
+    const pausedRows=el('link-paused-renewals');
+    const pausedCodes=async(overrides={})=>{
+      await reopen('link-resume',{...profile,
+        contacts:profile.contacts.map(chat=>({...chat,alias:'Bay'})),
+        inbox_access:profile.inbox_access.map(entry=>({...entry,share_replies:true,
+          needs_reapproval:entry.contact!=='other'})),
+        receive_groups:[ids],pending_replies:[...profile.pending_replies],...overrides});
+      panel.open=true;
+      openDeviceText();
+      el('link-new-status').lastElementChild.click();
+      return pausedRows.querySelector('article')?.querySelector('button');
+    };
+    assert.ok(!await pausedCodes({receive_groups:[]}));
+    // Looking up the last signed roster uses a separate local unlock. Never
+    // carry renewal consent through the dialog or publish a stale result.
+    {
+      const device='aa'.repeat(32), sibling='bb'.repeat(32), primary='cc'.repeat(32);
+      const roster={primary,revision:7,approved:[device,sibling]};
+      const view=el('reply-devices-list'), password=el('reply-devices-pass');
+      const check=async result=>{
+        answer=result;
+        password.value='local review';
+        await readReplyDevices({preventDefault(){}});
+        assert.equal(password.value,'');
+        assert.deepEqual(calls.at(-1),{action:'roster_show',passphrase:'local review'});
+      };
+      (await pausedCodes({device})).click();
+      assert.ok(!control('review-devices').classList.contains('hidden'));
+      control('router').value=labPin;
+      resetDeviceTextAction({target:control('router')});
+      control('pass').value='discard';
+      control('consent').checked=true;
+      const before=calls.length;
+      openReplyDevices();
+      assert.ok(devicesPrompt.open && !control('pass').value && !control('consent').checked);
+      await submit();
+      assert.equal(calls.length,before);
+      for(const approved of [[sibling],[device,device],[device,primary],[device,'bad']]){
+        await check({roster:{...roster,approved}});
+        assert.equal(view.children.length,0);
+        assert.match(el('reply-devices-status').textContent,/Could not verify/);
+      }
+      await check({roster});
+      assert.deepEqual(view.children.filter(row=>row.tag==='code').map(row=>row.textContent),[primary,device,sibling]);
+      assert.equal(view.children.filter(row=>row.textContent==='This device').length,1);
+      assert.ok(linkedBack());
+      assert.ok(!devicesPrompt.open && !view.children.length);
+      assert.equal(control('router').value,labPin);
+      assert.equal(control('contact').value,'first');
+      assert.deepEqual(additionalInboxes(),['second']);
+      assert.equal(control('duration').value,'preview');
+      assert.ok(!control('pass').value && !control('consent').checked);
+      openReplyDevices();
+      let resolve;
+      const delayed=check(new Promise(done=>{resolve=done}));
+      const request=deviceTextRequest;
+      pauseSharedInboxes();
+      assert.ok(request.signal.aborted && !devicesPrompt.open && !deviceTextRequest);
+      resolve({roster});
+      await delayed;
+      assert.equal(view.children.length,0);
+      choose('request_inbox');
+      assert.ok(control('review-devices').classList.contains('hidden'));
+      control('duration').value='one_day_with_replies';
+      resetDeviceTextAction({target:control('duration')});
+      assert.ok(!control('review-devices').classList.contains('hidden'));
+      openReplyDevices();
+      await check({roster});
+      assert.ok(devicesPrompt.open && view.children.length);
+      choose('receive_inbox');
+      assert.ok(!devicesPrompt.open && !view.children.length && control('review-devices').classList.contains('hidden'));
+      choose('send_request_inbox');
+      control('duration').value='one_day_with_replies';
+      resetDeviceTextAction({target:control('duration')});
+      openReplyDevices();
+      assert.ok(devicesPrompt.open);
+      password.value='discard';
+      clearDeviceText();
+      assert.ok(!devicesPrompt.open && !password.value && !view.children.length);
+    }
+    assert.ok(!await pausedCodes({inbox_routers:[first,{...second,router:labPin.replace('4567','4568')}]}));
+    searchFor('bay');
+    assert.ok(!pausedRows.children.length);
+    await pausedCodes();
+    searchFor('bay');
+    const privatePicker=pausedRows.querySelector('details');
+    assert.match(privatePicker.querySelector('summary').textContent,/Renew paused inboxes by code/);
+    assert.ok(!pausedRows.querySelector('article'));
+    privatePicker.open=true;
+    const privateMenu=privatePicker.querySelector('div'), privateChoices=privateMenu.querySelector('div');
+    const privateBoxes=privateChoices.querySelectorAll('input');
+    assert.deepEqual(privateBoxes.map(box=>box.value),['first','second']);
+    assert.ok(privateBoxes.every(box=>!box.checked));
+    privateBoxes[1].checked=true;
+    privateChoices.change();
+    privateMenu.querySelector('button').click();
+    assert.equal(control('action').value,'renew_inbox');
+    assert.equal(control('contact').value,'second');
+    assert.deepEqual(additionalInboxes(),[]);
+    assert.equal(control('duration').value,'preview');
+    assert.ok(!control('pass').value && !control('consent').checked && !control('router').value);
+    const privateButton=await pausedCodes();
+    assert.equal(privateButton?.textContent,'Review private renewal for 2 paused inboxes');
+    assert.deepEqual(pausedRows.querySelector('article').children.filter(node=>node.tag==='code')
+      .map(node=>node.textContent),['first','second']);
+    control('input').value='unfinished';
+    privateButton.click();
+    assert.equal(control('input').value,'unfinished');
+    assert.match(el('link-new-status').textContent,/open draft/);
+    control('input').value='';
+    linkedTextIdentity.inbox_access[1].needs_reapproval=false;
+    privateButton.click();
+    assert.match(el('link-new-status').textContent,/access changed/);
+    (await pausedCodes({contacts:[]})).click();
+    const resumeSharing=()=>control('renewal-sharing').querySelector('button');
+    resumeSharing().click();
+    assert.equal(control('duration').value,'preview_with_replies');
+    selectExtra('other').checked=true;
+    control('choices').change();
+    assert.equal(control('duration').value,'preview');
+    assert.ok(!resumeSharing());
+    for(const change of ['draft','unpaused','pin','name','history','roster','share','send']){
+      const button=await pausedCodes();
+      const count=calls.length;
+      control('duration').value='one_day_with_replies';
+      control('pass').value='discard';
+      control('consent').checked=true;
+      button.click();
+      assert.equal(control('action').value,'renew_inbox');
+      assert.equal(control('contact').value,'first');
+      assert.deepEqual(additionalInboxes(),['second']);
+      assert.equal(control('duration').value,'preview');
+      assert.equal(control('router').value+control('pass').value,'');
+      assert.ok(!control('consent').checked);
+      control('duration').value='one_day';
+      resetDeviceTextAction({target:control('duration')});
+      const sharing=resumeSharing();
+      assert.equal(sharing?.textContent,'Request sharing again for 24 hours');
+      const resuming=change==='roster' || change==='share';
+      if(resuming){
+        control('pass').value='discard';
+        control('consent').checked=true;
+        sharing.click();
+        assert.equal(control('duration').value,'one_day_with_replies');
+        assert.ok(!control('pass').value && !control('consent').checked);
+      }
+      control('router').value=labPin;
+      resetDeviceTextAction({target:control('router')});
+      assert.equal(calls.length,count);
+      if(change==='draft') linkedTextIdentity.pending_replies.push({...profile.pending_replies[0],contact:'first'});
+      if(change==='unpaused') linkedTextIdentity.inbox_access[0].needs_reapproval=false;
+      if(change==='pin') linkedTextIdentity.inbox_access[0].receiveGroup=['first','second'];
+      if(change==='name') linkedTextIdentity.contacts.find(chat=>chat.contact==='second').alias='Reef';
+      if(change==='history') linkedTextIdentity.contacts.find(chat=>chat.contact==='first').history_shared=true;
+      if(change==='roster') pauseSharedInboxes();
+      const duration=resuming?'one_day_with_replies':'one_day';
+      await sendReview({requests:requests.map(item=>({...item,setup:{...item.setup,duration}}))});
+      if(change==='send' || change==='share'){
+        assert.equal(calls.length,count+1);
+        assert.equal(calls.at(-1).action,'renew_inbox');
+        assert.equal(calls.at(-1).inbox_duration,duration);
+        assert.equal(calls.at(-1).contact,'first');
+        assert.deepEqual(calls.at(-1).additional,['second']);
+        assert.equal(control('messages').children.length,2);
+      }else if(change==='roster'){
+        assert.equal(calls.length,count);
+        assert.equal(control('duration').value,'one_day');
+        assert.match(control('status').textContent,/sharing changed/);
+      }else{
+        assert.equal(calls.length,count);
+        assert.match(control('status').textContent,/selection changed/);
+      }
+    }
+    el('link-directory').open=false;
+    // A search can narrow a router group, but it cannot merge addresses
+    // or silently replace a queued draft with a renewal.
+    const renew=el('link-search-renew');
+    const findRenewals=async(routers=[first,second])=>{
+      await reopen('link-resume',{...profile,inbox_routers:routers,
+        inboxes:['skip',...ids],receive_groups:[['skip',...ids.slice(0,4)]],
+        inbox_access:[{contact:'skip',established:true,expires_at:expiry},...profile.inbox_access.map(entry=>({...entry}))],
+        pending_replies:[...profile.pending_replies],
+        contacts:['skip',...ids].map(contact=>({contact,alias:'Pilot'}))});
+      el('link-directory').open=true;
+      searchFor('pil');
+    };
+    const selectRenewals=()=>{
+      assert.ok(!renew.open && !renew.classList.contains('hidden'));
+      renew.open=true;
+      const menu=renew.querySelector('div'), choices=menu.querySelector('div');
+      const boxes=choices.querySelectorAll('input');
+      assert.deepEqual(boxes.map(box=>box.value),['skip','first','second']);
+      assert.ok(boxes.every(box=>!box.checked));
+      assert.ok(choices.children.every(row=>row.querySelector('span').textContent.startsWith('Access ends ')));
+      for(const box of boxes.slice(1)) box.checked=true;
+      choices.change();
+      return menu.querySelector('button');
+    };
+    await findRenewals([first,{...second,router:labPin.replace('4567','4568')}]);
+    assert.ok(renew.classList.contains('hidden'));
+    await findRenewals();
+    const stale=selectRenewals();
+    searchFor('first');
+    stale.click();
+    assert.ok(!panel.open && renew.classList.contains('hidden'));
+    for(const change of ['draft','pause','filter','send']){
+      await findRenewals();
+      const count=calls.length;
+      selectRenewals().click();
+      openDeviceText(); panel.toggle();
+      assert.equal(control('action').value,'renew_inbox');
+      assert.equal(control('contact').value,'first');
+      assert.deepEqual(additionalInboxes(),['second']);
+      assert.equal(control('router').value+control('pass').value,'');
+      assert.ok(!control('consent').checked && !control('code').value);
+      pick();
+      assert.equal(calls.length,count);
+      if(change==='draft') linkedTextIdentity.pending_replies.push({...profile.pending_replies[0],contact:'second'});
+      if(change==='pause') linkedTextIdentity.inbox_access.find(row=>row.contact==='second').needs_reapproval=true;
+      if(change==='filter') searchFor('first');
+      await sendReview({requests});
+      if(change==='send'){
+        assert.equal(calls.length,count+1);
+        assert.equal(calls.at(-1).action,'renew_inbox');
+        assert.equal(calls.at(-1).contact,'first');
+        assert.deepEqual(calls.at(-1).additional,['second']);
+        assert.equal(control('messages').children.length,2);
+        assert.ok(renew.classList.contains('hidden'));
+      }else{
+        assert.equal(calls.length,count);
+        assert.match(control('status').textContent,/selection changed/);
+      }
+    }
+    for(const wrong of [{code:requests[0].code},{setup:{...requests[1].setup,approve_by:expiry-10}}]){
+      await open();
+      await sendReview({requests:[requests[0],{...requests[1],...wrong}]});
+      assert.match(control('status').textContent,/Reopen the link/);
+      assert.ok(!pendingRenewal('first') && !control('code').value);
+    }
+    await open([first,second]);
+    pick();
+    await sendReview({requests});
+    assert.equal(calls.at(-1).action,'renew_inbox');
+    assert.equal(calls.at(-1).router,labPin);
+    assert.deepEqual(calls.at(-1).additional,['second']);
+    assert.equal(calls.at(-1).inbox_duration,'one_day');
+    assert.ok(!calls.at(-1).reviewed_until && !calls.at(-1).history_consent);
+    assert.equal(linkedTextIdentity.inbox_access[0].expires_at,expiry);
+    assert.deepEqual(pendingRenewal('second').confirmationGroup,['first','second']);
+    const results=control('messages').children;
+    assert.equal(results.length,2);
+    results[0].querySelector('button').click();
+    assert.equal(control('code').value,requests[0].code);
+    control('qrs').children.find(b=>b.textContent==='Next contact').click();
+    assert.equal(control('code').value,requests[1].code);
+    assert.ok(control('qrs').querySelector('details'));
+    const clock=Date.now;
+    Date.now=()=>(expiry-20)*1000;
+    assert.ok(expireRequestCode(requestCodeExpiry));
+    assert.ok(!control('code').value && !control('qrs').children.length);
+    Date.now=clock;
+    control('reply-here').children.find(b=>b.textContent==='Review pending confirmations').click();
+    assert.equal(control('action').value,'fetch_inbox');
+    assert.deepEqual(additionalInboxes(),['second']);
+    // After a missed private setup, reopening the link must let the
+    // owner recover codes without treating a receive group as a batch.
+    const missedIds=['first','second'];
+    const waitingButtons=()=>el('link-waiting-inboxes').children.flatMap(row=>row.children).filter(node=>node.tag==='button');
+    const missedCodes=()=>waitingButtons()
+      .find(button=>button.textContent==='Review 2 private renewal codes');
+    const resumeMissed=async(overrides={})=>{
+      await reopen('link-resume',{device:'phone',account:'owner',inboxes:missedIds,
+        contacts:missedIds.map(contact=>({contact,alias:'Pilot'})),
+        lab_router:labPin,setup_checks:[missedIds],confirmation_groups:[missedIds],pending_replies:[],
+        inbox_access:[...missedIds].reverse().map(contact=>({contact,established:false,expires_at:expiry+81000,
+          setup:{kind:'requested',approve_by:1,shared_route:false,duration:'one_day'}})),
+        renewals:requests.map(({contact,expires_at,setup})=>({contact,expires_at,setup:{...setup}})),...overrides});
+      assert.equal(panel.open,false);
+      assert.equal(waitingButtons()[0].textContent,overrides.pending_replies?'Review confirmation':'Review 2 confirmations');
+      if (!overrides.confirmation_groups) assert.equal(showWaitingInboxes(),expiry-20);
+      return missedCodes();
+    };
+    assert.ok(!await resumeMissed({confirmation_groups:[]}));
+    assert.ok(!await resumeMissed({confirmation_groups:[['first'],['second']]}));
+    assert.ok(!await resumeMissed({pending_replies:[{contact:'second',expires_at:expiry}]}));
+    const singleCode=waitingButtons().find(b=>b.textContent==='Review private renewal code');
+    assert.ok(singleCode);
+    singleCode.click();
+    openDeviceText(); panel.toggle();
+    assert.equal(control('contact').value,'first');
+    assert.deepEqual(additionalInboxes(),[]);
+    assert.ok(control('duration').disabled && !control('consent').checked);
+    for (const changed of ['draft','expiry','replaced','ready']) {
+      const shortcut=await resumeMissed();
+      assert.ok(shortcut);
+      assert.deepEqual(el('link-waiting-inboxes').children[0].children
+        .filter(node=>node.tag==='code').map(node=>node.textContent),['second','first']);
+      const before=calls.length;
+      if(changed==='draft'){
+        control('input').value='held';
+        shortcut.click();
+        assert.equal(control('input').value,'held');
+        control('input').value='';
+        assert.ok(!panel.open && calls.length===before);
+        continue;
+      }
+      if(changed==='expiry'){
+        Date.now=()=>(expiry-20)*1000;
+        savedInboxDeadline();
+        shortcut.click();
+        Date.now=clock;
+        assert.ok(!panel.open && !missedCodes() && calls.length===before);
+        assert.equal(waitingButtons()[0].textContent,'Review 2 confirmations');
+        continue;
+      }
+      shortcut.click();
+      openDeviceText(); panel.toggle();
+      assert.equal(calls.length,before);
+      assert.equal(control('action').value,'renew_inbox');
+      assert.equal(control('contact').value,'first');
+      assert.deepEqual(additionalInboxes(),['second']);
+      assert.ok(control('duration').disabled && !control('consent').checked);
+      assert.equal(control('duration').value,'one_day');
+      assert.equal(control('pass').value+control('router').value+control('code').value,'');
+      control('router').value=labPin;
+      resetDeviceTextAction({target:control('router')});
+      if(changed==='replaced') linkedTextIdentity.renewals[1]={...linkedTextIdentity.renewals[1]};
+      await sendReview({requests});
+      if(changed==='replaced'){
+        assert.equal(calls.length,before);
+        assert.ok(!control('pass').value && !control('consent').checked);
+      }else{
+        assert.equal(calls.length,before+1);
+        assert.equal(calls.at(-1).reviewed_until,expiry-20);
+        assert.deepEqual(calls.at(-1).additional,['second']);
+        assert.equal(calls.at(-1).action,'renew_inbox');
+        assert.equal(control('messages').children.length,2);
+      }
+    }
+    // Private renewal codes can outlive the old inboxes. Equal deadlines
+    // never authorize combining separately requested groups.
+    const batch=['first','second','third'];
+    const recover=async(overrides={})=>{
+      await reopen('link-resume',{...profile,inboxes:[],inbox_access:[],contacts:[],
+        pending_replies:[],confirmation_groups:[batch],
+        renewals:[...batch,'other'].map(contact=>({contact,expires_at:requests[0].expires_at,
+          setup:{...requests[0].setup}})),...overrides});
+      panel.open=true;
+      openDeviceText();
+      return control('pending').children.flatMap(row=>row.children)
+        .find(b=>b.textContent==='Review 3 private renewal codes');
+    };
+    assert.ok(!await recover({confirmation_groups:[]}));
+    assert.ok(!await recover({confirmation_groups:[batch,['other','first']]}));
+    assert.ok(!await recover({pending_replies:[{contact:'third',expires_at:expiry,reply_count:1,first_unsent:true}]}));
+    for(const change of ['group','pause','deadline','wrong_response','subset','all']){
+      const button=await recover();
+      const n=calls.length;
+      assert.ok(button);
+      button.click();
+      assert.equal(control('action').value,'renew_inbox');
+      assert.equal(control('duration').value,'one_day');
+      assert.ok(control('duration').disabled && !control('consent').checked);
+      assert.equal(control('pass').value+control('router').value,'');
+      assert.deepEqual(additionalInboxes(),['second','third']);
+      assert.ok(!selectExtra('other'));
+      assert.equal(control('submit').textContent,'Get selected private codes');
+      assert.equal(routerGrants('renew_inbox',batch).length,3);
+      assert.ok(!routerGrants('renew_inbox',['first','other']));
+      if(change==='subset'){
+        selectExtra('third').checked=false;
+        control('choices').change();
+      }
+      control('router').value=labPin;
+      resetDeviceTextAction({target:control('router')});
+      assert.equal(calls.length,n);
+      const secondRequest=pendingRenewal('second');
+      if(change==='group') secondRequest.confirmationGroup=['first','second'];
+      if(change==='pause') secondRequest.setup.needs_reapproval=true;
+      if(change==='deadline') secondRequest.setup.approve_by--;
+      const all=[...requests,{...requests[0],contact:'third',code:'WBG-DEVICE-TEXT-1:'+'e'.repeat(1366)}];
+      const response=change==='subset'?requests:all;
+      await sendReview({requests:change==='wrong_response'?all.map(row=>({...row,expires_at:row.expires_at+1})):response});
+      if(['group','pause','deadline'].includes(change)){
+        assert.equal(calls.length,n);
+        assert.ok(!control('code').value);
+        continue;
+      }
+      assert.equal(calls.length,n+1);
+      assert.equal(calls.at(-1).action,'renew_inbox');
+      assert.equal(calls.at(-1).reviewed_until,requests[0].setup.approve_by);
+      assert.deepEqual(calls.at(-1).additional,change==='subset'?['second']:['second','third']);
+      assert.strictEqual(pendingRenewal('second'),secondRequest);
+      assert.strictEqual(pendingRenewal('first').confirmationGroup,pendingRenewal('third').confirmationGroup);
+      if(change==='wrong_response'){
+        assert.match(control('status').textContent,/Reopen the link/);
+        assert.ok(!control('code').value);
+      }else{
+        assert.equal(control('messages').children.length,response.length);
+        control('messages').children[0].querySelector('button').click();
+        assert.equal(control('code').value,requests[0].code);
+      }
+    }
+  }
+  // Routed renewal needs the original desktop and matching history grants.
+  // A receive group alone only proves that the inbox router keys match.
+  {
+    const ids=['first','second','third','draft','pending','other'];
+    const profile={...resumeData,lab_router:labPin,inboxes:ids,unopened_chats:{},
+      contacts:ids.slice().reverse().map(contact=>({contact,history_shared:true})),
+      inbox_access:ids.map(contact=>({contact,established:true,expires_at:expiry})),
+      setup_groups:[ids],receive_groups:[ids],renewal_groups:[ids.slice(0,5)],
+      pending_replies:[{contact:'draft',expires_at:expiry,reply_count:1,first_unsent:true}],
+      renewals:[{contact:'pending',expires_at:expiry}]};
+    const open=async data=>{
+      await reopen('link-resume',data);
+      panel.open=true;
+      openDeviceText();
+    };
+    const review=()=>inboxGroups.children.flatMap(row=>row.children).find(b=>/^Review renewal for/.test(b.textContent));
+    // The search picker must preserve the form's contact order and the
+    // original device's routing grants even when the names all match.
+    const routed=el('link-search-renew-routed');
+    const searchRenewals=async overrides=>{
+      await reopen('link-resume',{...profile,contacts:profile.contacts.map(chat=>({...chat,alias:'Bay'})),...overrides});
+      el('link-directory').open=true;
+      searchFor('bay');
+    };
+    for(const fields of [{renewal_groups:[]},{setup_groups:[]},
+        {setup_groups:[['first'],['second'],['third']]},
+        {renewal_groups:[['first'],['second'],['third']]},
+        {inbox_routers:[{contact:'first',router:pin,expires_at:expiry},
+          {contact:'second',router:labPin,expires_at:expiry}]}]){
+      await searchRenewals(fields);
+      assert.ok(routed.classList.contains('hidden'));
+    }
+    for(const change of ['search','desktop','grant','draft','pause','send']){
+      await searchRenewals();
+      const n=calls.length;
+      assert.ok(!routed.open && !routed.classList.contains('hidden'));
+      routed.open=true;
+      const menu=routed.querySelector('div'), choices=menu.querySelector('div');
+      const boxes=choices.querySelectorAll('input');
+      assert.deepEqual(boxes.map(box=>box.value),['third','second','first']);
+      assert.ok(boxes.every(box=>!box.checked));
+      boxes[0].checked=boxes[2].checked=true;
+      choices.change();
+      menu.querySelector('button').click();
+      openDeviceText(); panel.toggle();
+      assert.equal(control('action').value,'send_renewal_inbox');
+      assert.equal(control('contact').value,'third');
+      assert.deepEqual(additionalInboxes(),['first']);
+      assert.equal(control('duration').value,'preview');
+      assert.equal(control('router').value+control('pass').value,'');
+      assert.ok(!control('consent').checked && !control('remember').checked);
+      control('router').value=labPin;
+      resetDeviceTextAction({target:control('router')});
+      assert.equal(calls.length,n);
+      if(change==='search') searchFor('first');
+      if(change==='desktop') linkedTextIdentity.setup_groups=[['first'],['third']];
+      if(change==='grant') linkedTextIdentity.inbox_access[0].renewalGroup=['first','third'];
+      if(change==='draft') linkedTextIdentity.pending_replies=[{contact:'third',reply_count:1,first_unsent:true,expires_at:expiry}];
+      if(change==='pause') linkedTextIdentity.inbox_access[0].needs_reapproval=true;
+      await sendReview({requests:['third','first'].map(contact=>({contact,sent:true,expires_at:expiry+900}))});
+      if(change!=='send'){
+        assert.equal(calls.length,n);
+        assert.match(control('status').textContent,/selection changed/);
+      }else{
+        assert.equal(calls.length,n+1);
+        assert.equal(calls.at(-1).action,'send_renewal_inbox');
+        assert.equal(calls.at(-1).contact,'third');
+        assert.deepEqual(calls.at(-1).additional,['first']);
+        assert.ok(!calls.at(-1).background_consent && !calls.at(-1).history_consent);
+      }
+    }
+    el('link-directory').open=false;
+    // A roster change pauses a subset of the group. Keep healthy chats,
+    // queued replies and outstanding renewals out of the shortcut.
+    const paused=()=>({...profile,inbox_access:profile.inbox_access.map(item=>({...item,
+      share_replies:true,needs_reapproval:item.contact!=='second'}))});
+    const rows=el('link-paused-renewals');
+    const affected=async data=>{
+      await open(data);
+      el('link-new-status').lastElementChild.click();
+      return rows.querySelector('article')?.querySelector('button');
+    };
+    assert.ok(!await affected({...paused(),renewal_groups:[]}));
+    assert.ok(!await affected({...paused(),setup_groups:[]}));
+    assert.ok(!await affected({...paused(),inbox_routers:[
+      {contact:'first',router:pin,expires_at:expiry},{contact:'third',router:labPin,expires_at:expiry}]}));
+    const old=await affected(paused());
+    assert.equal(old.textContent,'Review renewal for 2 paused inboxes');
+    assert.deepEqual(rows.querySelector('article').children.filter(node=>node.tag==='code').map(node=>node.textContent),['third','first']);
+    searchFor('third');
+    assert.ok(!rows.children.length);
+    const count=calls.length;
+    old.click();
+    assert.equal(calls.length,count);
+    searchFor('');
+    linkedTextIdentity.inbox_access[0].needs_reapproval=false;
+    rows.querySelector('article').querySelector('button').click();
+    assert.match(el('link-new-status').textContent,/access changed/);
+    assert.equal(calls.length,count);
+    const preparePaused=async()=>{
+      const button=await affected(paused());
+      const before=calls.length;
+      control('duration').value='one_day_with_replies';
+      control('pass').value='old';
+      control('consent').checked=true;
+      button.click();
+      assert.equal(calls.length,before);
+      assert.equal(control('action').value,'send_renewal_inbox');
+      assert.equal(control('contact').value,'third');
+      assert.deepEqual(additionalInboxes(),['first']);
+      assert.equal(control('duration').value,'preview');
+      assert.equal(control('router').value+control('pass').value,'');
+      assert.ok(!control('consent').checked);
+      control('duration').value='one_day';
+      resetDeviceTextAction({target:control('duration')});
+      control('router').value=labPin;
+      resetDeviceTextAction({target:control('router')});
+      control('pass').value='temporary';
+      control('consent').checked=true;
+    };
+    await preparePaused();
+    linkedTextIdentity.inbox_access[0].needs_reapproval=false;
+    await submit();
+    assert.equal(calls.length,count+1);
+    assert.match(control('status').textContent,/selection changed/);
+    await preparePaused();
+    linkedTextIdentity.pending_replies=[...linkedTextIdentity.pending_replies,
+      {contact:'third',expires_at:expiry,reply_count:1,first_unsent:true}];
+    await submit();
+    assert.equal(calls.length,count+2);
+    assert.match(control('status').textContent,/selection changed/);
+    Object.assign(state,{pairedBrowser:true,deviceTextMode:'desktop_link'});
+    await preparePaused();
+    answer={requests:['third','first'].map(contact=>({contact,sent:true,expires_at:expiry+86400}))};
+    await submit();
+    assert.equal(calls.length,count+4);
+    assert.equal(calls.at(-1).action,'send_renewal_inbox');
+    assert.equal(calls.at(-1).contact,'third');
+    assert.deepEqual(calls.at(-1).additional,['first']);
+    assert.equal(calls.at(-1).inbox_duration,'one_day');
+    assert.ok(!calls.at(-1).history_consent && !calls.at(-1).background_consent);
+    assert.ok(!rows.children.length);
+    Object.assign(state,{pairedBrowser:false,deviceTextMode:'setup'});
+    // Choose two of three paused chats without renewing the intervening
+    // contact. Never reuse a review after the filter or device list changes.
+    for(const change of ['filter','roster','send']){
+      await affected({...paused(),contacts:profile.contacts.map(chat=>({...chat,alias:'Bay'})),
+        inbox_access:profile.inbox_access.map(item=>({...item,share_replies:true,needs_reapproval:true}))});
+      assert.ok(rows.querySelector('details') && rows.querySelector('article'));
+      searchFor('bay');
+      const picker=rows.querySelector('details');
+      assert.match(picker.querySelector('summary').textContent,/Renew paused inboxes through original device/);
+      assert.ok(!rows.querySelector('article'));
+      picker.open=true;
+      const menu=picker.querySelector('div'), choices=menu.querySelector('div');
+      const boxes=choices.querySelectorAll('input');
+      assert.deepEqual(boxes.map(box=>box.value),['third','second','first']);
+      assert.ok(boxes.every(box=>!box.checked));
+      boxes[0].checked=boxes[2].checked=true;
+      choices.change();
+      const n=calls.length;
+      menu.querySelector('button').click();
+      assert.equal(control('action').value,'send_renewal_inbox');
+      assert.equal(control('contact').value,'third');
+      assert.deepEqual(additionalInboxes(),['first']);
+      assert.equal(control('duration').value,'preview');
+      assert.ok(!control('pass').value && !control('consent').checked && !control('router').value);
+      control('router').value=labPin;
+      resetDeviceTextAction({target:control('router')});
+      assert.equal(calls.length,n);
+      if(change==='filter') searchFor('first');
+      if(change==='roster') pauseSharedInboxes();
+      await sendReview({requests:['third','first'].map(contact=>({contact,sent:true,expires_at:expiry+900}))});
+      if(change!=='send'){
+        assert.equal(calls.length,n);
+        assert.match(control('status').textContent,/selection changed/);
+      }else{
+        assert.equal(calls.length,n+1);
+        assert.equal(calls.at(-1).action,'send_renewal_inbox');
+        assert.equal(calls.at(-1).contact,'third');
+        assert.deepEqual(calls.at(-1).additional,['first']);
+        assert.equal(calls.at(-1).inbox_duration,'preview');
+      }
+    }
+    el('link-directory').open=false;
+    await open({...profile,renewal_groups:[]});
+    assert.ok(!review());
+    await open({...profile,setup_groups:[]});
+    assert.ok(!review());
+    const prepare=()=>{
+      assert.equal(review().textContent,'Review renewal for 3 chats');
+      review().click();
+      assert.equal(control('action').value,'send_renewal_inbox');
+      assert.equal(control('contact').value,'third');
+      assert.deepEqual(additionalInboxes(),['second','first']);
+      assert.equal(control('router').value+control('pass').value,'');
+      assert.ok(!control('consent').checked && !control('remember').checked);
+      control('duration').value='one_day';
+      resetDeviceTextAction({target:control('duration')});
+      control('router').value=labPin;
+      resetDeviceTextAction({target:control('router')});
+      control('pass').value='temporary';
+      control('consent').checked=true;
+    };
+    await open(profile);
+    const before=calls.length;
+    prepare();
+    const access=linkedTextIdentity.inbox_access;
+    access[1]={...access[1]};
+    await submit();
+    assert.equal(calls.length,before);
+    assert.match(control('status').textContent,/selection changed/);
+    await open(profile);
+    prepare();
+    linkedTextIdentity.pending_replies=[{contact:'first',expires_at:expiry,reply_count:1,first_unsent:true}];
+    await submit();
+    assert.equal(calls.length,before+1);
+    assert.match(control('status').textContent,/selection changed/);
+    await open(profile);
+    prepare();
+    assert.equal(calls.length,before+2);
+    answer={requests:['third','second','first'].map(contact=>({contact,sent:true,expires_at:expiry+86400}))};
+    await submit();
+    assert.equal(calls.at(-1).action,'send_renewal_inbox');
+    assert.equal(calls.at(-1).inbox_duration,'one_day');
+    assert.deepEqual(calls.at(-1).additional,['second','first']);
+    assert.ok(!calls.at(-1).history_consent && !calls.at(-1).remember_router && !calls.at(-1).background_consent);
+    assert.ok(!review());
+  }
+  // A private resume can group established inboxes without a saved
+  // address. Membership must come from the vault, never the lab pin.
+  {
+    const chats=['first','second','third','fourth','fifth','sixth','other'];
+    const access=chats.map(contact=>({contact,established:true,expires_at:expiry}));
+    const profile={...resumeData,lab_router:labPin,inboxes:chats,
+      contacts:chats.map(contact=>({contact,alias:'Pilot'})),inbox_access:access,
+      pending_replies:[{contact:'second',expires_at:expiry,reply_count:1,first_unsent:true}]};
+    const buttons=()=>inboxGroups.children.flatMap(row=>row.children.filter(b=>/^Receive only in/.test(b.textContent)));
+    const openGroup=async data=>{
+      await reopen('link-resume',data);
+      panel.open=true;
+      openDeviceText();
+    };
+    const backgroundShortcut=()=>inboxGroups.children.flatMap(row=>row.children)
+      .find(button=>button.textContent==='Review background checks');
+    const savedPair={...profile,inbox_routers:['first','second'].map(contact=>({contact,router:labPin,expires_at:expiry}))};
+    // Only the private vault can identify grants for the compiled pin.
+    // A matching alias, a receive group or the lab address alone cannot.
+    {
+      const reviews=()=>inboxGroups.children.flatMap(row=>row.children)
+        .filter(button=>button.textContent==='Review lab background checks');
+      const pair={...profile,lab_background_inboxes:['first','second']};
+      const agent=globalThis.navigator.userAgent;
+      const background=data=>reopen('link-resume-background',data);
+      const options=()=>el('link-receive-choices').children.map(row=>row.querySelector('button'));
+      globalThis.navigator.userAgent='WobbegongAndroidTest';
+      await openGroup(pair);
+      assert.equal(reviews().length,0);
+      assert.ok(el('link-background-option').classList.contains('hidden'));
+      const beforeBackground=calls.length;
+      await submitDeviceLink({preventDefault(){},currentTarget:{id:'link-start'},submitter:{id:'link-resume-background'}});
+      assert.equal(calls.length,beforeBackground);
+      globalThis.navigator.userAgent=agent;
+      await background({...pair,lab_background_inboxes:[]});
+      const fallback=options()[0];
+      assert.ok(!panel.open && fallback.focused);
+      assert.equal(fallback.textContent,'Review inboxes for new texts');
+      showRouterGroups();
+      fallback.click();
+      assert.ok(!panel.open && !linkedTextIdentity.showReceiveChoices);
+      options()[0].click();
+      assert.ok(!panel.open && linkedTextIdentity.showReceiveChoices && !linkedTextIdentity.showBackgroundChoices);
+      assert.ok(options().length>1 && options().every(button=>button.textContent==='Review 1 inbox'));
+      await background({account:'owner',device:'phone',lab_router:labPin,contacts:[]});
+      assert.ok(!panel.open && options().length===1);
+      options()[0].click();
+      openDeviceText();
+      panel.toggle();
+      assert.equal(control('action').value,'request_inbox');
+      assert.ok(!control('background').checked && !control('pass').value && !control('consent').checked);
+      await background({...pair,lab_background_inboxes:chats.slice(0,5),inbox_access:access.map(entry=>({...entry}))});
+      assert.ok(!panel.open);
+      assert.deepEqual(options().map(b=>b.textContent),['Review 4 inboxes','Review 1 inbox']);
+      const pick=individualInboxes();
+      pick.boxes[1].checked=pick.boxes[4].checked=true;
+      pick.rows.change();
+      pick.review.click();
+      openDeviceText();
+      panel.toggle();
+      assert.equal(control('action').value,'receive_inbox');
+      assert.equal(control('router').value,labPin);
+      assert.deepEqual([control('contact').value,...additionalInboxes()],['second','fifth']);
+      assert.deepEqual(control('background-choices').querySelectorAll('input:checked').map(box=>box.value),['second','fifth']);
+      assert.ok(!control('pass').value && !control('consent').checked);
+      await background({...pair,lab_background_inboxes:chats.slice(0,5),inbox_access:access.map(entry=>({...entry}))});
+      const oldChoice=options()[0];
+      linkedTextIdentity.inbox_access[0].expires_at=1;
+      showRouterGroups();
+      oldChoice.click();
+      assert.ok(!panel.open && options().length===1);
+      options()[0].click();
+      openDeviceText();
+      panel.toggle();
+      assert.equal(control('contact').value,'second');
+      assert.deepEqual(additionalInboxes(),['third','fourth','fifth']);
+      assert.ok(control('background').checked && !control('consent').checked);
+      await background({...pair,inbox_routers:savedPair.inbox_routers});
+      assert.ok(panel.open);
+      openDeviceText();
+      panel.toggle();
+      assert.equal(control('action').value,'receive_inbox');
+      assert.equal(control('router').value,labPin);
+      assert.equal(control('contact').value,'first');
+      assert.deepEqual(additionalInboxes(),['second']);
+      assert.ok(control('background').checked && !control('pass').value && !control('consent').checked);
+      assert.equal(calls.length,beforeBackground+5);
+      for(const call of calls.slice(beforeBackground)) assert.deepEqual(call,
+        {path:'/api/v1/android/resume-inboxes',body:{passphrase:'temporary'}});
+      // A short approval can end before Android runs the first job.
+      // Changing to a wait must never schedule work or send a queued reply.
+      const soon=Math.floor(Date.now()/1000)+900;
+      const shortReview=async ids=>{
+        await background({...pair,lab_background_inboxes:ids,
+          inbox_access:access.map(item=>({...item,expires_at:soon}))});
+        openDeviceText();
+        panel.toggle();
+        assert.ok(control('background').checked);
+        return control('background-short').querySelector('button');
+      };
+      const groupWait=await shortReview(['first','second']);
+      assert.match(groupWait.textContent,/30 seconds/);
+      control('background-choices').querySelectorAll('input')[0].checked=false;
+      control('background-choices').change();
+      groupWait.click();
+      assert.ok(!control('wait-for-text').checked && !control('background-short').children.length);
+      const replacedWait=await shortReview(['second']);
+      const second=linkedTextIdentity.inbox_access.findIndex(item=>item.contact==='second');
+      linkedTextIdentity.inbox_access[second]={...linkedTextIdentity.inbox_access[second]};
+      replacedWait.click();
+      assert.ok(!control('wait-for-text').checked && control('background').checked);
+      assert.match(control('status').textContent,/Selection or deadlines changed/);
+      const staleWait=await shortReview(['second']);
+      linkedTextIdentity.inbox_access.find(item=>item.contact==='second').expires_at=1;
+      staleWait.click();
+      assert.match(control('background-summary').textContent,/expired/);
+      assert.ok(!control('wait-for-text').checked && control('background').checked);
+      const waitHere=await shortReview(['second']);
+      assert.match(control('background-summary').textContent,/one approval expires/);
+      assert.ok(control('background-summary').textContent.includes(new Date(soon*1000).toLocaleString()));
+      assert.equal(control('background-choices').children.length,0);
+      const beforeWait=calls.length;
+      control('pass').value='old';
+      control('consent').checked=true;
+      waitHere.click();
+      assert.equal(calls.length,beforeWait);
+      assert.ok(control('wait-for-text').checked && control('wait-for-text').focused);
+      assert.ok(!control('background').checked && control('background-group').classList.contains('hidden'));
+      assert.ok(!control('pass').value && !control('consent').checked);
+      assert.equal(control('router').value,labPin);
+      control('pass').value='fresh';
+      control('consent').checked=true;
+      answer={checks:[{contact:'second',pending:true,expires_at:soon,can_reply:false}]};
+      await submit();
+      assert.equal(calls.length,beforeWait+1);
+      const waiting=calls.at(-1);
+      assert.equal(waiting.action,'receive_inbox');
+      assert.equal(waiting.contact,'second');
+      assert.ok(waiting.wait_for_text && !waiting.additional && !waiting.wait_for_setup &&
+        !waiting.background_consent && !waiting.background_contacts && !waiting.history_consent && !waiting.input);
+      await openGroup({...pair,inbox_access:access.map(item=>({...item,expires_at:1}))});
+      assert.equal(reviews().length,0);
+      await openGroup({...pair,contacts:profile.contacts.map(chat=>({...chat,history_shared:true})),
+        history_routers:pair.lab_background_inboxes.map(contact=>({contact,inbox_until:expiry,
+          router:labPin.replace(':4567',':4568')}))});
+      assert.equal(reviews().length,0);
+      await openGroup({...pair,lab_router:undefined});
+      assert.equal(reviews().length,0);
+      await openGroup({...profile,receive_groups:[chats.slice(0,3)]});
+      assert.equal(reviews().length,0);
+      await openGroup({...savedPair,lab_background_inboxes:pair.lab_background_inboxes});
+      assert.ok(backgroundShortcut() && !reviews().length);
+      await openGroup({...profile,lab_background_inboxes:chats.slice(0,5).reverse()});
+      assert.equal(reviews().length,2);
+      reviews()[0].click();
+      assert.equal(control('contact').value,'first');
+      assert.deepEqual(additionalInboxes(),['second','third','fourth']);
+      reviews()[1].click();
+      assert.equal(control('contact').value,'fifth');
+      assert.deepEqual(additionalInboxes(),[]);
+      await openGroup({...pair,inbox_routers:[{contact:'first',router:labPin.replace(':4567',':4568'),expires_at:expiry}]});
+      reviews()[0].click();
+      assert.equal(control('contact').value,'second');
+      assert.deepEqual(additionalInboxes(),[]);
+      await openGroup(pair);
+      const replaceGrant=()=>{
+        const entries=linkedTextIdentity.inbox_access;
+        entries[0]={...entries[0]};
+      };
+      const stale=reviews()[0];
+      replaceGrant();
+      stale.click();
+      assert.match(control('status').textContent,/Access changed/);
+      await openGroup(pair);
+      const before=calls.length;
+      reviews()[0].click();
+      replaceGrant();
+      control('pass').value='fresh';
+      control('consent').checked=true;
+      await submit();
+      assert.equal(calls.length,before);
+      assert.match(control('status').textContent,/selection changed/);
+      await openGroup({...pair,inbox_routers:savedPair.inbox_routers.slice(0,1)});
+      control('pass').value='old';
+      control('consent').checked=true;
+      const count=calls.length;
+      reviews()[0].click();
+      assert.equal(calls.length,count);
+      assert.equal(control('action').value,'receive_inbox');
+      assert.equal(control('router').value,labPin);
+      assert.ok(!control('pass').value && !control('consent').checked && !control('remember').checked);
+      assert.ok(control('background').checked && !control('wait-for-text').checked);
+      const boxes=control('background-choices').querySelectorAll('input');
+      assert.deepEqual(boxes.map(box=>box.value),['first','second']);
+      boxes[0].checked=false;
+      control('pass').value='fresh';
+      control('consent').checked=true;
+      answer={checks:[{contact:'first',pending:false,expires_at:expiry,can_reply:true},
+        {contact:'second',pending:true,expires_at:expiry,can_reply:false}],background_offered:1};
+      await submit();
+      assert.equal(calls.length,count+1);
+      const request=calls.at(-1);
+      assert.equal(request.action,'receive_inbox');
+      assert.deepEqual(request.background_contacts,['second']);
+      assert.ok(request.background_consent && !request.remember_router && !request.history_consent && !request.input);
+      // The second chat has a queued draft, the third was only checked
+      // in the foreground. A failed first chat must not broaden a retry.
+      const healthy=contact=>({contact,established:true,received:1,expires_at:expiry,
+        pending:contact==='second',can_reply:contact!=='second'});
+      const retryReady=()=>control('reply-here').children.find(button=>
+        button.textContent==='Review background checks for 1 ready inbox');
+      for(const action of ['receive_inbox','check_inbox']){
+        await openGroup({...profile,lab_background_inboxes:chats.slice(0,3)});
+        reviews()[0].click();
+        if(action==='check_inbox'){
+          choose(action);
+          selectExtra('second').checked=selectExtra('third').checked=true;
+          control('choices').change();
+          control('router').value=labPin;
+          resetDeviceTextAction({target:control('router')});
+          control('background').checked=true;
+          control('background').change();
+        }
+        const selected=control('background-choices').querySelectorAll('input');
+        assert.deepEqual(selected.map(box=>box.value),chats.slice(0,3));
+        selected[2].checked=false;
+        control('background-choices').change();
+        const beforeMixed=calls.length;
+        await sendReview({checks:[{contact:'first',failed:true},healthy('second'),healthy('third')],
+          background_unavailable:true});
+        assert.equal(calls.at(-1).action,action);
+        assert.deepEqual(calls.at(-1).background_contacts,['first','second']);
+        assert.match(control('status').textContent,/Background checks stayed off/);
+        retryReady().click();
+        assert.equal(calls.length,beforeMixed+1);
+        assert.equal(control('action').value,'receive_inbox');
+        assert.equal(control('contact').value,'second');
+        assert.deepEqual(additionalInboxes(),[]);
+        assert.equal(control('single-display').value,'summary');
+        assert.ok(control('background').checked && !control('pass').value && !control('consent').checked);
+        if(action==='receive_inbox'){
+          linkedTextIdentity.labInboxRoutes=null;
+          await sendReview({});
+          assert.equal(calls.length,beforeMixed+1);
+          assert.match(control('status').textContent,/selection changed/);
+        }else{
+          await sendReview({...healthy('second'),summary_only:true});
+          assert.equal(calls.length,beforeMixed+2);
+          const retry=calls.at(-1);
+          assert.ok(retry.action==='receive_inbox' && retry.contact==='second' && retry.background_consent &&
+            !retry.additional && !retry.history_consent && !retry.input && !retry.queue_after);
+        }
+      }
+    }
+    await openGroup({...savedPair,lab_router:undefined});
+    assert.ok(!backgroundShortcut());
+    await openGroup({...savedPair,inbox_access:access.map(item=>({...item}))});
+    const oldSchedule=backgroundShortcut();
+    assert.ok(oldSchedule);
+    linkedTextIdentity.inbox_access.find(item=>item.contact==='second').needs_reapproval=true;
+    const beforeScheduleReview=calls.length;
+    oldSchedule.click();
+    assert.ok(!backgroundShortcut());
+    assert.equal(calls.length,beforeScheduleReview);
+    await openGroup(savedPair);
+    control('pass').value='old';
+    control('consent').checked=true;
+    const beforePrompt=calls.length;
+    backgroundShortcut().click();
+    assert.equal(calls.length,beforePrompt);
+    assert.equal(control('action').value,'receive_inbox');
+    assert.equal(control('router').value,labPin);
+    assert.ok(control('background').checked && !control('wait-for-text').checked);
+    assert.ok(!control('consent').checked && !control('pass').value);
+    const selected=control('background-choices').querySelectorAll('input');
+    assert.deepEqual(selected.map(box=>box.value),['first','second']);
+    selected[0].checked=false;
+    control('consent').checked=true;
+    control('pass').value='fresh';
+    answer={checks:[{contact:'first',pending:false,expires_at:expiry,can_reply:true},
+      {contact:'second',pending:true,expires_at:expiry,can_reply:false}],background_offered:1};
+    await submit();
+    assert.equal(calls.length,beforePrompt+1);
+    assert.equal(calls.at(-1).action,'receive_inbox');
+    assert.equal(calls.at(-1).background_consent,true);
+    assert.deepEqual(calls.at(-1).background_contacts,['second']);
+    assert.ok(!calls.at(-1).wait_for_text && !calls.at(-1).history_consent && !calls.at(-1).input);
+    await openGroup(profile);
+    assert.deepEqual(buttons(),[]);
+    // Setup adds IDs newest first, while access records arrive in
+    // request order. Check each one separately without saving a router.
+    await openGroup({...profile,lab_router:undefined,inboxes:[],inbox_access:[],pending_replies:[]});
+    const checkNow=async (id,router,extra={})=>{
+      choose('receive_inbox');
+      control('contact').value=id;
+      resetDeviceTextAction();
+      control('router').value=router;
+      control('pass').value='temporary';
+      control('consent').checked=true;
+      answer={messages:[],received:0,established:true,expires_at:expiry,can_reply:true,pending:false,...extra};
+      await submit();
+      assert.equal(calls.at(-1).action,'receive_inbox');
+      assert.equal(calls.at(-1).contact,id);
+      assert.ok(!calls.at(-1).remember_router);
+    };
+    const freshGrant={inbox:{state:'waiting',expires_at:expiry}};
+    for(const id of chats.slice(0,5)) applyInboxWindow(id,freshGrant);
+    const firstCheck=calls.length;
+    await checkNow('first',forwardedPin);
+    await checkNow('second',forwardedPin.replace('#a','#b'));
+    await checkNow('third',forwardedPin,{established:false,can_reply:false});
+    await checkNow('fourth',forwardedPin,{wait_interrupted:true});
+    await checkNow('fifth',forwardedPin,{failed:true});
+    assert.deepEqual(buttons(),[]);
+    await checkNow('third',forwardedPin.replace(':4567',':4568'));
+    assert.deepEqual(buttons().map(b=>b.textContent),['Receive only in 2 chats']);
+    const firstPair=buttons()[0];
+    await checkNow('fourth',forwardedPin);
+    assert.equal(calls.length,firstCheck+7);
+    assert.deepEqual(buttons().map(b=>b.textContent),['Receive only in 3 chats']);
+    assert.deepEqual(linkedTextIdentity.inbox_routers,[]);
+    assert.ok(!JSON.stringify(linkedTextIdentity).includes(forwardedPin.split('#')[1]));
+    firstPair.click();
+    assert.equal(control('contact').value,'fourth');
+    buttons()[0].click();
+    assert.equal(control('contact').value,'fourth');
+    assert.deepEqual(additionalInboxes(),['third','first']);
+    assert.equal(control('router').value+control('pass').value,'');
+    assert.ok(!control('consent').checked && !control('remember').checked);
+    assert.equal(calls.length,firstCheck+7);
+    control('router').value=forwardedPin;
+    control('pass').value='fresh';
+    control('consent').checked=true;
+    answer={checks:['fourth','third','first'].map(contact=>({contact,received:0,
+      established:true,expires_at:expiry,can_reply:true,pending:false}))};
+    await submit();
+    assert.deepEqual(calls.at(-1).additional,['third','first']);
+    buttons()[0].click();
+    applyInboxWindow('third',freshGrant);
+    control('router').value=forwardedPin;
+    control('pass').value='fresh';
+    control('consent').checked=true;
+    await submit();
+    assert.equal(calls.length,firstCheck+8);
+    assert.match(control('status').textContent,/selection changed/);
+    await openGroup(profile);
+    assert.deepEqual(buttons(),[]);
+    await checkNow('fourth',labPin);
+    assert.deepEqual(buttons(),[]);
+    // A verified saved address can join a new inbox without contacting
+    // the earlier chat. No other chat inherits the address or a send.
+    {
+      const restored=()=>({...profile,lab_router:undefined,inboxes:['first','second'],
+        contacts:[{contact:'first',history_shared:true},{contact:'second'}],
+        inbox_access:access.slice(0,2).map(item=>({...item})),
+        pending_replies:[]});
+      const saved={contact:'first',router:forwardedPin,expires_at:expiry};
+      const history={contact:'first',router:forwardedPin,inbox_until:expiry};
+      for(const hints of [{inbox_routers:[saved]},{history_routers:[history]}]){
+        await openGroup({...restored(),...hints});
+        applyInboxWindow('third',freshGrant);
+        const n=calls.length;
+        await checkNow('third',forwardedPin);
+        assert.deepEqual(buttons().map(b=>b.textContent),['Receive only in 2 chats']);
+        assert.ok(!calls.at(-1).additional);
+        buttons()[0].click();
+        assert.equal(control('action').value,'receive_inbox');
+        assert.equal(control('contact').value,'third');
+        assert.deepEqual(additionalInboxes(),['first']);
+        assert.equal(control('router').value+control('pass').value,'');
+        assert.ok(!control('consent').checked && !control('remember').checked && !control('sync').checked);
+        assert.equal(calls.length,n+1);
+        assert.ok(!liveInboxRouter(linkedTextIdentity,'third'));
+      }
+      for(const denied of [
+        {inbox_routers:[{...saved,expires_at:expiry+1}]},
+        {inbox_routers:[{...saved,expires_at:1}]},
+        {inbox_routers:[{...saved,router:forwardedPin.replace(':4567',':4568')}]},
+        {inbox_routers:[{...saved,router:forwardedPin.replace('#a','#b')}]},
+        {history_routers:[{...history,inbox_until:expiry+1}]},
+        {inbox_routers:[saved],renewals:[{contact:'first',expires_at:expiry+60}]},
+        {receive_groups:[['first','second']],inbox_routers:[saved,
+          {...saved,contact:'second',router:forwardedPin.replace(':4567',':4568')}]}
+      ]){
+        await openGroup({...restored(),...denied});
+        applyInboxWindow('third',freshGrant);
+        await checkNow('third',forwardedPin);
+        assert.deepEqual(buttons(),[]);
+      }
+      await openGroup({...restored(),receive_groups:[['first','second']],inbox_routers:[saved],
+        pending_replies:profile.pending_replies});
+      const oldGroup=buttons()[0];
+      applyInboxWindow('third',freshGrant);
+      await checkNow('third',forwardedPin);
+      oldGroup.click();
+      assert.deepEqual(additionalInboxes(),[]);
+      assert.deepEqual(buttons().map(b=>b.textContent),['Receive only in 3 chats']);
+      buttons()[0].click();
+      assert.equal(control('action').value,'receive_inbox');
+      assert.deepEqual(additionalInboxes(),['first','second']);
+      assert.deepEqual(linkedTextIdentity.pending_replies.map(item=>item.contact),['second']);
+    }
+    // A private directory match can restore a group after the first
+    // successful setup check. No extra traffic or saved address is needed.
+    const resumedSetup=()=>({...profile,lab_router:undefined,inboxes:['third','second','first'],
+      receive_groups:[['first','second']],setup_receive_sources:{third:'first'},
+      inbox_access:[...access.slice(0,2),{contact:'third',expires_at:expiry,established:false,
+        setup:{kind:'requested',duration:'preview',approve_by:expiry,shared_route:false}}]});
+    for(const client of ['android','desktop']){
+      Object.assign(state,{pairedBrowser:client==='desktop',deviceTextMode:client==='desktop'?'desktop_link':'setup'});
+      const directory=resumedSetup();
+      await openGroup(directory);
+      const before=calls.length;
+      assert.deepEqual(buttons().map(b=>b.textContent),['Receive only in 2 chats']);
+      await checkNow('third',forwardedPin,{established:false,can_reply:false});
+      assert.deepEqual(buttons().map(b=>b.textContent),['Receive only in 2 chats']);
+      const old=buttons()[0];
+      await checkNow('third',forwardedPin);
+      assert.equal(calls.length,before+2);
+      assert.ok(!calls.at(-1).additional);
+      assert.deepEqual(buttons().map(b=>b.textContent),['Receive only in 3 chats']);
+      old.click();
+      assert.deepEqual(additionalInboxes(),[]);
+      buttons()[0].click();
+      assert.equal(control('contact').value,'third');
+      assert.deepEqual(additionalInboxes(),['second','first']);
+      assert.equal(control('router').value+control('pass').value,'');
+      assert.ok(!control('consent').checked && !control('background').checked && !control('remember').checked);
+      assert.equal(calls.length,before+2);
+      assert.deepEqual(linkedTextIdentity.pending_replies.map(item=>item.contact),['second']);
+      assert.ok(!directory.inbox_access.some(item=>item.receiveGroup));
+      await openGroup(directory);
+      assert.deepEqual(buttons().map(b=>b.textContent),['Receive only in 2 chats']);
+    }
+    Object.assign(state,{pairedBrowser:false,deviceTextMode:'setup'});
+    for(const change of ['source','waiting','paused','expired','failed','interrupted','conflict','changed_window']){
+      await openGroup(resumedSetup());
+      const grants=linkedTextIdentity.inbox_access;
+      if(change==='source') grants[0]={...grants[0]};
+      if(change==='waiting') grants[2]={...grants[2]};
+      if(change==='paused') grants[0].needs_reapproval=true;
+      if(change==='expired') grants[0].expires_at=1;
+      if(change==='conflict') linkedTextIdentity.inbox_routers=[{contact:'second',expires_at:expiry,
+        router:forwardedPin.replace(':4567',':4568')}];
+      await checkNow('third',forwardedPin,{failed:change==='failed',wait_interrupted:change==='interrupted',
+        expires_at:change==='changed_window'?expiry+1:expiry});
+      assert.ok(!linkedTextIdentity.inbox_access.find(row=>row.contact==='third').receiveGroup?.includes('first'),change);
+    }
+    await openGroup({...profile,lab_background_inboxes:['first']});
+    await checkNow('fourth',labPin);
+    assert.deepEqual(buttons().map(b=>b.textContent),['Receive only in 2 chats']);
+    // Without a vault match or saved address the earlier group still
+    // needs a fresh check of one member before a new inbox can join it.
+    await openGroup({...profile,receive_groups:[['first','second']],
+      renewals:[{contact:'third',expires_at:expiry+900}]});
+    await checkNow('fourth',labPin);
+    assert.equal(buttons()[0].textContent,'Receive only in 2 chats');
+    await checkNow('first',labPin);
+    assert.deepEqual(buttons().map(b=>b.textContent),['Receive only in 3 chats']);
+    choose('fetch_inbox');
+    control('contact').value='third';
+    resetDeviceTextAction();
+    control('router').value=labPin;
+    control('after-renewal').checked=true;
+    control('pass').value='temporary';
+    control('consent').checked=true;
+    answer={accepted:true,inbox:{state:'ready',expires_at:expiry+900},received:0};
+    await submit();
+    assert.ok(calls.at(-1).receive_after_renewal);
+    assert.deepEqual(buttons().map(b=>b.textContent),['Receive only in 4 chats']);
+    buttons()[0].click();
+    assert.equal(control('contact').value,'third');
+    assert.deepEqual(additionalInboxes(),['first','second','fourth']);
+    assert.equal(control('router').value+control('pass').value,'');
+    const grouped={...profile,receive_groups:[chats.slice(0,6)]};
+    await openGroup(grouped);
+    assert.deepEqual(buttons().map(button=>button.textContent),['Receive only in 4 chats','Receive only in 2 chats']);
+    const stale=buttons()[0];
+    const beforeGroup=calls.length;
+    linkedTextIdentity.renewals=[{contact:'third',expires_at:expiry}];
+    stale.click();
+    assert.match(el('link-new-status').textContent,/Inbox access changed/);
+    assert.equal(calls.length,beforeGroup);
+    linkedTextIdentity.renewals=[];
+    showSavedInboxes();
+    const prepareGroup=()=>{
+      control('router').value='old';
+      control('pass').value='old';
+      for(const id of ['consent','remember','background','sync']) control(id).checked=true;
+      buttons()[0].click();
+      assert.equal(control('action').value,'receive_inbox');
+      assert.equal(control('contact').value,'first');
+      assert.deepEqual(additionalInboxes(),['second','third','fourth']);
+      assert.equal(control('pass').value+control('router').value,'');
+      assert.ok(!control('use-lab-router').classList.contains('hidden'));
+      assert.ok(!control('scan-row').classList.contains('hidden'));
+      for(const id of ['consent','remember','background','sync']) assert.ok(!control(id).checked);
+      control('router').value=labPin;
+      resetDeviceTextAction({target:control('router')});
+      control('pass').value='fresh';
+      control('consent').checked=true;
+      assert.equal(calls.length,beforeGroup);
+    };
+    prepareGroup();
+    linkedTextIdentity.inbox_access[1]={...linkedTextIdentity.inbox_access[1]};
+    await submit();
+    assert.match(control('status').textContent,/selection changed/);
+    assert.equal(control('pass').value+control('router').value,'');
+    assert.ok(!control('consent').checked);
+    prepareGroup();
+    Date.now=()=>expiry*1000;
+    await submit();
+    Date.now=beforeDeadline;
+    assert.equal(calls.length,beforeGroup);
+    assert.deepEqual(buttons(),[]);
+    showSavedInboxes();
+    prepareGroup();
+    answer={checks:chats.slice(0,4).map(contact=>({contact,expires_at:expiry,established:true,
+      received:1,pending:contact==='second',can_reply:contact!=='second'}))};
+    await submit();
+    assert.equal(calls.length,beforeGroup+1);
+    const request=calls.at(-1);
+    assert.equal(request.action,'receive_inbox');
+    assert.equal(request.contact,'first');
+    assert.deepEqual(request.additional,['second','third','fourth']);
+    assert.ok(!request.history_consent && !request.background_consent && !request.remember_router);
+    assert.deepEqual(linkedTextIdentity.pending_replies.map(item=>item.contact),['second']);
+    assert.equal(buttons().length,2);
+    const nextBatch=()=>control('reply-here').children.find(b=>/^Review (next|last).*Receive only/.test(b.textContent));
+    assert.equal(nextBatch().textContent,'Review next 2 inboxes · Receive only');
+    const completed=answer;
+    control('pass').value='old';
+    for(const id of ['consent','remember','background','sync','read-activity']) control(id).checked=true;
+    nextBatch().click();
+    assert.equal(control('contact').value,'fifth');
+    assert.deepEqual(additionalInboxes(),['sixth']);
+    assert.equal(control('router').value+control('pass').value,'');
+    for(const id of ['consent','remember','background','sync','read-activity']) assert.ok(!control(id).checked);
+    assert.equal(calls.length,beforeGroup+1);
+    const confirmBatch=async result=>{
+      control('router').value=labPin;
+      resetDeviceTextAction({target:control('router')});
+      control('pass').value='fresh';
+      control('consent').checked=true;
+      answer=result;
+      await submit();
+    };
+    linkedTextIdentity.renewals=[{contact:'sixth',expires_at:expiry}];
+    await confirmBatch(completed);
+    assert.match(control('status').textContent,/selection changed/);
+    assert.equal(calls.length,beforeGroup+1);
+    const five={...profile,receive_groups:[chats.slice(0,5)]};
+    await openGroup(five);
+    assert.deepEqual(buttons().map(b=>b.textContent),['Receive only in 4 chats','Receive only in 1 chat']);
+    buttons()[1].click();
+    assert.equal(control('contact').value,'fifth');
+    assert.equal(control('single-display').value,'summary');
+    buttons()[0].click();
+    await confirmBatch(completed);
+    assert.equal(nextBatch().textContent,'Review last inbox · Receive only');
+    nextBatch().click();
+    assert.equal(control('contact').value,'fifth');
+    assert.deepEqual(additionalInboxes(),[]);
+    assert.equal(control('single-display').value,'summary');
+    await confirmBatch({established:true,expires_at:expiry,summary_only:true,received:1,can_reply:true});
+    assert.equal(calls.at(-1).action,'receive_inbox');
+    assert.equal(calls.at(-1).contact,'fifth');
+    assert.ok(calls.at(-1).summary_only && !calls.at(-1).additional);
+    assert.ok(!nextBatch());
+    // Three saved addresses and two missing ones used to leave neither
+    // list large enough to start a four-inbox review.
+    const routes=['first','third','fourth'].map(contact=>({contact,router:labPin,expires_at:expiry}));
+    await openGroup({...five,inbox_routers:routes});
+    assert.deepEqual(buttons().map(b=>b.textContent),['Receive only in 4 chats']);
+    const chooseMixed=()=>{
+      buttons()[0].click();
+      assert.equal(control('contact').value,'first');
+      assert.deepEqual(additionalInboxes(),['second','third','fifth']);
+      assert.equal(control('router').value+control('pass').value,'');
+      assert.ok(!control('consent').checked && !control('remember').checked);
+      assert.equal(control('router-saved').textContent,labPin);
+      assert.equal(control('use-router').textContent,'Use matching inbox router');
+    };
+    chooseMixed();
+    const beforeSplit=calls.length;
+    linkedTextIdentity.inbox_routers[1]={...routes[1]};
+    await confirmBatch(completed);
+    assert.equal(calls.length,beforeSplit);
+    assert.match(control('status').textContent,/selection changed/);
+    chooseMixed();
+    await confirmBatch({checks:[...completed.checks.slice(0,3),{...completed.checks[3],contact:'fifth'}]});
+    assert.match(control('status').textContent,/4 of 5 inboxes checked on this router/);
+    assert.equal(nextBatch().textContent,'Review last inbox · Receive only');
+    nextBatch().click();
+    assert.equal(control('contact').value,'fourth');
+    assert.equal(control('router').value,labPin);
+    assert.equal(control('single-display').value,'summary');
+    assert.equal(control('pass').value,'');
+    assert.ok(!control('consent').checked);
+    await confirmBatch({...completed.checks[3],summary_only:true});
+    assert.match(control('status').textContent,/5 of 5 inboxes checked on this router/);
+    assert.ok(!nextBatch());
+    assert.deepEqual(calls.slice(beforeSplit).map(req=>[req.contact,...(req.additional||[])]),
+      [['first','second','third','fifth'],['fourth']]);
+    assert.ok(calls.slice(beforeSplit).every(req=>req.action==='receive_inbox' && !req.remember_router));
+    assert.deepEqual(linkedTextIdentity.pending_replies.map(item=>item.contact),['second']);
+    await openGroup({...five,inbox_routers:routes.map((r,i)=>i===2?{...r,router:pin}:r)});
+    assert.deepEqual(buttons().map(b=>b.textContent),['Receive only in 2 chats']);
+    buttons()[0].click();
+    assert.deepEqual([control('contact').value,...additionalInboxes()],['second','fifth']);
+    // A fifth inbox with a different saved address, or one that
+    // started renewing during the check, must not appear as complete.
+    await openGroup({...five,inbox_routers:[{...routes[0],contact:'fifth',router:pin}]});
+    buttons()[0].click();
+    await confirmBatch(completed);
+    assert.match(control('status').textContent,/4 of 5 inboxes checked.*different saved address/);
+    assert.ok(!nextBatch());
+    await openGroup(five);
+    buttons()[0].click();
+    linkedTextIdentity.renewals=[{contact:'fifth',expires_at:expiry}];
+    await confirmBatch(completed);
+    assert.match(control('status').textContent,/4 of 5 inboxes checked.*Access changed/);
+    assert.ok(!nextBatch());
+    // A partial read must offer recovery first. A replacement route or
+    // approval invalidates even a previously rendered continuation.
+    await openGroup(grouped);
+    buttons()[0].click();
+    const gap={checks:[completed.checks[0],{contact:'second',failed:true},
+      {...completed.checks[2],wait_interrupted:true},completed.checks[3]]};
+    const reviewGaps=(ids)=>{
+      const before=calls.length;
+      assert.ok(!nextBatch());
+      const reviews=control('reply-here').children.filter(b=>/^Recheck .*Receive only/.test(b.textContent));
+      assert.equal(reviews.length,1);
+      reviews[0].click();
+      assert.equal(calls.length,before);
+      assert.equal(control('action').value,'receive_inbox');
+      assert.deepEqual([control('contact').value,...additionalInboxes()],ids);
+      assert.equal(control('router').value,labPin);
+      assert.equal(control('pass').value,'');
+      for(const id of ['consent','remember','background','sync','wait-for-text','read-activity']) assert.ok(!control(id).checked);
+    };
+    const beforeRecovery=calls.length;
+    await confirmBatch(gap);
+    assert.match(control('status').textContent,/2 of 6 inboxes checked on this router/);
+    reviewGaps(['second','third']);
+    await confirmBatch({checks:[{...completed.checks[1],wait_interrupted:true},completed.checks[2]]});
+    assert.match(control('status').textContent,/3 of 6 inboxes checked on this router/);
+    reviewGaps(['second']);
+    await confirmBatch({...completed.checks[1],summary_only:true});
+    assert.match(control('status').textContent,/4 of 6 inboxes checked on this router/);
+    assert.deepEqual(calls.slice(beforeRecovery).map(req=>[req.contact,...(req.additional||[])]),
+      [chats.slice(0,4),['second','third'],['second']]);
+    assert.ok(calls.slice(beforeRecovery).every(req=>req.action==='receive_inbox' && !req.history_consent &&
+      !req.background_consent && !req.queue_after && !req.input));
+    assert.ok(calls.at(-1).summary_only);
+    assert.deepEqual(linkedTextIdentity.pending_replies.map(entry=>entry.contact),['second']);
+    nextBatch().click();
+    assert.equal(control('contact').value,'fifth');
+    assert.deepEqual(additionalInboxes(),['sixth']);
+    assert.equal(control('router').value+control('pass').value,'');
+    assert.ok(!control('consent').checked);
+    buttons()[0].click();
+    await confirmBatch(gap);
+    reviewGaps(['second','third']);
+    const beforeSwap=calls.length;
+    linkedTextIdentity.inbox_access[1]={...linkedTextIdentity.inbox_access[1]};
+    await confirmBatch(completed);
+    assert.equal(calls.length,beforeSwap);
+    assert.match(control('status').textContent,/selection changed/);
+    buttons()[0].click();
+    await confirmBatch(completed);
+    const staleBatch=nextBatch();
+    linkedTextIdentity.inbox_routers=[{contact:'fifth',router:pin,expires_at:expiry}];
+    staleBatch.click();
+    assert.equal(control('contact').value,'first');
+    assert.match(control('status').textContent,/Inbox access changed/);
+    // Walk nine inboxes, including two with saved addresses, without
+    // selecting the unrelated tenth chat or returning to the first four.
+    const nine=[...chats.slice(0,6),'seventh','eighth','ninth'];
+    const ten=[...nine,'other'];
+    const nineProfile={...profile,contacts:ten.map(contact=>({contact})),inboxes:ten,
+      inbox_access:ten.map(contact=>({contact,established:true,expires_at:expiry})),
+      receive_groups:[nine],inbox_routers:['second','ninth'].map(contact=>({contact,router:labPin,expires_at:expiry}))};
+    await openGroup(nineProfile);
+    buttons()[0].click();
+    const receiveFour=async ids=>{
+      assert.deepEqual([control('contact').value,...additionalInboxes()],ids);
+      assert.equal(control('router').value+control('pass').value,'');
+      assert.ok(!control('consent').checked);
+      const count=calls.length;
+      await confirmBatch({checks:ids.map(contact=>({contact,expires_at:expiry,established:true,
+        received:0,pending:contact==='second',can_reply:contact!=='second'}))});
+      assert.equal(calls.length,count+1);
+      assert.equal(calls.at(-1).action,'receive_inbox');
+    };
+    await receiveFour(['first','third','fourth','fifth']);
+    nextBatch().click();
+    await receiveFour(['second','sixth','seventh','eighth']);
+    nextBatch().click();
+    assert.equal(control('contact').value,'ninth');
+    assert.equal(control('router').value,labPin);
+    assert.equal(control('single-display').value,'summary');
+    assert.deepEqual(additionalInboxes(),[]);
+    const beforeExpiry=calls.length;
+    control('pass').value='fresh';
+    control('consent').checked=true;
+    Date.now=()=>expiry*1000;
+    await submit();
+    Date.now=beforeDeadline;
+    assert.equal(calls.length,beforeExpiry);
+    assert.match(control('status').textContent,/selection changed/);
+    assert.equal(control('pass').value+control('router').value,'');
+    await openGroup({...grouped,lab_router:undefined,inbox_routers:[{contact:'first',router:pin,expires_at:expiry}],
+      renewals:[{contact:'third',expires_at:expiry}]});
+    assert.equal(buttons().length,1);
+    buttons()[0].click();
+    assert.equal(control('contact').value,'second');
+    assert.deepEqual(additionalInboxes(),['fourth','fifth','sixth']);
+    assert.equal(control('router').value,'');
+    assert.ok(control('use-lab-router').classList.contains('hidden'));
+    assert.ok(!control('scan-row').classList.contains('hidden'));
+    // Saving one address offers an explicit choice only for a verified receive group.
+    const firstRoute={contact:'first',router:labPin,expires_at:expiry};
+    const mixed={...profile,receive_groups:[['first','second']],inbox_routers:[firstRoute]};
+    await openGroup({...mixed,receive_groups:[['first','second','third']],
+      inbox_routers:[firstRoute,{...firstRoute,contact:'third',router:labPin.replace(':4567',':4568')}]});
+    assert.deepEqual(buttons(),[]);
+    assert.ok(!matchingSetupRouter(['first','second','third'],'receive_inbox'));
+    assert.ok(!matchingSetupRouter(['first','other'],'receive_inbox'));
+    assert.ok(!matchingSetupRouter(['second','other'],'receive_inbox'));
+    await openGroup(mixed);
+    assert.equal(matchingSetupRouter(['second','first'],'receive_inbox').router,labPin);
+    for(const action of ['check_inbox','reply_inbox','send_renewal_inbox','sync_history'])
+      assert.ok(!matchingSetupRouter(['first','second'],action));
+    const beforeMixed=calls.length;
+    const pickMixed=()=>{
+      assert.equal(buttons().length,1);
+      control('router').value=labPin;
+      control('pass').value='old';
+      control('consent').checked=true;
+      buttons()[0].click();
+      assert.equal(control('contact').value,'first');
+      assert.deepEqual(additionalInboxes(),['second']);
+      assert.equal(control('pass').value+control('router').value,'');
+      assert.ok(!control('remembered').classList.contains('hidden'));
+      assert.ok(!control('setup-source').classList.contains('hidden'));
+      assert.equal(control('router-saved').textContent,labPin);
+      assert.ok(control('use-router').focused);
+      assert.ok(!control('consent').checked);
+      useSavedRouter();
+      assert.equal(control('router').value,'');
+      control('pass').value='old';
+      for(const id of ['consent','remember','background','sync','read-activity']) control(id).checked=true;
+      useSavedRouter(true);
+      assert.equal(control('router').value,labPin);
+      assert.equal(control('pass').value,'');
+      for(const id of ['consent','remember','background','sync','read-activity']) assert.ok(!control(id).checked);
+      control('pass').value='fresh';
+      control('consent').checked=true;
+      assert.equal(calls.length,beforeMixed);
+    };
+    pickMixed();
+    Date.now=()=>expiry*1000;
+    await submit();
+    Date.now=beforeDeadline;
+    assert.equal(calls.length,beforeMixed);
+    assert.equal(control('pass').value+control('router').value,'');
+    showSavedInboxes();
+    pickMixed();
+    linkedTextIdentity.inbox_routers[0]={...firstRoute};
+    await submit();
+    assert.match(control('status').textContent,/selection changed/);
+    pickMixed();
+    linkedTextIdentity.inbox_routers.push({...firstRoute,contact:'second'});
+    await submit();
+    assert.equal(calls.length,beforeMixed);
+    assert.deepEqual(buttons(),[]);
+    linkedTextIdentity.inbox_routers.pop();
+    showSavedInboxes();
+    pickMixed();
+    answer={checks:chats.slice(0,2).map(contact=>({contact,expires_at:expiry,established:true,
+      received:1,pending:contact==='second',can_reply:contact!=='second'}))};
+    await submit();
+    assert.equal(calls.length,beforeMixed+1);
+    assert.equal(calls.at(-1).action,'receive_inbox');
+    assert.equal(calls.at(-1).router,labPin);
+    assert.deepEqual(calls.at(-1).additional,['second']);
+    assert.ok(!calls.at(-1).remember_router && !calls.at(-1).background_consent && !calls.at(-1).history_consent);
+    assert.deepEqual(linkedTextIdentity.inbox_routers.map(item=>item.contact),['first']);
+    assert.deepEqual(linkedTextIdentity.pending_replies.map(item=>item.contact),['second']);
+    // A manual desktop selection has no group button to guard the choice.
+    Object.assign(state,{pairedBrowser:true,deviceTextMode:'desktop_link'});
+    await openGroup({...mixed,lab_router:undefined,inbox_routers:[{...firstRoute,router:pin}]});
+    choose('receive_inbox');
+    control('saved').value='second';
+    changeLinkedRecipient({target:control('saved')});
+    selectExtra('first').checked=true;
+    showSavedRouter();
+    assert.equal(control('router-saved').textContent,pin);
+    linkedTextIdentity.inbox_routers[0]={...linkedTextIdentity.inbox_routers[0]};
+    useSavedRouter(true);
+    assert.equal(control('router').value,'');
+    useSavedRouter(true);
+    assert.equal(control('router').value,pin);
+    control('pass').value='fresh';
+    control('consent').checked=true;
+    const beforeManual=calls.length;
+    linkedTextIdentity.inbox_access[0]={...linkedTextIdentity.inbox_access[0]};
+    await submit();
+    assert.equal(calls.length,beforeManual);
+    assert.match(control('status').textContent,/Review Saved inboxes/);
+    assert.equal(control('router').value+control('pass').value,'');
+    assert.ok(!control('consent').checked);
+    // A verified history shortcut still takes precedence on a private desktop.
+    await openGroup({...grouped,contacts:chats.map(contact=>({contact,history_shared:true})),
+      history_routers:chats.slice(0,2).map(contact=>({contact,router:pin,inbox_until:expiry}))});
+    assert.ok(matchingSetupRouter(['first','second'],'receive_inbox'));
+    assert.equal(buttons().length,1);
+    buttons()[0].click();
+    assert.equal(control('contact').value,'third');
+    assert.deepEqual(additionalInboxes(),['fourth','fifth','sixth']);
+    assert.ok(control('use-lab-router').classList.contains('hidden'));
+    assert.ok(control('scan-row').classList.contains('hidden'));
+    Object.assign(state,{pairedBrowser:false,deviceTextMode:'setup'});
+  }
   // Reopen with only the shared history address saved. A queued reply and
   // a different inbox pin must both stay out of the renewal selection.
   {
@@ -6552,8 +13423,9 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
     assert.ok(!control('consent').checked && !control('pass').value && !control('router').value);
     // An established chat can borrow its own matching history address
     // for a fresh draft. A queue or changed approval must stop that send.
-    const composeFirst=async (page=false)=>{
-      await reopen('link-resume',active);
+    const composeFirst=async (page=false,savedInbox=false)=>{
+      await reopen('link-resume',savedInbox ? {...active,inbox_routers:[
+        {contact:'first',router:pin,expires_at:expiry}]} : active);
       if(page){
         const history={...oldPage,contact:'first'};
         panel.open=false;
@@ -6573,16 +13445,18 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
       assert.equal(control('action').value,'reply_inbox');
       assert.equal(control('contact').value,'first');
       assert.equal(control('router').value,'');
-      assert.equal(control('use-router').textContent,'Use matching history router');
+      assert.equal(control('use-router').textContent,savedInbox?'Use saved router':'Use matching history router');
       assert.ok(!matchingSetupRouter(['first','second'],'reply_inbox'));
       assert.ok(!matchingSetupRouter(['draft'],'reply_inbox'));
       assert.ok(!matchingSetupRouter(['different'],'reply_inbox'));
       assert.ok(!matchingSetupRouter(['first'],'check_inbox'));
       control('input').value='draft for first';
       editDeviceTextInput();
+      const beforePick=calls.length;
       control('pass').value='stale';
       for(const id of ['consent','remember','wait-after-reply','background-after-reply']) control(id).checked=true;
       control('use-router').click();
+      assert.equal(calls.length,beforePick);
       assert.equal(control('router').value,pin);
       assert.equal(control('input').value,'draft for first');
       assert.equal(control('thread-messages').children.length,page?1:0);
@@ -6592,6 +13466,282 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
       control('pass').value='fresh';
       control('consent').checked=true;
     };
+    await composeFirst(true,true);
+    // A phone with no address can save, review and change a local draft.
+    // The form must require a router again before any network action.
+    await reopen('link-resume',{...active,history_routers:[],inbox_routers:[]});
+    panel.open=true;
+    openDeviceText();
+    searchFor('first');
+    actionFor('Write a message').click();
+    assert.equal(control('router').value,'');
+    assert.ok(control('router').required);
+    control('input').value='draft without an address';
+    control('later').checked=true;
+    chooseReplyTiming();
+    assert.ok(!control('router').required);
+    const localStep=async (expected,result)=>{
+      assert.ok(!control('router').required && !control('router').value);
+      control('pass').value='fresh';
+      control('consent').checked=true;
+      const before=calls.length;
+      answer=result;
+      await submit();
+      assert.equal(calls.length,before+1);
+      assert.equal(calls.at(-1).action,expected);
+      assert.equal(calls.at(-1).router,'');
+      assert.equal(calls.at(-1).reviewed_until,expiry);
+      assert.ok(calls.at(-1).inbox_consent && !calls.at(-1).remember_router && !calls.at(-1).background_consent);
+      assert.ok(!control('pass').value && !control('consent').checked);
+    };
+    const draftOnly={pending:true,expires_at:expiry,reply_count:1,queue_after:revision,
+      first_unsent:true,can_reply:false,established:true};
+    const offlineActions=()=>control('reply-here').children.map(b=>b.textContent);
+    await localStep('stage_inbox',{...draftOnly,queued_locally:true,messages:[]});
+    assert.ok(control('router').required);
+    assert.deepEqual(offlineActions(),['Queue another reply','View queued replies']);
+    control('reply-here').lastElementChild.click();
+    await localStep('review_queue_inbox',{...draftOnly,reviewed_replies:['draft without an address']});
+    assert.deepEqual(control('reply-here').children.map(item=>item.querySelector('summary')?.textContent||item.textContent),
+      ['Queue another reply','Enter router for these replies']);
+    control('messages').children[0].children.find(b=>b.textContent==='Edit reply').click();
+    control('input').value='corrected draft';
+    await localStep('edit_queued_inbox',{...draftOnly,edited:true,reviewed_replies:['corrected draft']});
+    assert.equal(calls.at(-1).queue_after,revision);
+    assert.equal(calls.at(-1).edit_position,0);
+    control('reply-here').children[0].click();
+    control('input').value='second draft';
+    await localStep('queue_inbox',{...draftOnly,queued_locally:true,reply_count:2,messages:[]});
+    assert.equal(calls.at(-1).queue_after,revision);
+    assert.ok(control('router').required);
+    control('reply-here').lastElementChild.click();
+    const beforeExpiredQueue=calls.length;
+    linkedTextIdentity.inbox_access.find(item=>item.contact==='first').expires_at=1;
+    control('pass').value='old';
+    control('consent').checked=true;
+    await submit();
+    assert.equal(calls.length,beforeExpiredQueue);
+    assert.ok(!control('pass').value && !control('consent').checked);
+    // A verified Lab inbox can open one chat directly. Choosing to save
+    // a draft must still use the blank-address local operation.
+    {
+      const lab={...active,lab_router:labPin,lab_background_inboxes:['first'],history_routers:[],inbox_routers:[]};
+      const openChat=async (page=false,wait=false)=>{
+        await reopen('link-resume',lab);
+        const count=calls.length;
+        if(page){
+          const history={...oldPage,contact:'first'};
+          panel.open=false;
+          el('history-target').open=true;
+          el('history-saved').value='first';
+          showLinkedHistory(history,50);
+          showSavedInbox({history,history_shared:true,inbox:{state:'ready',expires_at:expiry}});
+          el('history-inbox').children.find(b=>b.textContent===(wait?'Wait for texts':'Reply from this device')).click();
+          openDeviceText();
+          panel.toggle();
+          assert.equal(control('thread-messages').children[0].children[1].textContent,'oldest');
+        }else{
+          panel.open=true;
+          openDeviceText();
+          searchFor('second');
+          assert.ok(!actionFor('Wait for texts') && actionFor('Receive only'));
+          searchFor('first');
+          actionFor(wait?'Wait for texts':'Write a message').click();
+        }
+        assert.equal(calls.length,count);
+        assert.equal(control('contact').value,'first');
+        assert.equal(control('router').value,labPin);
+        assert.equal(control('action').value,wait?'receive_inbox':'reply_inbox');
+        assert.equal(control('wait-for-text').checked,wait);
+        assert.deepEqual(additionalInboxes(),[]);
+        assert.equal(control('pass').value,'');
+        for(const id of ['consent','remember','background','sync','later']) assert.ok(!control(id).checked);
+      };
+      const send=async result=>{
+        control('pass').value='fresh';
+        control('consent').checked=true;
+        answer=result;
+        await submit();
+      };
+      const delivered={messages:[],received:0,established:true,delivered:true,pending:false,
+        can_reply:true,expires_at:expiry};
+      // A single chat must never inherit another chat's receipt selection,
+      // retry the submitted head or release the draft behind it.
+      for(const mode of ['page','directory','saved','changed','route']){
+        const pending={contact:'first',expires_at:expiry,reply_count:2,first_unsent:false};
+        const saved=mode==='saved';
+        await reopen('link-resume',{...lab,receive_groups:[ids],
+          inbox_routers:saved?[{contact:'first',expires_at:expiry,router:pin}]:[],
+          pending_replies:[pending,{...pending,contact:'second'},...lab.pending_replies]});
+        const label='Check for receipt · Receive only';
+        const count=calls.length;
+        if(mode==='page'){
+          const history={...oldPage,contact:'first'};
+          panel.open=false;
+          el('history-target').open=true;
+          el('history-saved').value='first';
+          showLinkedHistory(history,50);
+          const show=reply_count=>showSavedInbox({history,inbox:{...pending,state:'pending',reply_count}});
+          show(1);
+          assert.ok(!el('history-inbox').children.some(b=>b.textContent===label));
+          show(2);
+          el('history-inbox').children.find(b=>b.textContent===label).click();
+          openDeviceText();
+          panel.toggle();
+        }else{
+          panel.open=true;
+          openDeviceText();
+          searchFor('draft');
+          assert.ok(!actionFor(label) && actionFor('Receive only'));
+          searchFor('first');
+          control('pass').value='old';
+          control('consent').checked=true;
+          actionFor(label).click();
+        }
+        assert.equal(calls.length,count);
+        assert.equal(control('action').value,'receive_inbox');
+        assert.equal(control('contact').value,'first');
+        assert.equal(control('router').value,saved?pin:labPin);
+        assert.equal(control('single-display').value,'summary');
+        assert.deepEqual(additionalInboxes(),[]);
+        assert.ok(!control('pass').value && !control('consent').checked);
+        if(mode==='changed') linkedTextIdentity.pending_replies[0].first_unsent=true;
+        if(mode==='route') linkedTextIdentity.labRouter=pin;
+        await send({received:0,established:true,pending:true,can_reply:false,expires_at:expiry,
+          first_unsent:true,reply_count:1,confirmed_replies:1,summary_only:true});
+        if(mode==='changed'||mode==='route'){
+          assert.equal(calls.length,count);
+          assert.ok(!control('pass').value && !control('consent').checked);
+          assert.match(control('status').textContent,/selection changed/);
+        }else{
+          assert.equal(calls.length,count+1);
+          const request=calls.at(-1);
+          assert.equal(request.action,'receive_inbox');
+          assert.ok(request.summary_only && !request.additional && !request.background_consent && !request.history_consent);
+          assert.ok(linkedTextIdentity.pending_replies.find(item=>item.contact==='first').first_unsent);
+          assert.equal(linkedTextIdentity.pending_replies.find(item=>item.contact==='second').reply_count,2);
+        }
+      }
+      await openChat(true);
+      control('input').value='reply beside saved page';
+      editDeviceTextInput();
+      // Reading new activity replaces the inbox grant. A verified check
+      // may refresh this chat's route, never the prior consent to send.
+      const beforeRead=calls.length;
+      control('pass').value='old';
+      control('consent').checked=true;
+      control('check-draft').click();
+      assert.ok(el('reply-activity').open);
+      el('reply-activity-pass').value='receive';
+      el('reply-activity-consent').checked=true;
+      answer={...delivered,delivered:false,received:1,contacts:[{contact:'first',history_shared:true}],
+        opened:{contact:'first',offset:0,older:false,messages:[{body:'new text'}],new_positions:[0]}};
+      await el('reply-activity-form').submit({preventDefault(){}});
+      assert.equal(calls.length,beforeRead+1);
+      assert.equal(calls.at(-1).action,'receive_inbox');
+      assert.ok(!calls.at(-1).input && !calls.at(-1).background_consent);
+      assert.equal(control('thread-messages').children[0].children[1].textContent,'new text');
+      assert.equal(control('input').value,'reply beside saved page');
+      assert.ok(!control('pass').value && !control('consent').checked);
+      await send(delivered);
+      const sent=calls.at(-1);
+      assert.equal(sent.action,'reply_inbox');
+      assert.equal(sent.router,labPin);
+      assert.equal(sent.contact,'first');
+      assert.equal(sent.input,'reply beside saved page');
+      assert.ok(!sent.additional && !sent.history_consent && !sent.remember_router && !sent.background_consent);
+      assert.deepEqual(linkedTextIdentity.inbox_routers,[]);
+      searchFor('first');
+      assert.ok(actionFor('Wait for texts'));
+      await openChat(true,true);
+      await send({...delivered,delivered:false});
+      const received=calls.at(-1);
+      assert.equal(received.action,'receive_inbox');
+      assert.ok(received.wait_for_text && !received.additional && !received.background_consent && !received.input);
+      assert.equal(received.router,labPin);
+      searchFor('first');
+      actionFor('Write a message').click();
+      assert.equal(control('router').value,labPin);
+      control('input').value='offline only';
+      editDeviceTextInput();
+      for(const later of [true,false,true]){
+        control('pass').value='old';
+        control('consent').checked=true;
+        control('later').checked=later;
+        chooseReplyTiming();
+        assert.equal(control('router').value,later?'':labPin);
+        assert.ok(!control('check-draft').classList.contains('hidden'));
+        assert.equal(control('input').value,'offline only');
+        assert.ok(!control('pass').value && !control('consent').checked);
+      }
+      const beforeOfflineRead=calls.length;
+      control('check-draft').click();
+      assert.equal(el('reply-activity-router').textContent,labPin);
+      el('reply-activity-pass').value='receive';
+      el('reply-activity-consent').checked=true;
+      answer={...delivered,delivered:false,received:1,contacts:[{contact:'first',history_shared:true}],
+        opened:{contact:'first',offset:0,older:false,messages:[{body:'arrived while offline'}],new_positions:[0]}};
+      await el('reply-activity-form').submit({preventDefault(){}});
+      assert.equal(calls.length,beforeOfflineRead+1);
+      assert.equal(calls.at(-1).action,'receive_inbox');
+      assert.equal(calls.at(-1).router,labPin);
+      assert.ok(!calls.at(-1).input && !calls.at(-1).remember_router && !calls.at(-1).background_consent);
+      assert.equal(control('thread-messages').children[0].children[1].textContent,'arrived while offline');
+      assert.ok(control('later').checked && !control('pass').value && !control('consent').checked);
+      await localStep('stage_inbox',{...draftOnly,queued_locally:true,messages:[]});
+      assert.equal(calls.at(-1).input,'offline only');
+      for(const change of ['grant','pending','pin','saved','expired']){
+        await openChat(false,change==='pin');
+        const count=calls.length;
+        if(change!=='pin') control('input').value='hold this text';
+        if(change==='grant') linkedTextIdentity.inbox_access[0]={...linkedTextIdentity.inbox_access[0]};
+        if(change==='pending') linkedTextIdentity.pending_replies=[{contact:'first',expires_at:expiry}];
+        if(change==='pin') linkedTextIdentity.labRouter=pin;
+        if(change==='saved') linkedTextIdentity.inbox_routers=[{contact:'first',router:pin,expires_at:expiry}];
+        if(change==='expired') Date.now=()=>expiry*1000;
+        await send(delivered);
+        Date.now=beforeDeadline;
+        assert.equal(calls.length,count);
+        assert.ok(!control('pass').value && !control('consent').checked && !control('router').value);
+        if(change!=='pin') assert.equal(control('input').value,'hold this text');
+        assert.match(control('status').textContent,/Nothing was sent or queued/);
+      }
+    }
+    // With no saved address, picking the Android Lab pin keeps this a
+    // local queue operation. The camera shortcut stays unavailable.
+    await reopen('link-resume',{...active,lab_router:labPin,history_routers:[],inbox_routers:[]});
+    panel.open=true;
+    openDeviceText();
+    searchFor('first');
+    actionFor('Write a message').click();
+    assert.equal(control('router').value,'');
+    control('input').value='offline draft';
+    control('later').checked=true;
+    chooseReplyTiming();
+    assert.ok(!control('use-lab-router').classList.contains('hidden'));
+    assert.ok(control('scan-row').classList.contains('hidden'));
+    const beforeLabQueue=calls.length;
+    control('pass').value='old';
+    control('consent').checked=true;
+    control('router').value=labPin;
+    resetDeviceTextAction({target:control('router')});
+    assert.ok(control('later').checked && !control('consent').checked && !control('pass').value);
+    assert.equal(control('input').value,'offline draft');
+    assert.equal(calls.length,beforeLabQueue);
+    control('pass').value='fresh';
+    control('consent').checked=true;
+    answer={messages:[],pending:true,queued_locally:true,expires_at:expiry,reply_count:1,queue_after:revision,
+      first_unsent:true,can_reply:false,established:true};
+    await submit();
+    assert.equal(calls.length,beforeLabQueue+1);
+    assert.equal(calls.at(-1).action,'stage_inbox');
+    assert.equal(calls.at(-1).router,labPin);
+    assert.equal(calls.at(-1).input,'offline draft');
+    assert.ok(!calls.at(-1).remember_router && !calls.at(-1).background_consent);
+    control('router').value='';
+    choose('review_queue_inbox');
+    assert.ok(!control('use-lab-router').classList.contains('hidden'));
+    assert.ok(control('scan-row').classList.contains('hidden'));
     await composeFirst();
     const beforePaused=calls.length;
     linkedTextIdentity.inbox_access[0].needs_reapproval=true;
@@ -6699,6 +13849,8 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
       control('reply-here').children.find(b=>b.textContent===(unsent?'Review send':'Review retry')).click();
       assert.equal(control('action').value,'check_inbox');
       assert.equal(control('submit').textContent,unsent?'Send reviewed replies':'Retry reviewed replies');
+      assert.ok(!control('wait-after-reply-row').classList.contains('hidden'));
+      assert.ok(!control('wait-after-reply').checked);
       assert.ok(!control('pass').value && !control('consent').checked);
       assert.equal(calls.length,before);
       assert.equal(control('thread-messages').children.length,2);
@@ -6711,7 +13863,12 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
       return before;
     };
     const cancelCount=await prepareSend();
+    control('wait-after-reply').checked=true;
+    chooseReplyTiming();
+    assert.equal(control('submit').textContent,'Send reviewed replies and wait');
+    assert.ok(!control('pass').value && !control('consent').checked);
     control('reply-here').children.find(b=>b.textContent==='Keep queued').click();
+    assert.ok(!control('wait-after-reply').checked);
     assert.equal(calls.length,cancelCount);
     assert.equal(control('action').value,'review_queue_inbox');
     assert.equal(control('thread-messages').children.length,0);
@@ -6736,13 +13893,21 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
     assert.equal(control('action').value,'review_queue_inbox');
     assert.match(control('status').textContent,/may already have arrived/);
     assert.ok(!control('pass').value && !control('consent').checked);
-    const sendCount=await prepareSend();
+    const sendCount=await prepareSend(false);
+    control('wait-after-reply').checked=true;
+    chooseReplyTiming();
+    assert.equal(control('submit').textContent,'Retry reviewed replies and wait');
+    assert.match(control('consent-label').textContent,/all deliveries are confirmed/);
+    control('pass').value='fresh';
+    control('consent').checked=true;
     answer={pending:false,can_reply:true,delivered:true,expires_at:expiry,received:0,messages:[]};
     await submit();
     assert.equal(calls.length,sendCount+1);
     const confirmed=calls.at(-1);
     assert.equal(confirmed.action,'check_inbox');
     assert.equal(confirmed.queue_after,revision);
+    assert.equal(confirmed.wait_after_reply,true);
+    assert.ok(!control('wait-after-reply').checked);
     assert.equal(confirmed.contact,'first');
     assert.equal(confirmed.router,pin);
     assert.equal(confirmed.input,'');
@@ -6750,6 +13915,194 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
     assert.equal(replyQueue,null);
     assert.equal(control('thread-messages').children.length,0);
     assert.deepEqual(linkedTextIdentity.pending_replies.map(item=>item.contact),['draft']);
+    {
+      // The phone opened the queue without an address. Going online with
+      // this chat's saved route must still authorize only the reviewed texts.
+      const receiptButton=()=>control('reply-here').children.find(b=>b.textContent==='Check for receipt · Receive only');
+      const renewDrafts=()=>control('messages').children.find(b=>b.textContent==='Renew and keep unsent replies');
+      const offlineSend=async (unsent=true,until=expiry,lab=false)=>{
+        await reopen('link-resume',{...active,lab_router:lab?labPin:undefined,history_routers:[],inbox_routers:[
+          {contact:'second',expires_at:expiry,router:pin+'-other'},
+          {contact:'draft',expires_at:until,router:lab?labPin:pin}]});
+        panel.open=true;
+        openDeviceText();
+        control('unconfirmed').children[0].children.find(b=>b.textContent==='View queued replies').click();
+        await localStep('review_queue_inbox',{...draftOnly,first_unsent:unsent,reviewed_replies:['reviewed']});
+        assert.equal(!!receiptButton(),!unsent);
+        assert.equal(!!renewDrafts(),unsent && until===expiry);
+        const label=unsent?'Review send with saved router':'Review retry with saved router';
+        return control('reply-here').children.find(b=>b.textContent===label);
+      };
+      assert.equal(await offlineSend(true,expiry+1),undefined);
+      // A local queue review can prepare renewal on this inbox's saved
+      // route. It cannot carry old consent or change which queue is kept.
+      await offlineSend();
+      const expiredRoute=renewDrafts();
+      const beforeRenew=calls.length;
+      linkedTextIdentity.inbox_routers[1].router=pin+'-changed';
+      expiredRoute.click();
+      assert.equal(calls.length,beforeRenew);
+      assert.equal(control('action').value,'review_queue_inbox');
+      assert.equal(control('router').value,'');
+      const prepareKeep=async ()=>{
+        await offlineSend();
+        const before=calls.length;
+        control('pass').value='old';
+        control('consent').checked=true;
+        renewDrafts().click();
+        assert.equal(calls.length,before);
+        assert.equal(control('action').value,'send_renewal_inbox');
+        assert.equal(control('contact').value,'draft');
+        assert.equal(control('router').value,pin);
+        assert.ok(!control('pass').value && !control('consent').checked);
+        assert.equal(control('messages').children.length,0);
+        control('duration').value='one_day';
+        resetDeviceTextAction({target:control('duration')});
+        assert.match(control('consent-label').textContent,/Keep the reviewed unsent replies/);
+        control('pass').value='fresh';
+        control('consent').checked=true;
+        return before;
+      };
+      for(const change of ['grant','router','receipt','address']){
+        const held=await prepareKeep();
+        if(change==='grant') linkedTextIdentity.inbox_access=linkedTextIdentity.inbox_access.map(item=>({...item}));
+        if(change==='router') linkedTextIdentity.inbox_routers=linkedTextIdentity.inbox_routers.map(item=>({...item}));
+        if(change==='receipt') linkedTextIdentity.pending_replies[0].first_unsent=false;
+        if(change==='address'){
+          control('router').value='';
+          resetDeviceTextAction({target:control('router')});
+        }
+        await submit();
+        assert.equal(calls.length,held,change);
+        assert.equal(control('action').value,'review_queue_inbox');
+        assert.ok(!control('pass').value && !control('consent').checked);
+      }
+      const beforeKeepOffline=await prepareKeep();
+      answer={sent:true,code:'fallback',renewal:{contact:'draft',expires_at:expiry+600,
+        setup:{approve_by:expiry-900,duration:'one_day',needs_reapproval:false}}};
+      await submit();
+      assert.equal(calls.length,beforeKeepOffline+1);
+      const renewalRequest=calls.at(-1);
+      assert.equal(renewalRequest.action,'send_renewal_inbox');
+      assert.equal(renewalRequest.contact,'draft');
+      assert.equal(renewalRequest.router,pin);
+      assert.equal(renewalRequest.inbox_duration,'one_day');
+      assert.equal(renewalRequest.queue_after,revision);
+      assert.ok(!renewalRequest.input && !renewalRequest.additional && !renewalRequest.background_consent);
+      // A late receipt is distinct from retrying an uncertain send. A route
+      // for another grant or chat must never populate the receive form.
+      assert.equal(await offlineSend(false,expiry+1),undefined);
+      receiptButton().click();
+      assert.equal(control('action').value,'receive_inbox');
+      assert.equal(control('router').value,'');
+      const checkReceipt=async ()=>{
+        await offlineSend(false);
+        const before=calls.length;
+        control('pass').value='old';
+        control('consent').checked=true;
+        receiptButton().click();
+        assert.equal(calls.length,before);
+        assert.equal(control('action').value,'receive_inbox');
+        assert.equal(control('router').value,pin);
+        assert.equal(control('contact').value,'draft');
+        assert.equal(control('single-display').value,'summary');
+        assert.ok(!control('pass').value && !control('consent').checked && !replyQueue);
+        assert.equal(control('messages').children.length,0);
+        control('pass').value='fresh';
+        control('consent').checked=true;
+        return before;
+      };
+      const staleReceipt=await checkReceipt();
+      linkedTextIdentity.inbox_routers=linkedTextIdentity.inbox_routers.map(item=>({...item}));
+      await submit();
+      assert.equal(calls.length,staleReceipt);
+      assert.equal(control('router').value,'');
+      assert.ok(!control('pass').value && !control('consent').checked);
+      const receiveCount=await checkReceipt();
+      answer={pending:false,delivered:true,can_reply:true,established:true,confirmed_replies:1,expires_at:expiry,
+        received:0,summary_only:true,messages:[]};
+      await submit();
+      assert.equal(calls.length,receiveCount+1);
+      const check=calls.at(-1);
+      assert.equal(check.action,'receive_inbox');
+      assert.equal(check.contact,'draft');
+      assert.equal(check.router,pin);
+      assert.ok(check.inbox_consent && check.summary_only && !check.queue_after && !check.input);
+      assert.ok(!check.additional && !check.history_consent && !check.background_consent && !check.remember_router);
+      assert.match(control('status').textContent,/One reply confirmed.*No replies sent during this check/);
+      const staleRoute=await offlineSend();
+      const beforeChanged=calls.length;
+      linkedTextIdentity.inbox_routers[1].router=pin+'-changed';
+      staleRoute.click();
+      assert.equal(control('action').value,'review_queue_inbox');
+      assert.equal(control('router').value,'');
+      assert.equal(calls.length,beforeChanged);
+      const reconnect=async (unsent=true)=>{
+        const button=await offlineSend(unsent);
+        const before=calls.length;
+        control('pass').value='stale';
+        control('consent').checked=true;
+        button.click();
+        assert.equal(calls.length,before);
+        assert.equal(control('router').value,pin);
+        assert.equal(control('contact').value,'draft');
+        assert.equal(control('submit').textContent,unsent?'Send reviewed replies':'Retry reviewed replies');
+        assert.equal(control('thread-messages').children[0].children[1].textContent,'reviewed');
+        assert.ok(!control('pass').value && !control('consent').checked);
+        control('pass').value='fresh';
+        control('consent').checked=true;
+        return before;
+      };
+      const keepLocal=await reconnect();
+      assert.ok(mailAfterHidden());
+      control('reply-here').children.find(b=>b.textContent==='Keep queued').click();
+      assert.equal(calls.length,keepLocal);
+      assert.equal(control('router').value,'');
+      assert.ok(!control('pass').value && !control('consent').checked);
+      const pausedRetry=await reconnect(false);
+      linkedTextIdentity.inbox_access.find(entry=>entry.contact==='draft').needs_reapproval=true;
+      await submit();
+      assert.equal(calls.length,pausedRetry);
+      assert.equal(control('action').value,'review_queue_inbox');
+      assert.ok(!control('pass').value && !control('consent').checked);
+      delete linkedTextIdentity.inbox_access.find(entry=>entry.contact==='draft').needs_reapproval;
+      const replaced=await reconnect(false);
+      linkedTextIdentity.inbox_routers=linkedTextIdentity.inbox_routers.map(item=>({...item}));
+      await submit();
+      assert.equal(calls.length,replaced);
+      assert.equal(control('router').value,'');
+      assert.equal(control('action').value,'review_queue_inbox');
+      const reconnected=await reconnect();
+      answer={pending:false,can_reply:true,delivered:true,expires_at:expiry,received:0,messages:[]};
+      await submit();
+      assert.equal(calls.length,reconnected+1);
+      const sent=calls.at(-1);
+      assert.equal(sent.action,'check_inbox');
+      assert.equal(sent.queue_after,revision);
+      assert.equal(sent.contact,'draft');
+      assert.equal(sent.router,pin);
+      assert.ok(!sent.additional && !sent.history_consent && !sent.background_consent && !sent.remember_router);
+      (await offlineSend(false,expiry,true)).click();
+      assert.ok(!mailAfterHidden() && !mailAfter.checked);
+      control('wait-after-reply').checked=true;
+      control('pass').value='old';
+      control('consent').checked=true;
+      mailAfter.checked=true;
+      chooseReplyTiming({target:mailAfter});
+      assert.ok(!control('wait-after-reply').checked && !control('pass').value && !control('consent').checked);
+      assert.match(control('consent-label').textContent,/background checks only after all deliveries/);
+      control('pass').value='fresh';
+      control('consent').checked=true;
+      answer={...draftOnly,first_unsent:false,delivered:false,received:0,messages:[],background_unavailable:true};
+      await submit();
+      const scheduledRetry=calls.at(-1);
+      assert.equal(scheduledRetry.action,'check_inbox');
+      assert.equal(scheduledRetry.router,labPin);
+      assert.equal(scheduledRetry.queue_after,revision);
+      assert.ok(scheduledRetry.background_consent && !scheduledRetry.wait_after_reply && !scheduledRetry.additional);
+      assert.ok(!mailAfter.checked && mailAfterHidden());
+      assert.match(control('status').textContent,/Background checks stayed off/);
+    }
     // A saved history address can open one queue after restart. The
     // reminder must still be current, and review never starts a retry.
     await reopen('link-resume',active);
@@ -6800,7 +14153,7 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
     assert.ok(!reviewRequest.additional && !reviewRequest.history_consent && !reviewRequest.background_consent);
     assert.ok(!reviewRequest.remember_router && !reviewRequest.queue_after);
     assert.match(control('status').textContent,/No messages sent during review.*Device list changed/);
-    assert.ok(!control('reply-here').children.some(b=>b.textContent==='Review send'));
+    assert.deepEqual(offlineActions(),[]);
     const heldRow=control('messages').children[0];
     assert.equal(heldRow.children[1].textContent,'held draft');
     heldRow.children.find(b=>b.textContent==='Edit reply').click();
@@ -6820,6 +14173,26 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
     assert.ok(matchingSetupRouter(['draft'],'receive_inbox'));
     openQueue();
     assert.equal(calls.length,beforeQueue+2);
+    // A device list change pauses every outbound action. A receipt
+    // from the existing grant can still let the owner renew safely.
+    answer={...answer,edited:false,first_unsent:false,reply_count:2,reviewed_replies:['unconfirmed','held']};
+    await submit();
+    assert.deepEqual(offlineActions(),['Check for receipt · Receive only']);
+    control('reply-here').children[0].click();
+    assert.equal(control('action').value,'receive_inbox');
+    assert.equal(control('contact').value,'draft');
+    assert.equal(control('router').value,pin);
+    assert.ok(!control('pass').value && !control('consent').checked);
+    control('pass').value='fresh';
+    control('consent').checked=true;
+    answer={pending:true,established:true,can_reply:false,needs_reapproval:true,expires_at:expiry,
+      reply_count:1,first_unsent:true,confirmed_replies:1,delivered:false,summary_only:true,received:0,messages:[]};
+    await submit();
+    assert.equal(calls.length,beforeQueue+4);
+    assert.equal(calls.at(-1).action,'receive_inbox');
+    assert.ok(calls.at(-1).summary_only && !calls.at(-1).queue_after && !calls.at(-1).input);
+    assert.match(control('status').textContent,/One reply confirmed.*Sending and retries paused/);
+    assert.deepEqual(offlineActions(),['View queued replies']);
     panel.open=false;
     // Saving the inbox address for just one chat must not split the
     // receive-only group. A different saved address takes precedence.
@@ -7140,6 +14513,24 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   const beforeResend=calls.length;
   const afterExpiryRetry=()=>el('link-waiting-inboxes').children[0]?.children
     .find(button=>button.textContent==='Review retry for 2 renewals');
+  control('contact').value='different';
+  choose('finish_inbox');
+  assert.ok(control('remembered').classList.contains('hidden'));
+  control('contact').value='first';
+  choose('finish_inbox');
+  assert.equal(control('use-router').textContent,'Use matching history router');
+  control('use-router').click();
+  assert.equal(control('router').value,pin);
+  const originalRenewal=linkedTextIdentity.renewals[0];
+  linkedTextIdentity.renewals[0]={...originalRenewal};
+  control('input').value='sealed confirmation';
+  control('pass').value='fresh';
+  control('consent').checked=true;
+  await submit();
+  assert.equal(calls.length,beforeResend);
+  assert.equal(control('router').value+control('input').value+control('pass').value,'');
+  linkedTextIdentity.renewals[0]=originalRenewal;
+  showSavedInboxes();
   const previousRetry=afterExpiryRetry();
   previousRetry.click();
   assert.equal(control('action').value,'send_renewal_inbox');
@@ -7210,18 +14601,310 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   panel.open=false;
   await reopen('link-resume',{device:'phone',account:'owner',contacts:[]});
   const firstShare=el('link-first-share').querySelector('button');
+  const prepareOneTime=el('link-first-share').children.find(node=>node.textContent==='Prepare a one-time copy');
+  const newMessages=()=>el('link-first-share').children.find(node=>node.textContent==='Set up new messages only');
+  const privateStart=newMessages();
   const beforeFirst=calls.length;
   firstShare.click();
   assert.ok(reader.open && el('history-start-sharing').open);
   assert.equal(el('history-target-pass').value,'');
+  el('history-target-pass').value='temporary';
+  prepareOneTime.click();
+  assert.ok(reader.open && !el('history-start-sharing').open);
+  assert.equal(el('history-target-pass').value,'');
+  el('history-sealed').value='waiting for import';
+  privateStart.click();
+  assert.ok(reader.open && !panel.open);
+  assert.equal(el('history-sealed').value,'waiting for import');
+  el('history-sealed').value='';
+  el('history-target-pass').value='temporary';
+  control('consent').checked=true;
+  control('duration').value='one_day_with_replies';
+  privateStart.click();
+  assert.ok(panel.open && !reader.open);
+  openDeviceText();
+  panel.toggle();
+  assert.equal(control('action').value,'request_inbox');
+  assert.equal(control('duration').value,'preview');
+  assert.ok(control('contact').focused && !control('consent').checked);
+  assert.equal(control('contact').value+control('router').value+control('pass').value+el('history-target-pass').value,'');
+  control('contact').value='in progress';
+  const freshStart=newMessages();
+  freshStart.click();
+  assert.equal(control('contact').value,'in progress');
   assert.equal(calls.length,beforeFirst);
+  clearDeviceText();
   reader.open=el('history-start-sharing').open=false;
   await reopen('link-resume',resumeData);
   assert.ok(el('link-first-share').classList.contains('hidden'));
+  freshStart.click();
+  assert.equal(panel.open,false);
   firstShare.click();
+  prepareOneTime.click();
   assert.equal(reader.open,false);
   assert.deepEqual(calls.at(-1),{path:'/api/v1/android/resume-inboxes',body:{passphrase:'temporary'}});
   assert.equal(reader.open,false);
+  // Private copy reports survive relocking even after reading offline.
+  // Unrelated unread chats, queued replies and unapproved IDs stay out.
+  const copyReview=el('link-copy-review');
+  const copyRows=()=>copyReview.querySelectorAll('article');
+  const copyOffer=()=>copyRows()[0]?.querySelector('button');
+  const copiesAtUnlock={...resumeData,lab_router:pin,sealed_copy:'received',
+    sealed_chats:{first:1,unknown:2},sealed_linked_replies:{second:1},
+    contacts:[...resumeData.contacts,{contact:'third',alias:'Other'}],
+    unopened_chats:{first:1,third:2},inboxes:['first','third','second'],
+    inbox_access:['second','third','first'].map(contact=>({contact,established:true,expires_at:expiry})),
+    pending_replies:[{contact:'first',expires_at:expiry,reply_count:1,first_unsent:true}]};
+  // A stopped Android job identifies no chat. Use only the vault's
+  // current router matches and keep confirmed copy reminders separate.
+  {
+    const inboxes=['first','third','second','queued','renewing','different','paused','unknown'];
+    const recovery={...copiesAtUnlock,lab_router:labPin,inboxes,
+      lab_background_inboxes:inboxes.slice(0,-1),
+      inbox_access:inboxes.slice().reverse().map(contact=>({contact,expires_at:expiry,
+        established:true,needs_reapproval:contact==='paused'})),
+      renewals:[{contact:'renewing',expires_at:expiry}],
+      inbox_routers:[{contact:'different',router:pin,expires_at:expiry}],
+      pending_replies:[{contact:'queued',expires_at:expiry,reply_count:1,first_unsent:true}]};
+    const recheck=()=>copyRows().find(row=>row.querySelector('button').textContent.startsWith('Review for missed texts'));
+    const openRecovery=async()=>{
+      linkedCheckInterrupted=true;
+      await reopen('link-resume',recovery);
+      assert.ok(!linkedCheckInterrupted && !panel.open);
+      assert.match(el('link-new-status').textContent,/stopped early/);
+      assert.deepEqual(copyRows().map(row=>row.children.filter(n=>n.tag==='code').map(n=>n.textContent)),
+        [['first','second'],['third','queued']]);
+      return recheck().querySelector('button');
+    };
+    const stale=await openRecovery();
+    const both=()=>copyReview.children.find(node=>node.textContent.startsWith('Review both lists'));
+    const oldBoth=both();
+    assert.equal(oldBoth.textContent,'Review both lists · 4 inboxes');
+    await reopen('link-resume',recovery);
+    stale.click();
+    oldBoth.click();
+    assert.ok(!panel.open && !recheck() && !both());
+    // Never turn a partial recovery into permission to contact a different
+    // router or silently check only four of the displayed inboxes.
+    linkedCheckInterrupted=true;
+    await reopen('link-resume',{...recovery,inbox_routers:[]});
+    assert.ok(!both() && copyOffer() && recheck());
+    const chooseRecovery=(expected,selected)=>{
+      const picker=copyReview.querySelector('details');
+      picker.open=true;
+      const form=picker.querySelector('div'), choices=form.querySelector('div');
+      const boxes=choices.querySelectorAll('input'), button=form.querySelector('button');
+      assert.deepEqual(boxes.map(box=>box.value),expected);
+      assert.ok(button.disabled && boxes.every(box=>!box.checked));
+      for(const box of boxes) box.checked=selected.includes(box.value);
+      choices.change();
+      return button;
+    };
+    const oldPicker=chooseRecovery([...inboxes.slice(0,4),'different'],['second']);
+    linkedCheckInterrupted=true;
+    await reopen('link-resume',{...recovery,inbox_routers:[...recovery.inbox_routers,
+      {contact:'first',router:pin,expires_at:expiry}]});
+    assert.ok(!both() && copyOffer() && recheck());
+    oldPicker.click();
+    assert.ok(!panel.open);
+    chooseRecovery(['third','second','queued'],['second']);
+    // Skip the first inbox. Combine an interrupted check with a saved
+    // copy without returning receipts for any unchecked conversation.
+    for(const stale of ['router','name',null]){
+      await openRecovery();
+      const before=calls.length;
+      const pick=chooseRecovery(inboxes.slice(0,4),['second','queued']);
+      pick.click();
+      openDeviceText();
+      panel.toggle();
+      assert.equal(calls.length,before);
+      assert.equal(control('action').value,'receive_inbox');
+      assert.equal(control('contact').value,'second');
+      assert.deepEqual(additionalInboxes(),['queued']);
+      assert.equal(control('router').value,labPin);
+      assert.ok(control('summary').checked && !control('pass').value && !control('consent').checked);
+      if(stale==='router') linkedTextIdentity.labInboxRoutes.grants=linkedTextIdentity.labInboxRoutes.grants.filter(e=>e.contact!=='queued');
+      if(stale==='name') linkedTextIdentity.contacts=linkedTextIdentity.contacts.map(chat=>
+        chat.contact==='second'?{...chat,alias:'Renamed'}:chat);
+      control('pass').value='fresh';
+      control('consent').checked=true;
+      answer={checks:['second','queued'].map(contact=>({contact,expires_at:expiry,received:0,
+        established:true,pending:contact==='queued',can_reply:contact!=='queued',
+        reply_count:contact==='queued'?1:0,first_unsent:contact==='queued'}))};
+      await submit();
+      if(stale){
+        assert.equal(calls.length,before);
+        assert.ok(!control('pass').value && !control('consent').checked && !control('router').value);
+      }else{
+        assert.equal(calls.length,before+1);
+        const sent=calls.at(-1);
+        assert.deepEqual([sent.action,sent.contact,...sent.additional],['receive_inbox','second','queued']);
+        assert.ok(!sent.input && !sent.queue_after && !sent.history_consent && !sent.background_consent);
+        assert.deepEqual(copyRows().map(row=>row.querySelector('code').textContent),['first','third']);
+        assert.ok(linkedTextIdentity.pending_replies[0].first_unsent);
+      }
+    }
+    for(const outcome of ['changed','partial','complete']){
+      await openRecovery();
+      const start=calls.length;
+      both().click();
+      openDeviceText();
+      panel.toggle();
+      assert.equal(calls.length,start);
+      assert.equal(control('action').value,'receive_inbox');
+      assert.equal(control('contact').value,'first');
+      assert.deepEqual(additionalInboxes(),['third','second','queued']);
+      assert.equal(control('router').value,labPin);
+      assert.ok(control('summary').checked && !control('pass').value);
+      for(const id of ['consent','sync','background','remember']) assert.ok(!control(id).checked);
+      if(outcome==='changed') linkedTextIdentity.copiedInboxes=linkedTextIdentity.copiedInboxes.slice(1);
+      control('pass').value='fresh';
+      control('consent').checked=true;
+      answer={checks:inboxes.slice(0,4).map(contact=>({contact,expires_at:expiry,received:0,
+        established:true,pending:contact==='queued',can_reply:contact!=='queued',
+        reply_count:contact==='queued'?1:0,first_unsent:contact==='queued'}))};
+      if(outcome==='partial') answer.checks[1]={contact:'third',failed:true};
+      await submit();
+      if(outcome==='changed'){
+        assert.equal(calls.length,start);
+        assert.ok(!control('pass').value && !control('consent').checked);
+        assert.match(control('status').textContent,/selection changed/);
+      }else{
+        assert.equal(calls.length,start+1);
+        const check=calls.at(-1);
+        assert.equal(check.action,'receive_inbox');
+        assert.deepEqual(check.additional,['third','second','queued']);
+        assert.ok(!check.background_consent && !check.history_consent && !check.remember_router);
+        assert.ok(!both());
+        if(outcome==='partial'){
+          assert.equal(copyRows().length,1);
+          assert.equal(recheck().querySelector('code').textContent,'third');
+          recheck().querySelector('button').click();
+          assert.equal(control('contact').value,'third');
+          assert.deepEqual(additionalInboxes(),[]);
+          assert.ok(!control('pass').value && !control('consent').checked);
+          assert.equal(calls.length,start+1);
+        }else assert.ok(!copyOffer() && !recheck());
+        assert.ok(linkedTextIdentity.pending_replies[0].first_unsent);
+      }
+    }
+    const review=await openRecovery();
+    const before=calls.length;
+    review.click();
+    openDeviceText();
+    panel.toggle();
+    assert.equal(calls.length,before);
+    assert.equal(control('action').value,'receive_inbox');
+    assert.equal(control('contact').value,'third');
+    assert.deepEqual(additionalInboxes(),['queued']);
+    assert.equal(control('router').value,labPin);
+    assert.ok(control('summary').checked && !control('pass').value);
+    for(const id of ['consent','sync','background','remember']) assert.ok(!control(id).checked);
+    control('pass').value='temporary';
+    control('consent').checked=true;
+    linkedTextIdentity.inbox_access.find(item=>item.contact==='third').needs_reapproval=true;
+    await submit();
+    assert.equal(calls.length,before);
+    assert.ok(!control('pass').value && !control('router').value && !control('consent').checked);
+    assert.equal(recheck().querySelector('button').textContent,'Review for missed texts · 1 inbox');
+    recheck().querySelector('button').click();
+    assert.equal(control('single-display').value,'summary');
+    assert.equal(control('contact').value,'queued');
+    assert.deepEqual(additionalInboxes(),[]);
+    control('pass').value='temporary';
+    control('consent').checked=true;
+    answer={messages:[],summary_only:true,received:0,pending:true,established:true,
+      expires_at:expiry,can_reply:false,reply_count:1,first_unsent:true};
+    await submit();
+    assert.equal(calls.length,before+1);
+    assert.equal(calls.at(-1).action,'receive_inbox');
+    assert.ok(!calls.at(-1).background_consent && !calls.at(-1).remember_router);
+    assert.ok(!recheck() && linkedTextIdentity.pending_replies[0].first_unsent);
+    assert.equal(copyOffer().textContent,'Review receive only · 2 inboxes');
+    linkedCheckInterrupted=true;
+    await reopen('link-resume',{...recovery,revoked:true});
+    assert.ok(!linkedCheckInterrupted && !copyRows().length);
+  }
+  for(const [reason,expected] of [['WIFI',/approved Wi-Fi/],['BATTERY',/Charge/],
+      ['NOTIFICATIONS',/Allow notifications/],['unexpected detail',/stopped early/]]){
+    const before=calls.length;
+    linkedCheckInterrupted=reason;
+    await reopen('link-resume',copiesAtUnlock);
+    assert.equal(calls.length,before+1);
+    assert.match(el('link-new-status').textContent,expected);
+    assert.doesNotMatch(el('link-new-status').textContent,/unexpected detail/);
+    assert.ok(!panel.open && !linkedCheckInterrupted);
+    await reopen('link-resume',copiesAtUnlock);
+    assert.doesNotMatch(el('link-new-status').textContent,expected);
+  }
+  linkedCheckInterrupted='RESPONSE_LOST';
+  await reopen('link-resume',copiesAtUnlock);
+  assert.match(el('link-new-status').textContent,/lost a router response/);
+  assert.ok(!linkedCheckInterrupted);
+  const staleCopies=copyOffer();
+  assert.equal(staleCopies.textContent,'Review receive only · 2 inboxes');
+  await reopen('link-resume',{...copiesAtUnlock,lab_router:null});
+  staleCopies.click();
+  assert.ok(!panel.open && !copyOffer());
+  assert.doesNotMatch(el('link-new-status').textContent,/lost a router response/);
+  await reopen('link-resume',copiesAtUnlock);
+  const beforeCopyReview=calls.length;
+  copyOffer().click();
+  assert.ok(panel.open);
+  openDeviceText();
+  panel.toggle();
+  assert.equal(control('action').value,'receive_inbox');
+  assert.equal(control('contact').value,'first');
+  assert.deepEqual(additionalInboxes(),['second']);
+  assert.equal(control('router').value,pin);
+  assert.ok(control('summary').checked && !control('background').checked);
+  assert.ok(!control('pass').value && !control('consent').checked && !control('input').value);
+  assert.equal(calls.length,beforeCopyReview);
+  linkedTextIdentity.inbox_access.find(entry=>entry.contact==='second').expires_at=1;
+  control('pass').value='temporary';
+  control('consent').checked=true;
+  await submit();
+  assert.equal(calls.length,beforeCopyReview);
+  assert.equal(control('router').value+control('pass').value,'');
+  assert.ok(!control('consent').checked);
+  assert.equal(copyOffer().textContent,'Review receive only · 1 inbox');
+  copyOffer().click();
+  assert.equal(control('single-display').value,'summary');
+  assert.deepEqual(additionalInboxes(),[]);
+  answer={messages:[],summary_only:true,received:0,pending:true,established:true,
+    expires_at:expiry,can_reply:true,reply_count:1,first_unsent:true};
+  control('pass').value='temporary';
+  control('consent').checked=true;
+  await submit();
+  assert.equal(calls.at(-1).action,'receive_inbox');
+  assert.equal(calls.at(-1).contact,'first');
+  assert.ok(calls.at(-1).summary_only && !calls.at(-1).additional && !calls.at(-1).background_consent);
+  assert.ok(!copyOffer());
+  clearDeviceText();
+  const savedIds=['first','second','third','fourth','fifth','unrelated'];
+  const relocked={...resumeData,lab_router:pin,contacts:savedIds.map(contact=>({contact})),
+    inboxes:savedIds,inbox_access:savedIds.map(contact=>({contact,established:true,expires_at:expiry})),
+    unopened_chats:{unrelated:1},copy_reviews:[...savedIds.slice(0,5),'unknown','first']};
+  await reopen('link-resume',relocked);
+  assert.doesNotMatch(el('link-new-status').textContent,/New texts were saved/);
+  assert.deepEqual(copyRows().map(row=>row.children.filter(node=>node.tag==='code').map(code=>code.textContent)),
+    [savedIds.slice(0,4),['fifth']]);
+  const batches=copyRows().map(row=>row.querySelector('button'));
+  assert.deepEqual(batches.map(b=>b.textContent),['Review receive only · 4 inboxes','Review receive only · 1 inbox']);
+  const beforeRetry=calls.length;
+  batches[1].click();
+  openDeviceText();
+  panel.toggle();
+  assert.equal(control('action').value,'receive_inbox');
+  assert.equal(control('contact').value,'fifth');
+  assert.deepEqual(additionalInboxes(),[]);
+  assert.equal(control('single-display').value,'summary');
+  assert.ok(!control('pass').value && !control('consent').checked && !control('background').checked);
+  assert.equal(calls.length,beforeRetry);
+  clearDeviceText();
+  await reopen('link-resume',{...relocked,copy_reviews:[]});
+  batches[0].click();
+  assert.ok(!panel.open && !copyOffer());
   // An outgoing copy cannot open a page or create an incoming reminder.
   await reopen('link-resume-read',{...resumeData,unopened_chats:{},
     sealed_linked_replies:{second:1,first:0,unknown:4},sealed_copy_incomplete:true});
@@ -7235,6 +14918,7 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   el('history-target-pass').value='stale';
   copiedReplyButton.click();
   reader.toggle();
+  assert.equal(readerPass.onkeydown,null);
   assert.equal(el('history-saved').value,'second');
   assert.equal(el('history-target-pass').value,'');
   assert.equal(el('history-view').children.length,0);
@@ -7250,6 +14934,7 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   reader.toggle();
   assert.equal(el('history-linked-replies').textContent,'Read linked replies (2)');
   assert.ok(el('history-unopened').classList.contains('hidden'));
+  assert.equal(readerPass.onkeydown,null); // Requested incoming texts, only replies remain.
   const readLinked=()=>transferLinkedHistory({preventDefault(){},submitter:{value:'history_linked_replies'}});
   el('history-target-pass').value='fresh';
   answer={contacts:resumeData.contacts,offset:50,unopened:0,new_positions:[0],
@@ -7318,10 +15003,13 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.equal(nextButton,el('history-activity'));
   el('history-target-pass').value='unsent';
   replyNav.lastElementChild.click();
-  assert.equal(readerPass.onkeydown,null);
+  assert.notEqual(readerPass.onkeydown,continueMixed);
+  assert.match(el('history-enter-hint').textContent,/oldest unseen reply/);
   nextButton=null;
   continueMixed({key:'Enter',preventDefault(){}});
   assert.equal(nextButton,null);
+  readerPass.onkeydown({key:'Enter',preventDefault(){}});
+  assert.equal(nextButton,el('history-linked-replies'));
   assert.equal(calls.length,beforeSelectReply);
   assert.equal(el('history-saved-id').textContent,'first');
   assert.equal(el('history-target-pass').value,'');
@@ -7332,16 +15020,93 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   await reopen('link-resume-activity',{...resumeData,unopened_chats:{first:1},unseen_replies:{second:1}});
   assert.ok(!reader.open && !el('history-view').children.length);
   assert.match(el('link-new-status').textContent,/Several chats have new activity/);
+  {
+    const before=calls.length;
+    const filter=el('link-unread-only'), count=el('link-unread-count');
+    // An ordinary search can also start at the oldest local reminder.
+    const reads=el('history-read-actions');
+    searchFor('second');
+    assert.ok(!filter.checked);
+    const oldReply=actionFor('Read oldest update');
+    searchFor('first');
+    oldReply.click();
+    assert.ok(!reader.open);
+    const oldText=actionFor('Read oldest update');
+    setUnopenedCount('first',2);
+    oldText.click();
+    assert.ok(!reader.open);
+    setUnopenedCount('first',1);
+    searchFor('second');
+    actionFor('Read oldest update').click();
+    reader.toggle();
+    assert.equal(reads.children[0],el('history-linked-replies'));
+    assert.ok(reads.children[0].classList.contains('btn-primary'));
+    assert.equal(el('history-saved-id').textContent,'second');
+    reader.open=false;
+    searchFor('first');
+    actionFor('Select saved copy').click();
+    reader.toggle();
+    assert.equal(reads.children[0],el('history-latest'));
+    assert.equal(el('history-enter-hint').textContent,'');
+    reader.open=false;
+    actionFor('Read oldest update').click();
+    reader.toggle();
+    assert.equal(reads.children[0],el('history-unopened'));
+    assert.equal(el('history-saved-id').textContent,'first');
+    assert.equal(calls.length,before);
+    reader.open=false;
+    linkedTextIdentity.unreadOnly=true;
+    searchFor('');
+    assert.ok(filter.checked);
+    assert.equal(count.textContent,' · 2 chats');
+    assert.equal(directory.querySelectorAll('article').length,2);
+    assert.ok(el('link-add-chat').classList.contains('hidden'));
+    searchFor('second');
+    assert.equal(directory.children.length,1);
+    assert.equal(directory.children[0].querySelector('strong').textContent,'1 unseen linked reply');
+    const stale=actionFor('Read oldest update');
+    searchFor('first');
+    stale.click();
+    assert.ok(!reader.open);
+    const changed=actionFor('Read oldest update');
+    setUnopenedCount('first',0);
+    changed.click();
+    assert.ok(!reader.open);
+    searchFor('first');
+    assert.match(directory.children[0].textContent,/No unread chats match/);
+    searchFor('');
+    assert.equal(count.textContent,' · 1 chat');
+    assert.equal(directory.children[0].querySelector('code').textContent,'second');
+    actionFor('Read oldest update').click();
+    reader.toggle();
+    assert.equal(el('history-saved-id').textContent,'second');
+    assert.match(el('history-enter-hint').textContent,/oldest unseen reply/);
+    assert.equal(calls.length,before);
+    reader.open=false;
+    updateReplyReminders({second:0},['second']);
+    linkedTextIdentity.sealedReplies=new Map([['second',1]]);
+    searchFor('');
+    assert.match(directory.children[0].textContent,/No unread updates/);
+    assert.ok(filter.checked);
+    assert.equal(count.textContent,' · 0 chats');
+    assert.ok(!el('link-unread-filter').classList.contains('hidden'));
+    linkedTextIdentity.unreadOnly=false;
+    searchFor('second');
+    assert.ok(actionFor('Select saved copy') && !actionFor('Read oldest update'));
+  }
   // Choosing a chat with both types of activity opens the older reminder.
   // The other chat stays unread and the old action cannot be used again.
   await reopen('link-resume-activity',{...resumeData,unopened_chats:{first:1,second:1},unseen_replies:{second:1}});
+  assert.ok(!el('link-unread-only').checked);
+  assert.equal(el('link-unread-count').textContent,' · 2 chats');
   shortcuts.children[1].querySelector('button').click();
   reader.toggle();
   const oldest=()=>transferLinkedHistory({preventDefault(){},submitter:{value:'history_activity'}});
   assert.ok(!el('history-activity').classList.contains('hidden'));
   answer={...replyPage.opened,contacts:resumeData.contacts,unopened:0,unseen_replies:{second:0}};
   el('history-target-pass').value='fresh';
-  await oldest();
+  assert.match(el('history-enter-hint').textContent,/oldest unread activity/);
+  await enterToRead('activity',oldest);
   assert.deepEqual(calls.at(-1),{action:'history_show',contact:'second',passphrase:'fresh',
     first_activity:true,include_inbox:true});
   assert.equal(el('history-page-label').textContent,'Saved page 2');
@@ -7355,7 +15120,8 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.equal(el('history-target-pass').value,'');
   assert.equal(calls.length,afterOldest);
   reader.open=false;
-  await reopen('link-resume-activity',{...replyPage,unopened_chats:{},unseen_replies:{}});
+  await reopen('link-resume-activity',{...replyPage,lab_router:labPin,unopened_chats:{},unseen_replies:{}});
+  assert.equal(linkedTextIdentity.labRouter,labPin);
   assert.deepEqual(calls.at(-1),{path:'/api/v1/android/resume-inboxes',
     body:{passphrase:'temporary',read_activity_if_single:true}});
   reader.toggle();
@@ -7376,10 +15142,57 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.equal(shortcuts.children.length,0);
   assert.ok(el('history-linked-replies').classList.contains('hidden'));
   reader.open=false;
-  await reopen('link-resume-replies',{...resumeData,unseen_replies:{first:2,second:1}});
+  // Same display name and suffix. Offer only the requested kind of unread
+  // activity, even when one chat has both kinds. Keep every chat in search.
+  {
+    const mixedChoices={...resumeData,contacts:['A','B','C'].map(prefix=>({
+      contact:prefix+'12345678',alias:'Pilot'})),unopened_chats:{A12345678:1,B12345678:2},
+      unseen_replies:{B12345678:1,C12345678:1}};
+    const choiceIds=()=>shortcuts.children.map(row=>row.querySelector('code').textContent);
+    const beforeChoices=calls.length;
+    await reopen('link-resume-read',mixedChoices);
+    assert.deepEqual(choiceIds(),['A12345678','B12345678']);
+    assert.ok(shortcuts.focused && !reader.open);
+    assert.equal(el('link-unread-count').textContent,' · 3 chats');
+    const staleText=shortcuts.children[1].querySelector('button');
+    setUnopenedCount('B12345678',0);
+    staleText.click();
+    assert.ok(!reader.open);
+    await reopen('link-resume-replies',mixedChoices);
+    assert.deepEqual(choiceIds(),['B12345678','C12345678']);
+    staleText.click();
+    updateReplyReminders({B12345678:0},['B12345678']);
+    shortcuts.children[0].querySelector('button').click();
+    assert.ok(!reader.open && !el('history-view').children.length);
+    assert.equal(calls.length,beforeChoices+2);
+  }
+  await reopen('link-resume-replies',{...resumeData,unopened_chats:{first:1,second:1},unseen_replies:{first:2,second:1}});
   assert.ok(!reader.open && !el('history-view').children.length);
   assert.equal(shortcuts.children.length,2);
   assert.match(el('link-new-status').textContent,/Several chats have linked replies/);
+  // On the same mixed reminder, keep the requested kind and recheck the ID at Enter.
+  shortcuts.children[1].querySelector('button').click();
+  reader.toggle();
+  assert.match(el('history-enter-hint').textContent,/oldest unseen reply/);
+  readerPass.value='fresh';
+  answer={...replyPage.opened,contacts:resumeData.contacts,unopened:0,unseen_replies:{second:0}};
+  await enterToRead('linked-replies',readLinked);
+  assert.equal(calls.at(-1).first_linked_reply,true);
+  assert.equal(linkedTextIdentity.unseenReplies.get('first'),2);
+  reader.open=false;
+  await reopen('link-resume-read',{...resumeData,unopened_chats:{first:1,second:1},unseen_replies:{second:1}});
+  shortcuts.children[1].querySelector('button').click();
+  reader.toggle();
+  assert.match(el('history-enter-hint').textContent,/oldest unread text/);
+  readerPass.form={requestSubmit(){assert.fail('stale reminder submitted');}};
+  el('history-saved-id').textContent='first';
+  readerPass.onkeydown({key:'Enter',preventDefault(){}});
+  el('history-saved-id').textContent='second';
+  readerPass.value='fresh';
+  await enterToRead('unopened',readNew);
+  assert.equal(calls.at(-1).first_unopened,true);
+  assert.equal(unreadLabel('first'),'1 new text');
+  reader.open=false;
   await reopen('link-resume-replies',{...resumeData,unseen_replies:{},read_unavailable:true});
   assert.ok(!reader.open);
   assert.match(el('link-new-status').textContent,/Could not open linked replies/);
@@ -7401,9 +15214,26 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.equal(reader.open,false);
   assert.match(el('link-new-status').textContent,/Several chats/);
   assert.equal(el('link-saved-chats').children.length,2);
-  await reopen('link-resume-last',{...resumeData,read_unavailable:true});
-  assert.equal(reader.open,false);
-  assert.match(el('link-new-status').textContent,/No last chat available/);
+  const missingLastChat=async ()=>{
+    el('link-directory').open=false;
+    el('link-search').value='previous search';
+    const before=calls.length;
+    await reopen('link-resume-last',{...resumeData,read_unavailable:true});
+    assert.equal(calls.length,before+1);
+    assert.equal(reader.open,false);
+    assert.match(el('link-new-status').textContent,/No last chat available/);
+    assert.ok(el('link-directory').open && !el('link-unread-only').checked);
+    assert.equal(el('link-search').value,'');
+    assert.deepEqual(directory.children.map(row=>row.querySelector('code').textContent),['first','second']);
+    assert.equal(el('link-unread-count').textContent,' · 2 chats');
+    assert.equal(el('history-view').children.length,0);
+    el('link-directory').open=false;
+  };
+  await missingLastChat();
+  await reopen('link-resume-last',{...resumeData,contacts:[],unopened_chats:{}});
+  assert.match(el('link-new-status').textContent,/No saved conversations yet/);
+  assert.ok(!reader.open && !el('link-directory').open);
+  assert.ok(el('link-first-share').querySelector('button').focused);
   const lastPage={...resumeData,unopened_chats:{first:1},
     expired_replies:[{contact:'second',count:2,expires_at:expiry-2000}],opened:{offset:0,new_positions:[],
     other_device_positions:[0],
@@ -7553,6 +15383,8 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   // Retry the saved renewals after a restart, including a failed transfer.
   // Neither old access nor the approval deadline can be extended.
   const savedPair=linkedTextIdentity.renewals;
+  assert.deepEqual(savedPair[0].confirmationGroup,retryIds);
+  assert.equal(savedPair[1].confirmationGroup,savedPair[0].confirmationGroup);
   await reopen('link-resume',{device:'phone',account:'owner',inboxes:retryIds,
     setup_groups:[retryIds],setup_checks:[retryIds],renewals:savedPair,
     contacts:retryIds.map(contact=>({contact,history_shared:true})),
@@ -7599,6 +15431,7 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.equal(calls.at(-1).inbox_duration,'one_day');
   assert.deepEqual(calls.at(-1).additional,['wait-b']);
   assert.deepEqual(linkedTextIdentity.renewals,savedPair);
+  assert.equal(linkedTextIdentity.renewals[0].confirmationGroup,savedPair[0].confirmationGroup);
   assert.deepEqual(linkedTextIdentity.inbox_access,missedAccess);
   reviewPendingPair().click();
   Date.now=()=>(expiry-300)*1000;
@@ -7815,6 +15648,7 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   control('consent').checked=true;
   answer={sent:true,code:'private-retry',inbox:{state:'waiting',expires_at:expiry+85200,setup:originalWindow}};
   await submit();
+  assert.equal(requestCodeExpiry.deadline,originalWindow.approve_by*1000);
   assert.equal(calls.length,beforeRequestRetry+1);
   assert.equal(calls.at(-1).reviewed_until,originalWindow.approve_by);
   assert.equal(control('duration').disabled,true);
@@ -7881,10 +15715,13 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.equal(panel.open,false);
   assert.equal(control('input').value,'unsent');
   assert.equal(calls.length,beforeRequestRetry+2);
-  Date.now=()=>initialSetup('match').expires_at*1000;
+  const setupEnd=initialSetup('match').expires_at*1000;
+  Date.now=()=>setupEnd;
   readerDeadline();
   assert.ok(!pageAction('Renew missed setup'));
-  assert.match(el('history-inbox').children[0].textContent,/Read the saved copy again/);
+  assert.ok(pageAction('Request a new inbox') && pageAction('Set up 2 inboxes'));
+  assert.equal(control('input').value,'unsent');
+  assert.equal(calls.length,beforeRequestRetry+2);
   Date.now=realNow;
   el('link-directory').open=false;
   control('input').value='';
@@ -7929,6 +15766,52 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.equal(control('action').value,'renew_inbox');
   assert.equal(control('router').value,'');
   assert.equal(calls.length,beforeRequestRetry+2);
+  // Recovering a private renewal must never buy another 15 minutes.
+  {
+    const clock=Date.now, by=Math.floor(clock()/1000)+61;
+    const setup={approve_by:by,duration:'one_day_with_replies',needs_reapproval:false};
+    const renewal={contact:'separate',expires_at:by+85500,setup};
+    const response={code:'private renewal',renewal,inbox_request_qrs:[['100'],['010'],['001'],['111']]};
+    control('duration').value=setup.duration;
+    resetDeviceTextAction({target:control('duration')});
+    control('router').value=pin;
+    resetDeviceTextAction({target:control('router')});
+    await sendReview(response);
+    assert.equal(calls.at(-1).action,'renew_inbox');
+    assert.equal(control('code').value,response.code);
+    const qr=control('qrs').querySelector('details');
+    assert.equal(control('qrs').querySelector('code').textContent,renewal.contact);
+    assert.match(control('qrs').children[0].textContent,/24 hours with linked reply sharing/);
+    qr.open=true; qr.toggle();
+    assert.deepEqual(qr.querySelector('canvas').frame,response.inbox_request_qrs[0]);
+    const timer=requestCodeExpiry.timer;
+    Date.now=()=>by*1000-1000;
+    await sendReview(response);
+    assert.equal(calls.at(-1).reviewed_until,by);
+    assert.ok(!deadlines.has(timer));
+    assert.equal(deadlines.get(requestCodeExpiry.timer),by*1000);
+    const renewed=control('qrs').querySelector('details');
+    Date.now=()=>by*1000;
+    timer();
+    assert.equal(control('code').value,response.code);
+    renewed.open=true; renewed.toggle();
+    assert.ok(!control('code').value && !control('qrs').children.length && !requestCodeExpiry);
+    assert.match(control('status').textContent,/window closed.*confirmation/);
+    Date.now=clock;
+    await sendReview(response);
+    Date.now=()=>by*1000;
+    let leaked=false;
+    navigator.clipboard={writeText:async()=>{leaked=true}};
+    await copyDeviceText();
+    delete navigator.clipboard;
+    assert.ok(!leaked && !requestCodeExpiry && !control('code').value);
+    Date.now=clock;
+    await sendReview(response);
+    assert.ok(requestCodeExpiry);
+    pauseSharedInboxes();
+    assert.ok(!control('code').value && !control('qrs').children.length && !requestCodeExpiry);
+    assert.equal(pendingRenewal('separate').setup.needs_reapproval,true);
+  }
   // The phone closed after confirmation but before either setup
   // packet arrived. Renewed inboxes can carry unsent replies.
   const renewedIds=['renewed-a','renewed-b'];
@@ -7992,9 +15875,17 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.equal(control('contact').value,'start');
   assert.deepEqual(additionalInboxes(),['second','third','fourth']);
   assert.ok(control('remembered').classList.contains('hidden'));
+  // A renewal can still hold a draft. The setup shortcut must never
+  // switch to a sending check or pick a fifth inbox from the same pin.
+  waitingList.children[0].children.find(node=>node.textContent==='Wait for setup · 4 inboxes').click();
+  assert.equal(control('action').value,'receive_inbox');
+  assert.ok(control('wait-for-setup').checked && !control('sync').checked);
+  assert.deepEqual(additionalInboxes(),['second','third','fourth']);
+  assert.deepEqual(linkedTextIdentity.pending_replies.map(item=>item.contact),['held','second']);
   control('pass').value=control('input').value='stale';
   control('consent').checked=control('sync').checked=control('remember').checked=true;
   waitingList.children[2].querySelector('button').click();
+  assert.ok(!control('wait-for-setup').checked);
   assert.equal(control('action').value,'receive_inbox');
   assert.equal(control('contact').value,'other-pin');
   assert.deepEqual(additionalInboxes(),[]);
@@ -8078,6 +15969,7 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   control('contact').value='ready';
   choose('check_inbox');
   selectExtra('held').checked=selectExtra('third').checked=true;
+  control('choices').change();
   control('router').value=pin;
   await sendReview({checks:[{contact:'ready',established:true,can_reply:true,expires_at:expiry},
     {contact:'held',failed:true},{contact:'third',established:false,can_reply:false,expires_at:expiry}]});
@@ -8192,6 +16084,7 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   control('contact').value='ready';
   choose('check_inbox');
   selectExtra('held').checked=true;
+  control('choices').change();
   control('router').value=pin;
   await sendReview({checks:[{...finishedInbox,contact:'ready'},
     {...interruptedInbox,received:0,reply_count:1,first_unsent:false}]});
@@ -8246,6 +16139,54 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
     setup_groups:[setupIds],closed_inboxes:[{contact:'closed',expires_at:expiry}],
     renewals:[{contact:'renewing',expires_at:expiry}],history_routers:[{contact:'primary',router:pin}]};
   await reopen('link-resume',readyData);
+  // A reopened link can review several history grants without saving a
+  // router for every chat. Never carry a pending reply or consent across.
+  {
+    const ids=['primary','two','three','four','five'];
+    const profile={...readyData,setup_groups:[ids],pending_replies:[{contact:'active',count:1,expires_at:expiry}]};
+    await reopen('link-resume',profile);
+    const groups=el('link-history-groups');
+    const syncButtons=()=>groups.children.map(row=>row.children.find(b=>b.textContent.startsWith('Review sync for '))).filter(Boolean);
+    assert.deepEqual(syncButtons().map(b=>b.textContent),['Review sync for 3 chats','Review sync for 2 chats']);
+    const before=calls.length;
+    panel.open=false;
+    syncButtons()[0].click();
+    linkedTextIdentity.setup_groups=[ids.slice()];
+    openDeviceText();
+    panel.toggle();
+    assert.notEqual(control('action').value,'sync_history');
+    assert.deepEqual(additionalInboxes(),[]);
+    control('pass').value='old';
+    control('consent').checked=true;
+    syncButtons()[0].click();
+    assert.equal(control('action').value,'sync_history');
+    assert.equal(control('contact').value,'primary');
+    assert.deepEqual(additionalInboxes(),['two','three']);
+    assert.equal(control('pass').value+control('router').value,'');
+    assert.ok(!control('consent').checked && !control('remember').checked);
+    assert.equal(control('use-router').textContent,'Use matching history router');
+    assert.ok(!matchingSetupRouter(['primary','unrelated'],'sync_history'));
+    const hints=linkedTextIdentity.history_routers;
+    hints.push({contact:'two',router:pin+'-different'});
+    useSavedRouter(true);
+    assert.equal(control('router').value,'');
+    assert.ok(control('remembered').classList.contains('hidden'));
+    hints.pop();
+    showSavedRouter();
+    control('pass').value='old';
+    control('consent').checked=true;
+    useSavedRouter(true);
+    assert.equal(control('router').value,pin);
+    assert.ok(!control('consent').checked && !control('pass').value);
+    hints[0]={...hints[0]};
+    control('pass').value='temporary';
+    control('consent').checked=true;
+    await submit();
+    assert.equal(control('router').value,'');
+    assert.equal(calls.length,before);
+    assert.equal(linkedTextIdentity.pending_replies[0].contact,'active');
+    await reopen('link-resume',readyData);
+  }
   // Only verified current chats in this check may use the reviewed
   // address for a separate inbox request, even with identical names.
   panel.open=true;
@@ -8331,8 +16272,35 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.equal(control('consent').checked,false);
   await submit();
   assert.equal(calls.length,callsBeforeSetup);
-  // A shared setup may reuse only a common saved history address.
+  // With one address, only a verified group gets an explicit shortcut.
   assert.equal(showSavedRouter(),null);
+  assert.equal(control('use-router').textContent,'Use matching history router');
+  assert.ok(!control('remembered').classList.contains('hidden'));
+  for(const other of ['active','closed','renewing','unrelated','primary'])
+    assert.ok(!matchingSetupRouter(['primary',other],'send_request_inbox'));
+  assert.ok(!matchingSetupRouter(['two','three'],'send_request_inbox'));
+  assert.ok(!matchingSetupRouter(['primary','two'],'request_inbox'));
+  const originalGroup=linkedTextIdentity.setup_groups[0];
+  linkedTextIdentity.setup_groups[0]=originalGroup.slice();
+  useSavedRouter(true);
+  assert.equal(control('router').value,'');
+  useSavedRouter(true);
+  assert.equal(control('router').value,pin);
+  control('pass').value='temporary';
+  control('consent').checked=true;
+  linkedTextIdentity.history_routers[0]={contact:'primary',router:pin};
+  await submit();
+  assert.equal(calls.length,callsBeforeSetup);
+  assert.match(control('status').textContent,/saved router changed/);
+  assert.equal(control('router').value+control('pass').value,'');
+  assert.ok(!control('consent').checked);
+  searchFor('primary');
+  actionFor('Set up 4 inboxes').click();
+  linkedTextIdentity.history_routers.push({contact:'two',router:pin+'-different'});
+  assert.equal(showSavedRouter(),null);
+  assert.ok(control('remembered').classList.contains('hidden'));
+  linkedTextIdentity.history_routers.pop();
+  // Auto-fill still requires a common saved address on every chat.
   linkedTextIdentity.history_routers.push(...['two','three','four'].map(contact=>({contact,router:pin})));
   linkedTextIdentity.history_routers[2].router=pin+'-different';
   assert.equal(showSavedRouter(),null);
@@ -8396,8 +16364,12 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.ok(actionFor('Set up 3 inboxes'));
   assert.equal(el('history-sealed').value+el('history-target-pass').value,'');
   assert.match(el('history-target-status').textContent,/configured for 2/);
+  const importedSync=el('history-group-sync').querySelector('article').querySelector('button');
+  assert.equal(importedSync.textContent,'Review sync for 2 chats');
   const outdated=batchFromPage();
   linkedTextIdentity.setup_groups=[['primary','three']];
+  importedSync.click();
+  assert.ok(importedSync.disabled && !panel.open);
   outdated.click();
   assert.equal(panel.open,false);
   showSavedInbox(setupPage);
@@ -8426,6 +16398,7 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
     inbox:{state:'unconfigured'}};
   await transferLinkedHistory({preventDefault(){},submitter:{value:'history_import'}});
   assert.match(el('history-target-status').textContent,/Recent chats updated \(1\).*Contacts updated without texts \(1\)/);
+  assert.ok(el('history-group-sync').classList.contains('hidden'));
   assert.equal(el('history-saved').value,'recent');
   assert.equal(linkedTextIdentity.history_routers[0].contact,'primary');
   assert.ok(!newSharedInboxes().includes('name'));
@@ -8443,6 +16416,571 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   answer={contacts:answer.contacts,kept_names:1,refreshed:0};
   await transferLinkedHistory({preventDefault(){},submitter:{value:'history_import'}});
   assert.match(el('history-target-status').textContent,/^Kept names from shared history \(1\)/);
+  {
+    const copied='WBG0:'+'m'.repeat(42)+'A';
+    const contacts=[...readyData.contacts,{contact:copied,alias:'Same'}];
+    const single={contacts,refreshed:0,contacts_only:1,copied_contact:copied,inbox:{state:'unconfigured'}};
+    const importContact=async changes=>{
+      el('history-sealed').value='single copy';
+      el('history-target-pass').value='temporary';
+      answer={...single,...changes};
+      await transferLinkedHistory({preventDefault(){},submitter:{value:'history_import'}});
+    };
+    const setup=()=>el('history-inbox').children.find(node=>node.textContent==='Set up this inbox');
+    for(const changes of [{contacts_only:2},{kept_names:1},{contacts:readyData.contacts},
+      {contacts:[...contacts,contacts.at(-1)]},{inbox:{state:'unavailable'}}]){
+      await importContact(changes);
+      assert.ok(!setup());
+    }
+    await importContact({});
+    assert.equal(el('history-saved-id').textContent,copied);
+    assert.equal(el('history-view').children.length,0);
+    const offer=setup();
+    assert.ok(offer);
+    const count=calls.length;
+    linkedTextIdentity.pending_replies.push({contact:copied});
+    offer.click();
+    assert.ok(!panel.open);
+    linkedTextIdentity.pending_replies.pop();
+    offer.click();
+    assert.ok(!panel.open && !setup());
+    await importContact({});
+    setup().click();
+    openDeviceText();
+    panel.toggle();
+    assert.equal(control('action').value,'request_inbox');
+    assert.equal(control('contact').value,copied);
+    assert.ok(!control('pass').value && !control('consent').checked);
+    assert.equal(calls.length,count+1);
+    panel.open=false;
+    reader.open=true;
+    const another='WBG0:'+'n'.repeat(42)+'A';
+    const older='WBG0:'+'o'.repeat(42)+'A';
+    const batch={contacts:[...contacts,{contact:older,alias:'Same'},{contact:another,alias:'Same'}],
+      contacts_only:2,copied_contact:undefined,inbox:undefined,setup_contacts:[another,copied]};
+    const rows=()=>el('history-imported-inboxes').querySelectorAll('article');
+    const reviewAll=()=>el('history-imported-inboxes').children.find(node=>node.textContent.startsWith('Review all '));
+    for(const changes of [{setup_contacts:[another,another]},{setup_contacts:[older,'missing']},{kept_names:1},
+      {contacts_only:1},{contacts:[...batch.contacts,batch.contacts.at(-1)]},{copied_contact:another}]){
+      await importContact({...batch,...changes});
+      assert.equal(rows().length,0);
+    }
+    await importContact(batch);
+    assert.deepEqual(rows().map(row=>row.querySelector('code').textContent),[another,copied]);
+    const stale=rows()[0].querySelector('button');
+    const staleGroup=reviewAll();
+    await importContact({...batch,setup_contacts:[copied]});
+    stale.click();
+    staleGroup.click();
+    assert.ok(!reviewAll());
+    assert.ok(!panel.open);
+    assert.equal(rows().length,1);
+    linkedTextIdentity.pending_replies.push({contact:copied});
+    rows()[0].querySelector('button').click();
+    assert.ok(!panel.open);
+    linkedTextIdentity.pending_replies.pop();
+    const more=['p','q','r'].map(letter=>({contact:'WBG0:'+letter.repeat(42)+'A',alias:'Same'}));
+    const importMany=async count=>{
+      const extra=more.slice(0,count-2);
+      await importContact({...batch,contacts:[...batch.contacts,...extra],contacts_only:count,
+        setup_contacts:[...batch.setup_contacts,...extra.map(item=>item.contact)]});
+      const form=el('history-imported-inboxes').querySelector('div');
+      const choices=form.querySelector('div'), boxes=choices.querySelectorAll('input');
+      assert.deepEqual(boxes.map(box=>box.value),[another,copied,...extra.map(item=>item.contact)]);
+      assert.ok(boxes.every(box=>!box.checked));
+      return {choices,boxes,filter:form.querySelector('input'),review:form.querySelector('button')};
+    };
+    for(const count of [3,4]){
+      const imported=await importMany(count);
+      assert.equal(reviewAll().textContent,'Review all '+count+' inboxes');
+      imported.boxes[1].checked=true;
+      imported.choices.change();
+      assert.ok(reviewAll().disabled && reviewAll().classList.contains('hidden'));
+      reviewAll().click();
+      assert.ok(!panel.open);
+      assert.equal(imported.review.textContent,'Review 1 inbox');
+      imported.boxes[1].checked=false;
+      imported.choices.change();
+      assert.ok(!reviewAll().disabled && imported.review.disabled);
+    }
+    {
+      const previous=await importMany(5);
+      previous.boxes[0].checked=true;
+      previous.choices.change();
+      const stale=await importMany(5);
+      previous.review.click();
+      assert.ok(!panel.open && !reviewAll());
+      stale.boxes[3].checked=true;
+      stale.choices.change();
+      linkedTextIdentity.pending_replies.push({contact:more[1].contact});
+      stale.review.click();
+      assert.ok(!panel.open && !el('history-imported-inboxes').children.length);
+      linkedTextIdentity.pending_replies.pop();
+      const imported=await importMany(5);
+      const before=calls.length;
+      const {boxes,choices,filter,review}=imported;
+      for(const i of [0,1,3,4]) boxes[i].checked=true;
+      choices.change();
+      assert.ok(boxes[2].disabled && !boxes[1].disabled);
+      filter.value=older;
+      filter.input();
+      assert.equal(choices.children.filter(row=>!row.classList.contains('hidden')).length,4);
+      assert.equal(review.textContent,'Review 4 inboxes');
+      review.click();
+      openDeviceText();
+      panel.toggle();
+      assert.equal(control('action').value,'request_inbox');
+      assert.equal(control('contact').value,another);
+      assert.deepEqual(new Set(additionalInboxes()),new Set([copied,more[1].contact,more[2].contact]));
+      assert.ok(!selectExtra(older).checked && !selectExtra(more[0].contact).checked);
+      assert.ok(!control('router').value && !control('pass').value && !control('consent').checked);
+      assert.equal(calls.length,before);
+      assert.ok(!el('history-imported-inboxes').children.length);
+      panel.open=false;
+      reader.open=true;
+    }
+    // A restart can discard the import result before any requests are
+    // created. Recover eligible full IDs from the private directory.
+    const picker=el('link-new-inboxes');
+    const openPicker=()=>{
+      showNewInboxes();
+      picker.open=true;
+      const form=picker.querySelector('div'), choices=form.querySelector('div');
+      const box=id=>choices.querySelectorAll('input').find(item=>item.value===id);
+      return {choices,box,filter:form.querySelector('input'),review:form.querySelector('button')};
+    };
+    const atStart=calls.length;
+    const stalePicker=openPicker();
+    stalePicker.box(another).checked=true;
+    stalePicker.choices.change();
+    linkedTextIdentity.pending_replies.push({contact:another});
+    stalePicker.review.click();
+    assert.ok(!panel.open && !picker.open);
+    assert.ok(!openPicker().box(another));
+    linkedTextIdentity.pending_replies.pop();
+    const chosen=openPicker();
+    stalePicker.review.click();
+    assert.ok(!panel.open && chosen.review.disabled);
+    const pickIds=[copied,another,more[0].contact,more[2].contact];
+    for(const id of pickIds) chosen.box(id).checked=true;
+    chosen.choices.change();
+    assert.equal(chosen.review.textContent,'Review 4 inboxes');
+    assert.ok(chosen.box(older).disabled && !chosen.box(copied).disabled);
+    chosen.filter.value=older;
+    chosen.filter.input();
+    const shown=chosen.choices.children.filter(row=>!row.classList.contains('hidden'));
+    assert.deepEqual(new Set(shown.map(row=>row.querySelector('code').textContent)),new Set([...pickIds,older]));
+    reader.open=true;
+    el('history-sealed').value='pending copy';
+    chosen.review.click();
+    assert.ok(reader.open && !panel.open && picker.open);
+    assert.equal(el('history-sealed').value,'pending copy');
+    assert.match(el('history-target-status').textContent,/Import or clear/);
+    el('history-sealed').value='';
+    chosen.review.click();
+    openDeviceText();
+    panel.toggle();
+    assert.equal(control('action').value,'request_inbox');
+    assert.deepEqual([control('contact').value,...additionalInboxes()],pickIds);
+    assert.ok(!control('router').value && !control('pass').value && !control('consent').checked);
+    assert.equal(calls.length,atStart);
+    panel.open=false;
+    reader.open=true;
+    const activeIdentity=linkedTextIdentity;
+    linkedTextIdentity=null;
+    showSavedInboxes();
+    assert.ok(picker.classList.contains('hidden') && !picker.open && !picker.children.length);
+    linkedTextIdentity=activeIdentity;
+    await importContact(batch);
+    linkedTextIdentity.pending_replies.push({contact:copied});
+    reviewAll().click();
+    assert.ok(!panel.open && reviewAll().disabled);
+    linkedTextIdentity.pending_replies.pop();
+    await importContact(batch);
+    const beforeGroup=calls.length;
+    reviewAll().click();
+    openDeviceText();
+    panel.toggle();
+    assert.equal(control('action').value,'request_inbox');
+    assert.equal(control('contact').value,another);
+    assert.deepEqual(additionalInboxes(),[copied]);
+    assert.ok(!selectExtra(older).checked && !control('pass').value && !control('consent').checked && !control('router').value);
+    assert.equal(calls.length,beforeGroup);
+    panel.open=false;
+    reader.open=true;
+    await importContact(batch);
+    const before=calls.length;
+    rows()[0].querySelector('button').click();
+    openDeviceText();
+    panel.toggle();
+    assert.equal(control('action').value,'request_inbox');
+    assert.equal(control('contact').value,another);
+    assert.ok(!control('pass').value && !control('consent').checked && !control('router').value);
+    assert.equal(rows().length,0);
+    assert.equal(calls.length,before);
+    assert.deepEqual(additionalInboxes(),[]);
+    assert.ok(selectExtra(older) && selectExtra(copied));
+    selectExtra(copied).checked=true;
+    control('duration').value='preview';
+    resetDeviceTextAction({target:control('duration')});
+    assert.deepEqual(additionalInboxes(),[copied]);
+    const grants=routerGrants('request_inbox',[another,copied]);
+    assert.deepEqual(grants.map(chat=>chat.contact),[another,copied]);
+    control('router').value=pin;
+    resetDeviceTextAction({target:control('router')});
+    const requests=[another,copied].map((contact,i)=>({contact,expires_at:expiry,
+      code:'WBG-DEVICE-TEXT-1:'+(i?'c':'d').repeat(1366),inbox_request_qrs:[['a'],['b'],['c'],['d']],
+      inbox:{state:'waiting',expires_at:expiry,setup:{kind:'requested',duration:'preview',
+        approve_by:expiry-20,shared_route:false}}}));
+    await sendReview({requests:[requests[1],requests[0]]});
+    assert.match(control('status').textContent,/Reopen the link/);
+    assert.equal(control('messages').children.length,0);
+    await sendReview({requests});
+    assert.equal(calls.at(-1).action,'request_inbox');
+    assert.deepEqual(calls.at(-1).additional,[copied]);
+    assert.equal(calls.at(-1).inbox_duration,'preview');
+    assert.ok(!control('code').value && !initialSetup(older));
+    const results=control('messages').children;
+    assert.deepEqual(results.map(row=>row.querySelector('code').textContent),[another,copied]);
+    const issued=calls.length;
+    const requestClock=Date.now;
+    const due=(expiry-20)*1000;
+    Date.now=()=>due-1000;
+    const moveCode=label=>control('qrs').children.find(node=>node.textContent===label);
+    results[0].querySelector('button').click();
+    const nextCode=moveCode('Next contact');
+    assert.ok(!moveCode('Previous contact'));
+    const previousPanel=control('qrs').querySelector('details');
+    previousPanel.open=true;
+    previousPanel.toggle();
+    nextCode.click();
+    assert.equal(control('code').value,requests[1].code);
+    assert.ok(!control('qrs').contains(previousPanel) && !control('qrs').querySelector('details').open);
+    assert.ok(!moveCode('Next contact'));
+    moveCode('Previous contact').click();
+    assert.equal(control('code').value,requests[0].code);
+    nextCode.click();
+    assert.equal(control('code').value,requests[0].code);
+    const changed=initialSetup(copied);
+    changed.established=true;
+    moveCode('Next contact').click();
+    assert.ok(!control('code').value && !requestCodeExpiry && !control('qrs').children.length);
+    changed.established=false;
+    results[0].querySelector('button').click();
+    Date.now=()=>due;
+    moveCode('Next contact').click();
+    assert.ok(!control('code').value && !control('qrs').children.length && !requestCodeExpiry);
+    Date.now=()=>due-1000;
+    let firstCodeTimer;
+    for(const [i,row] of results.entries()){
+      row.querySelector('button').click();
+      if(!i) firstCodeTimer=requestCodeExpiry.timer;
+      assert.equal(deadlines.get(requestCodeExpiry.timer),due);
+      assert.equal(control('code').value,requests[i].code);
+      assert.equal(control('qrs').querySelector('code').textContent,requests[i].contact);
+      assert.ok(control('qrs').querySelector('details'));
+      assert.equal(initialSetup(requests[i].contact).setup.shared_route,false);
+    }
+    Date.now=()=>due;
+    assert.ok(!deadlines.has(firstCodeTimer));
+    firstCodeTimer();
+    assert.equal(control('code').value,requests[1].code);
+    requestCodeExpiry.timer();
+    assert.ok(!control('code').value && !control('qrs').children.length && control('output').classList.contains('hidden'));
+    assert.match(control('status').textContent,/request code expired.*Renew missed setup/);
+    assert.ok(control('reply-here').children.some(node=>node.textContent==='Review inboxes after approval'));
+    Date.now=()=>due-1;
+    results[0].querySelector('button').click();
+    assert.equal(control('code').value,requests[0].code);
+    Date.now=()=>due;
+    let copiedExpired=false;
+    navigator.clipboard={writeText:async()=>{copiedExpired=true}};
+    await copyDeviceText();
+    delete navigator.clipboard;
+    assert.ok(!copiedExpired && !control('code').value && !requestCodeExpiry);
+    Date.now=()=>due-1;
+    results[1].querySelector('button').click();
+    const latePanel=control('qrs').querySelector('details');
+    Date.now=()=>due;
+    latePanel.open=true;
+    latePanel.toggle();
+    assert.ok(!control('code').value && !control('qrs').children.length && !latePanel.querySelector('canvas').frame);
+    results[1].querySelector('button').click();
+    assert.ok(results[1].querySelector('button').disabled);
+    assert.match(results[1].querySelector('p').textContent,/Renew missed setup/);
+    Date.now=requestClock;
+    const waitFirst=control('reply-here').children.find(node=>node.textContent==='Wait for setup · 2 inboxes');
+    changed.established=true;
+    waitFirst.click();
+    assert.equal(control('action').value,'request_inbox');
+    changed.established=false;
+    control('pass').value='stale';
+    control('consent').checked=true;
+    waitFirst.click();
+    assert.equal(control('action').value,'receive_inbox');
+    assert.equal(control('contact').value,another);
+    assert.deepEqual(additionalInboxes(),[copied]);
+    assert.equal(control('router').value,pin);
+    assert.ok(control('wait-for-setup').checked && !control('wait-for-text').checked && !control('sync').checked);
+    assert.ok(!control('pass').value && !control('consent').checked && !control('remember').checked);
+    assert.ok(!control('code').value && !control('qrs').children.length);
+    // An otherwise identical replacement must fail closed before any check.
+    linkedTextIdentity.inbox_access=linkedTextIdentity.inbox_access.map(item=>({...item}));
+    await sendReview({checks:[]});
+    assert.equal(calls.length,issued);
+    assert.equal(control('router').value,'');
+    assert.ok(!control('consent').checked && !control('pass').value);
+    results[0].querySelector('button').click();
+    assert.ok(!control('code').value && !control('qrs').children.length);
+    assert.equal(calls.length,issued);
+    // Reconstruct the directory as on reopen. Missing codes may only
+    // be recovered for the same pin, expiry and original request window.
+    const waiting=()=>el('link-waiting-inboxes').children.flatMap(row=>row.children)
+      .find(node=>node.textContent==='Review 2 private request codes');
+    const restored=()=>resumedInboxAccess({setup_checks:[[another,copied]],
+      inbox_access:requests.map(({contact,expires_at,inbox})=>({contact,expires_at,established:false,setup:inbox.setup}))});
+    linkedTextIdentity.inbox_access=restored();
+    showWaitingInboxes();
+    const oldReview=waiting();
+    const sibling=initialSetup(copied);
+    const original=sibling.setup;
+    for(const change of [{approve_by:expiry-1},{duration:'one_day'},{shared_route:true},{checkGroup:[copied]}]){
+      sibling.setup={...original,...change};
+      assert.ok(!routerGrants('request_inbox',[another,copied]));
+      assert.deepEqual(privateSetupContacts(another),[another]);
+    }
+    sibling.setup=original;
+    linkedTextIdentity.inbox_access=restored();
+    control('contact').value=older;
+    oldReview.click();
+    assert.equal(control('contact').value,older);
+    showWaitingInboxes();
+    waiting().click();
+    assert.equal(control('action').value,'request_inbox');
+    assert.equal(control('contact').value,another);
+    assert.deepEqual(additionalInboxes(),[copied]);
+    assert.ok(!selectExtra(older));
+    assert.ok(control('duration').disabled && !control('consent').checked && !control('pass').value);
+    assert.match(control('consent-label').textContent,/without sending/);
+    assert.equal(control('router').value,'');
+    assert.equal(calls.length,issued);
+    control('router').value=pin;
+    resetDeviceTextAction({target:control('router')});
+    initialSetup(copied).established=true;
+    await sendReview({requests});
+    assert.equal(calls.length,issued);
+    assert.equal(control('pass').value,'');
+    assert.ok(!control('consent').checked);
+    // A private resume can match a pending batch to a different, ready
+    // inbox. Never infer this from the address or a common display name.
+    const source={contact:older,established:true,expires_at:expiry};
+    const hint={contact:older,router:pin,expires_at:expiry};
+    linkedTextIdentity.inboxes.push(older);
+    linkedTextIdentity.inbox_routers=[hint];
+    const resumeWithSource=matches=>resumedInboxAccess({setup_checks:[[another,copied]],
+      setup_router_sources:matches,inbox_routers:[hint],inbox_access:[source,...restored()]});
+    const both={[another]:older,[copied]:older};
+    linkedTextIdentity.inbox_access=resumeWithSource({[another]:older});
+    assert.ok(!matchingSetupRouter([another,copied],'request_inbox'));
+    linkedTextIdentity.inbox_access=resumeWithSource(both);
+    for(const action of ['reply_inbox','check_inbox','send_request_inbox','sync_history'])
+      assert.ok(!matchingSetupRouter([another,copied],action));
+    const liveSource=linkedTextIdentity.inbox_access.find(entry=>entry.contact===older);
+    liveSource.needs_reapproval=true;
+    assert.ok(!matchingSetupRouter([another,copied],'receive_inbox'));
+    liveSource.needs_reapproval=false;
+    linkedTextIdentity.renewals.push({contact:older});
+    assert.ok(!matchingSetupRouter([another,copied],'request_inbox'));
+    linkedTextIdentity.renewals.pop();
+    // A missed private batch may use the same matching source, but a
+    // replacement after selection must discard the address and consent.
+    for(const id of [another,copied]){
+      const item=initialSetup(id);
+      item.setup={...item.setup,duration:'one_day',approve_by:1};
+    }
+    showWaitingInboxes();
+    el('link-waiting-inboxes').children.flatMap(row=>row.children)
+      .find(node=>node.textContent==='Renew missed setup privately · 2 inboxes').click();
+    assert.equal(control('action').value,'renew_inbox');
+    assert.equal(control('router').value,'');
+    control('use-router').click();
+    assert.equal(control('router').value,pin);
+    linkedTextIdentity.inbox_routers=[{...hint}];
+    await sendReview({});
+    assert.equal(calls.length,issued);
+    assert.ok(!control('router').value && !control('pass').value && !control('consent').checked);
+    linkedTextIdentity.inbox_routers=[hint];
+    linkedTextIdentity.inbox_access=resumeWithSource(both);
+    showWaitingInboxes();
+    waiting().click();
+    assert.equal(control('router').value,'');
+    assert.equal(control('use-router').textContent,'Use matching inbox router');
+    assert.ok(!control('setup-source').classList.contains('hidden'));
+    control('pass').value='temporary';
+    control('consent').checked=true;
+    control('use-router').click();
+    assert.equal(control('router').value,pin);
+    assert.ok(!control('pass').value && !control('consent').checked && !control('remember').checked);
+    linkedTextIdentity.inbox_routers=[{...hint}];
+    await sendReview({requests});
+    assert.equal(calls.length,issued);
+    assert.equal(control('router').value,'');
+    assert.ok(!control('pass').value && !control('consent').checked);
+    linkedTextIdentity.inbox_routers=[hint];
+    showWaitingInboxes();
+    waiting().click();
+    control('use-router').click();
+    await sendReview({requests});
+    assert.equal(calls.length,issued+1);
+    assert.equal(calls.at(-1).action,'request_inbox');
+    assert.equal(calls.at(-1).reviewed_until,expiry-20);
+    assert.deepEqual(calls.at(-1).additional,[copied]);
+    assert.equal(control('messages').children.length,2);
+    assert.ok(!control('code').value);
+    control('messages').children[1].querySelector('button').click();
+    assert.equal(control('code').value,requests[1].code);
+    control('reply-here').children.find(node=>node.textContent==='Review inboxes after approval').click();
+    const mixed=[{contact:another,established:true,can_reply:true,pending:false,received:0,expires_at:expiry},
+      {contact:copied,established:false,can_reply:false,pending:false,received:0,expires_at:expiry}];
+    await sendReview({checks:mixed});
+    assert.match(control('status').textContent,/Setup complete for 1\. Still waiting for 1\./);
+    const wait=control('reply-here').children.find(node=>node.textContent==='Wait for setup · 1 inbox');
+    const pending=initialSetup(copied);
+    pending.established=true;
+    wait.click();
+    assert.equal(control('contact').value,another);
+    pending.established=false;
+    wait.click();
+    assert.equal(calls.length,issued+2);
+    assert.equal(control('action').value,'receive_inbox');
+    assert.equal(control('contact').value,copied);
+    assert.deepEqual(additionalInboxes(),[]);
+    assert.equal(control('router').value,pin);
+    assert.equal(control('single-display').value,'summary');
+    assert.ok(control('wait-for-setup').checked && !control('consent').checked && !control('pass').value);
+    await sendReview({...mixed[1],established:true,can_reply:true,summary_only:true});
+    assert.equal(calls.at(-1).wait_for_setup,true);
+    assert.ok(!calls.at(-1).wait_for_text && !calls.at(-1).history_consent && !calls.at(-1).additional);
+    assert.ok(!control('wait-for-setup').checked && control('wait-for-setup-row').classList.contains('hidden'));
+    // A single unfinished inbox has no setup_checks group after restart.
+    const singlePending={contact:copied,established:false,expires_at:expiry,setup:requests[1].inbox.setup};
+    linkedTextIdentity.inbox_access=resumedInboxAccess({inbox_access:[source,singlePending],
+      setup_router_sources:{[copied]:older},inbox_routers:[hint]});
+    const saved=matchingSetupRouter([copied],'receive_inbox');
+    assert.equal(saved.router,pin);
+    showWaitingInboxes();
+    const waitAgain=el('link-waiting-inboxes').children[0].children
+      .find(node=>node.textContent==='Wait for setup · 1 inbox');
+    const beforeWait=calls.length;
+    waitAgain.click();
+    assert.equal(control('action').value,'receive_inbox');
+    assert.equal(control('router').value,'');
+    assert.equal(control('single-display').value,'summary');
+    assert.ok(control('wait-for-setup').checked);
+    control('router').value=pin;
+    resetDeviceTextAction({target:control('router')});
+    assert.ok(control('wait-for-setup').checked && !control('consent').checked);
+    assert.equal(control('single-display').value,'summary');
+    control('router').value='';
+    resetDeviceTextAction({target:control('router')});
+    control('pass').value='stale';
+    control('consent').checked=true;
+    control('use-router').click();
+    assert.equal(control('router').value,pin);
+    assert.ok(control('wait-for-setup').checked && !control('consent').checked && !control('pass').value);
+    assert.equal(calls.length,beforeWait);
+    await sendReview({...mixed[1],summary_only:true});
+    assert.equal(calls.length,beforeWait+1);
+    assert.equal(calls.at(-1).action,'receive_inbox');
+    assert.ok(calls.at(-1).wait_for_setup && calls.at(-1).summary_only && !calls.at(-1).history_consent);
+    hint.expires_at=0;
+    assert.ok(!currentRouterChoice(saved,'receive_inbox',[copied]));
+    hint.expires_at=expiry;
+    removeRouterHint(older);
+    assert.ok(!matchingSetupRouter([copied],'receive_inbox'));
+    // A setup wait may request Android's prompt for a narrower selection.
+    // It must keep waiting for both contacts and never release a draft.
+    linkedTextIdentity.labRouter=labPin;
+    const prepareWait=router=>{
+      linkedTextIdentity.inbox_access=restored();
+      showWaitingInboxes();
+      el('link-waiting-inboxes').children.flatMap(row=>row.children)
+        .find(node=>node.textContent==='Wait for setup · 2 inboxes').click();
+      control('router').value=router;
+      resetDeviceTextAction({target:control('router')});
+      assert.ok(control('wait-for-setup').checked && !control('background').checked);
+      control('pass').value='stale';
+      control('consent').checked=control('background').checked=true;
+      control('background').change();
+      assert.ok(control('wait-for-setup').checked && !control('pass').value && !control('consent').checked);
+      const choices=control('background-choices').querySelectorAll('input');
+      assert.deepEqual(choices.map(box=>box.value),[another,copied]);
+      return choices;
+    };
+    const beforeBackground=calls.length;
+    prepareWait(pin);
+    await sendReview({});
+    assert.equal(calls.length,beforeBackground);
+    assert.ok(!control('background').checked && !control('consent').checked);
+    assert.match(control('status').textContent,/Choose the lab router/);
+    prepareWait(labPin);
+    control('wait-for-setup').checked=false;
+    control('wait-for-setup').change();
+    assert.ok(!control('background').checked);
+    prepareWait(labPin);
+    await sendReview({checks:mixed,background_unavailable:true});
+    assert.equal(calls.length,beforeBackground+1);
+    assert.ok(calls.at(-1).wait_for_setup && calls.at(-1).background_consent);
+    assert.deepEqual(calls.at(-1).background_contacts,[another,copied]);
+    assert.match(control('status').textContent,/Background checks stayed off/);
+    const readyReview=()=>control('reply-here').children.find(node=>
+      node.textContent==='Review background checks for 1 ready inbox');
+    const retry=readyReview();
+    const readyEntry=linkedTextIdentity.inbox_access.find(item=>item.contact===another);
+    readyEntry.needs_reapproval=true;
+    retry.click();
+    assert.deepEqual(additionalInboxes(),[copied]);
+    readyEntry.needs_reapproval=false;
+    retry.click();
+    assert.equal(calls.length,beforeBackground+1);
+    assert.equal(control('action').value,'receive_inbox');
+    assert.equal(control('contact').value,another);
+    assert.deepEqual(additionalInboxes(),[]);
+    assert.equal(control('router').value,labPin);
+    assert.equal(control('single-display').value,'summary');
+    assert.ok(control('background').checked && !control('wait-for-setup').checked);
+    assert.ok(!control('consent').checked && !control('pass').value);
+    linkedTextIdentity.inbox_access=linkedTextIdentity.inbox_access.map(item=>({...item}));
+    await sendReview({});
+    assert.equal(calls.length,beforeBackground+1);
+    const pendingOnly=prepareWait(labPin);
+    pendingOnly[0].checked=false;
+    control('background-choices').change();
+    await sendReview({checks:mixed,background_unavailable:true});
+    assert.deepEqual(calls.at(-1).background_contacts,[copied]);
+    assert.ok(!readyReview());
+    prepareWait(labPin);
+    await sendReview({checks:mixed,background_unavailable:true});
+    readyReview().click();
+    await sendReview({...mixed[0],summary_only:true});
+    const narrower=calls.at(-1);
+    assert.equal(narrower.action,'receive_inbox');
+    assert.equal(narrower.contact,another);
+    assert.ok(narrower.background_consent && narrower.summary_only &&
+      !narrower.additional && !narrower.wait_for_setup && !narrower.history_consent && !narrower.input);
+    const schedule=prepareWait(labPin);
+    schedule[1].checked=false;
+    control('background-choices').change();
+    await sendReview({checks:mixed,background_offered:1});
+    const requested=calls.at(-1);
+    assert.equal(requested.action,'receive_inbox');
+    assert.deepEqual(requested.additional,[copied]);
+    assert.deepEqual(requested.background_contacts,[another]);
+    assert.ok(requested.wait_for_setup && requested.background_consent &&
+      !requested.wait_for_text && !requested.history_consent && !requested.input);
+    assert.match(control('status').textContent,/Android prompt for background checks on 1 inbox/);
+    panel.open=false;
+  }
   // A missing or incomplete transfer list cannot preserve an old route
   // or clear another contact's unread reminder.
   refreshImportedChats({history:{contact:'primary'},refreshed:2,refreshed_unopened:{three:0}});
@@ -8451,7 +16989,8 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   assert.equal(linkedTextIdentity.sealedChats.three,3);
   reader.open=false;
   Object.assign(state,{pairedBrowser:true,deviceTextMode:'desktop_link'});
-  await reopen('link-resume-activity',{...replyPage,unopened_chats:{},unseen_replies:{}});
+  await reopen('link-resume-activity',{...replyPage,lab_router:labPin,unopened_chats:{},unseen_replies:{}});
+  assert.equal(linkedTextIdentity.labRouter,null);
   assert.deepEqual(calls.at(-1),{path:'/api/v1/desktop/resume-inboxes',
     body:{passphrase:'temporary',read_activity_if_single:true}});
   reader.toggle();
@@ -8487,6 +17026,7 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   await reopen('link-resume-read',{...resumeData,unopened_chats:{}});
   assert.equal(reader.open,false);
   assert.match(el('link-new-status').textContent,/No new texts/);
+  await missingLastChat();
   await reopen('link-resume-last',lastPage);
   assert.deepEqual(calls.at(-1),{path:'/api/v1/desktop/resume-inboxes',body:{passphrase:'temporary',read_last_chat:true}});
   linkedTextIdentity=null;
@@ -8496,10 +17036,2418 @@ const submit = ()=>submitDeviceText({preventDefault(){}});
   renderDeviceTextAccess();
   assert.ok(el('link-read-option').classList.contains('hidden'));
   const beforeGeneric=calls.length;
+  await submitDeviceLink({preventDefault(){},currentTarget:{id:'link-start'},submitter:{id:'link-resume-update'}});
   await submitDeviceLink({preventDefault(){},currentTarget:{id:'link-start'},submitter:{id:'link-resume-activity'}});
   await submitDeviceLink({preventDefault(){},currentTarget:{id:'link-start'},submitter:{id:'link-resume-replies'}});
   await submitDeviceLink({preventDefault(){},currentTarget:{id:'link-start'},submitter:{id:'link-resume-last'}});
   assert.equal(calls.length,beforeGeneric);
+  // Exercise the Android picker and the real form together. A delayed
+  // camera callback cannot select a replacement grant or submit a renewal.
+  {
+    Object.assign(state,{pairedBrowser:false,deviceTextMode:'setup',unlocked:false});
+    navigator.userAgent='WobbegongAndroidTest WobbegongLinkScanner WobbegongContactScanner WobbegongInboxConfirmationScanner';
+    window.navigator=navigator;
+    for(const suffix of ['id-clear','scan-router','scan-approval','scan-account','scan-copy','scan-revocation'])
+      fields.set('link-'+suffix,field());
+    for(const button of [el('link-scan-router'),el('link-scan-contact'),control('contact'),control('use-lab-router'),control('router')])
+      button.getClientRects=()=>[{}];
+    enableLinkScanner();
+    const scan=()=>el('link-scan-router').click({isTrusted:true,preventDefault(){}});
+    const result=()=>document['wbg-link-scan']({detail:labPin});
+    const pick=()=>control('use-lab-router').click({isTrusted:true});
+    // A scan can fill only the open local review. Checking an uncertain
+    // delivery must not authorize a retry or release the next draft.
+    {
+      const address=labPin.replace('192.168.1.2','127.0.0.1');
+      const receive=(detail=address)=>document['wbg-link-scan']({detail});
+      const pending={contact:'second',expires_at:due,reply_count:2};
+      const queue={...resumeData,inboxes:['second'],pending_replies:[pending],
+        inbox_access:[{contact:'second',established:true,expires_at:due}],
+        reviewed_queue:{...pending,pending:true,established:true,queue_after:revision,
+          reviewed_replies:['uncertain','still queued']}};
+      const previous=panel.querySelectorAll;
+      panel.querySelectorAll=()=>ids.map(el);
+      for(const change of ['grant','contact','cancel','route','check']){
+        el('link-new').open=true;
+        await reopen('link-resume-queue',queue);
+        openDeviceText();
+        panel.toggle();
+        const before=calls.length;
+        const manual=control('reply-here').querySelector('details');
+        manual.open=true;
+        const router=manual.querySelector('label').querySelector('textarea');
+        const camera=manual.querySelector('a');
+        assert.equal(camera.href,'/android/scan-router');
+        camera.getClientRects=()=>[{}];
+        const start=(isTrusted=true)=>camera.click({isTrusted,preventDefault(){}});
+        start(false); receive();
+        start(); receive(labPin); receive();
+        start(); panel.input(); receive();
+        start(); manual.open=false; manual.toggle(); manual.open=true; receive();
+        assert.equal(router.value,'');
+        router.value='manual';
+        start(); receive();
+        assert.equal(router.value,'manual');
+        router.value='';
+        control('pass').value='old';
+        control('consent').checked=control('remember').checked=true;
+        start();
+        if(change==='grant') linkedTextIdentity.inbox_access=[{...linkedTextIdentity.inbox_access[0]}];
+        if(change==='contact') control('contact').value='first';
+        if(change==='cancel') discardDeviceTextResult();
+        receive();
+        assert.equal(control('router').value,'');
+        assert.equal(control('action').value,'review_queue_inbox');
+        assert.ok(!control('pass').value && !control('consent').checked && !control('remember').checked);
+        assert.equal(calls.length,before);
+        if(!['route','check'].includes(change)){
+          assert.equal(router.value,'');
+          continue;
+        }
+        assert.equal(router.value,address);
+        manual.children.find(b=>b.textContent==='Check for receipt · Receive only').click();
+        assert.equal(control('action').value,'receive_inbox');
+        assert.equal(control('router').value,address);
+        assert.equal(control('single-display').value,'summary');
+        assert.equal(calls.length,before);
+        if(change==='route') control('router').value=address.replace('127.0.0.1:','127.0.0.1:1');
+        control('pass').value='fresh';
+        control('consent').checked=true;
+        answer={pending:true,delivered:true,established:true,confirmed_replies:1,expires_at:due,
+          reply_count:1,first_unsent:true,received:0,summary_only:true,messages:[]};
+        await submit();
+        if(change==='route'){
+          assert.equal(calls.length,before);
+          continue;
+        }
+        assert.equal(calls.length,before+1);
+        const check=calls.at(-1);
+        assert.equal(check.action,'receive_inbox');
+        assert.equal(check.router,address);
+        assert.equal(check.contact,'second');
+        assert.ok(check.summary_only && !check.queue_after && !check.input && !check.additional &&
+          !check.remember_router && !check.background_consent && !check.history_consent);
+      }
+      for(const change of ['uncertain','cancel','grant','fill']){
+        el('link-new').open=true;
+        const unsent=change!=='uncertain';
+        await reopen('link-resume-queue',{...queue,pending_replies:[{...pending,first_unsent:unsent}],
+          reviewed_queue:{...queue.reviewed_queue,first_unsent:unsent}});
+        openDeviceText();
+        panel.toggle();
+        control('messages').children[1].children.find(b=>b.textContent==='Edit reply').click();
+        const manual=control('draft-address').querySelector('details');
+        if(!unsent){assert.ok(!manual);continue;}
+        manual.open=true;
+        const router=manual.querySelector('label').querySelector('textarea');
+        const camera=manual.querySelector('a');
+        camera.getClientRects=()=>[{}];
+        const before=calls.length;
+        camera.click({isTrusted:true,preventDefault(){}});
+        if(change==='cancel') discardDeviceTextResult();
+        if(change==='grant') linkedTextIdentity.inbox_access=[{...queue.inbox_access[0]}];
+        receive();
+        assert.equal(router.value,change==='fill'?address:'');
+        assert.equal(control('router').value,'');
+        assert.equal(calls.length,before);
+        if(change==='fill'){
+          manual.querySelector('button').click();
+          assert.equal(el('reply-activity-router').textContent,address);
+          assert.equal(control('input').value,'still queued');
+          assert.ok(!el('reply-activity-consent').checked);
+          closeDraftActivity();
+        }
+      }
+      panel.querySelectorAll=previous;
+    }
+    // A first private request can start from a typed ID, without history
+    // or a previous inbox. Bind the shortcut to this link and contact.
+    {
+      const peer='WBG0:'+'a'.repeat(42)+'A', other='WBG0:'+'b'.repeat(42)+'A';
+      const owner='WBG0:'+'c'.repeat(42)+'A';
+      const loopback=labPin.replace('192.168.1.2','127.0.0.1');
+      const startPrivate=async (profile={})=>{
+        el('link-new').open=true;
+        await reopen('link-resume',{account:owner,device:'phone',contacts:[],...profile});
+        panel.open=true;
+        openDeviceText();
+        control('router').value='';
+        control('contact').value=peer;
+        choose('request_inbox');
+      };
+      await startPrivate();
+      {
+        const scanContact=el('link-scan-contact');
+        const scanId=(isTrusted=true)=>scanContact.click({isTrusted,preventDefault(){}});
+        const readId=(id=peer,prefix='WBG-INBOX-CONTACT-1:')=>document['wbg-link-scan']({detail:prefix+id});
+        const beforeId=calls.length;
+        assert.ok(scanContact.classList.contains('hidden'));
+        control('contact').value='';
+        resetDeviceTextAction({target:control('contact')});
+        assert.ok(!scanContact.classList.contains('hidden'));
+        const manualBox=control('entered-ids');
+        const manualPanel=manualBox.querySelector('details');
+        const manualList=manualPanel.querySelector('label').querySelector('textarea');
+        manualList.closest=()=>manualPanel;
+        const findManual=manualBox.querySelector;
+        manualBox.querySelector=function(selector){
+          return selector==='textarea' && this.contains(manualList)?manualList:findManual.call(this,selector);
+        };
+        manualList.value=peer+','+other;
+        scanId(); readId(peer);
+        assert.ok(manualPanel.open && manualList.focused && !control('contact').value);
+        assert.equal(manualList.value,peer+','+other);
+        manualList.value='';
+        scanId(); panel.input();
+        assert.ok(manualBox.contains(manualPanel));
+        manualBox.querySelector=findManual;
+        scanId(false); readId();
+        scanId(); readId(owner);
+        scanId(); readId(peer,'WBG-LINK-ACCOUNT-1:');
+        scanId(); readId(peer+'x');
+        scanId(); panel.input(); readId();
+        scanId(); linkedTextIdentity={...linkedTextIdentity}; readId();
+        scanId(); control('router').value=labPin; readId(); control('router').value='';
+        scanId(); control('action').value='reply_inbox'; readId(); control('action').value='request_inbox';
+        scanId(); linkedTextIdentity.pending_replies=[{contact:peer}]; readId(); linkedTextIdentity.pending_replies=[];
+        assert.equal(control('contact').value,'');
+        scanId(); control('contact').value=other; readId();
+        assert.equal(control('contact').value,other);
+        control('contact').value='';
+        control('pass').value='stale'; control('consent').checked=control('remember').checked=true;
+        scanId();
+        assert.ok(!control('pass').value && !control('consent').checked && !control('remember').checked);
+        readId(); readId(other);
+        assert.equal(control('contact').value,peer);
+        assert.equal(control('review-contact').textContent,peer);
+        assert.equal(control('router').value,'');
+        assert.ok(scanContact.classList.contains('hidden'));
+        clearDeviceText();
+        assert.equal(control('review-contact').textContent,'');
+        assert.equal(calls.length,beforeId);
+        // Set up several new contacts without importing the address book.
+        // A delayed scan cannot change a revised list or authorize a send.
+        await startPrivate({lab_router:labPin});
+        const staged=control('entered-ids');
+        const editIds=label=>staged.children.find(node=>node.textContent===label);
+        const addId=()=>editIds('Add another contact ID');
+        const extraIds=['d','e'].map(c=>'WBG0:'+c.repeat(42)+'A');
+        const prior=calls.length;
+        const scanGroup=ids=>{scanId(); readId(ids.join(','),'WBG-INBOX-CONTACTS-1:')};
+        const moreScanned=count=>{
+          const panel=control('reply-here').children.find(node=>node.tag==='details' &&
+            node.querySelector('summary')?.textContent==='More from this scan ('+count+')');
+          assert.ok(panel && !panel.open);
+          panel.open=true;
+          return panel.querySelector('button');
+        };
+        control('contact').value='';
+        resetDeviceTextAction({target:control('contact')});
+        scanId();readId([peer,other].join(','),'WBG-FIND-CONTACTS-1:');
+        assert.ok(!enteredInboxIds && !control('contact').value);
+        assert.match(control('status').textContent,/cannot start setup/);
+        for (const bad of [[peer],[peer,owner],[peer,peer],[peer,other+' '],[peer,other,...extraIds,peer]]) {
+          scanGroup(bad);
+          assert.ok(!enteredInboxIds && !control('contact').value);
+        }
+        linkedTextIdentity.contacts=[{contact:other}];
+        scanGroup([peer,other]);
+        assert.ok(!enteredInboxIds && !control('contact').value);
+        linkedTextIdentity.contacts=[];
+        control('pass').value='old'; control('consent').checked=true;
+        scanGroup([peer,other,...extraIds]);
+        assert.equal(control('contact').value,peer);
+        assert.deepEqual(additionalInboxes(),[other,...extraIds]);
+        assert.ok(!control('pass').value && !control('consent').checked && !control('router').value);
+        // The first ID of an all-new QR can be dropped too.
+        editIds('Change contacts').click();
+        const allNew=staged.querySelector('div'), allRows=allNew.querySelector('div');
+        assert.deepEqual(allRows.children.map(row=>row.querySelector('input').value),[peer,other,...extraIds]);
+        for(const row of allRows.children) {
+          const box=row.querySelector('input');
+          assert.ok(!box.checked);
+          box.checked=box.value!==peer;
+        }
+        allRows.change();
+        allNew.querySelector('button').click();
+        assert.deepEqual([control('contact').value,...additionalInboxes()],[other,...extraIds]);
+        editIds('Change contacts').click();
+        scanGroup([peer,other,...extraIds]);
+        assert.equal(calls.length,prior);
+        for(let n=0;n<3;n++) editIds('Remove ID 1').click();
+        control('pass').value='old'; control('consent').checked=true;
+        const oldAdd=addId();
+        oldAdd.click();
+        assert.deepEqual(additionalInboxes(),[peer]);
+        scanGroup([other,...extraIds]);
+        assert.deepEqual(additionalInboxes(),[peer]);
+        assert.ok(!control('pass').value && !control('consent').checked && !control('contact').value);
+        scanId(); readId(peer);
+        assert.ok(!control('contact').value);
+        scanId(); editIds('Use listed IDs').click(); readId(other);
+        assert.equal(control('contact').value,peer);
+        oldAdd.click();
+        assert.deepEqual(additionalInboxes(),[]);
+        addId().click();
+        scanId(); readId(other);
+        for(const id of extraIds) { addId().click(); scanId(); readId(id); }
+        assert.ok(!addId());
+        assert.deepEqual(additionalInboxes(),[peer,other,extraIds[0]]);
+        pick();
+        assert.equal(control('router').value,labPin);
+        control('pass').value='old'; control('consent').checked=true;
+        editIds('Remove ID 2').click();
+        assert.deepEqual(additionalInboxes(),[peer,extraIds[0]]);
+        assert.ok(!control('router').value && !control('pass').value && !control('consent').checked);
+        editIds('Remove ID 2').click();
+        const pair=[extraIds[1],peer];
+        scan(); result();
+        assert.equal(control('router').value,labPin);
+        assert.equal(calls.length,prior);
+        const pending=pair.map((contact,i)=>({contact,expires_at:expiry,
+          code:'WBG-DEVICE-TEXT-1:'+(i?'c':'d').repeat(1366),inbox_request_qrs:[['a'],['b'],['c'],['d']],
+          inbox:{state:'waiting',expires_at:expiry,setup:{kind:'requested',duration:'preview',
+            approve_by:expiry-20,shared_route:false}}}));
+        answer={requests:pending};
+        control('pass').value='fresh'; control('consent').checked=true;
+        await submit();
+        assert.equal(calls.length,prior+1);
+        assert.equal(calls.at(-1).action,'request_inbox');
+        assert.ok(calls.at(-1).new_contact_ids && !calls.at(-1).history_consent);
+        assert.equal(calls.at(-1).contact,pair[0]);
+        assert.deepEqual(calls.at(-1).additional,[peer]);
+        assert.equal(linkedTextIdentity.contacts.length,0);
+        assert.deepEqual(control('messages').children.map(row=>row.querySelector('code').textContent),pair);
+        assert.ok(!enteredInboxIds && !staged.children.length);
+        clearDeviceText();
+        await reopen('link-resume',{account:owner,device:'phone',contacts:[],inboxes:pair,
+          lab_router:labPin,setup_checks:[pair],inbox_access:pending.map(item=>({
+            contact:item.contact,expires_at:expiry,established:false,setup:item.inbox.setup}))});
+        const retryIds=el('link-waiting-inboxes').children.flatMap(row=>row.children)
+          .find(node=>node.textContent==='Review 2 private request codes');
+        retryIds.click(); openDeviceText(); panel.toggle();
+        assert.deepEqual(additionalInboxes(),[peer]);
+        assert.ok(!control('pass').value && !control('consent').checked);
+        pick();
+        answer={requests:pending};
+        control('pass').value='fresh'; control('consent').checked=true;
+        await submit();
+        assert.ok(calls.at(-1).new_contact_ids);
+        assert.equal(calls.at(-1).reviewed_until,expiry-20);
+        clearDeviceText();
+        // An existing inbox must not be copied into an additional chat.
+        const existing={contact:other,established:true,expires_at:Math.floor(Date.now()/1000)+600};
+        const previousFields=panel.querySelectorAll;
+        panel.querySelectorAll=()=>ids.map(el);
+        clearDeviceText();
+        // A repeated ID scan can find pending requests without grouping
+        // different pins or expanding the selection to an unscanned chat.
+        {
+          const unseen='WBG0:'+'f'.repeat(42)+'A', fresh=extraIds[0];
+          const saved=[...pair,unseen,other];
+          const begin=async()=>{
+            await startPrivate({lab_router:labPin,inboxes:saved,setup_checks:[[...pair,unseen]],
+              inbox_access:saved.map(contact=>({contact,established:false,expires_at:expiry,
+                setup:{...pending[0].inbox.setup}}))});
+            control('contact').value='';
+            resetDeviceTextAction({target:control('contact')});
+          };
+          const pendingRows=count=>{
+            const review=staged.querySelector('details');
+            assert.equal(review.querySelector('summary').textContent,'Resume inbox setup ('+count+')');
+            review.open=true;
+            return review.querySelectorAll('article');
+          };
+          const find=(row,label)=>row.children.find(child=>child.textContent===label);
+          await begin();
+          const before=calls.length;
+          // Directory searches must not expand a combined QR to every
+          // pending inbox on the same router.
+          const filter=el('link-search');
+          filter.value=[...pair,other].join(',');
+          showSavedConversations();
+          const found=el('link-matches').querySelectorAll('article');
+          assert.equal(found.length,3);
+          for(const row of found) {
+            const id=row.querySelector('code').textContent;
+            assert.ok(pair.includes(id) || id===other);
+            assert.equal(!!find(row,'Review setup for 2 inboxes'),pair.includes(id));
+            assert.ok(!row.children.some(field=>field.textContent.includes(unseen)));
+          }
+          filter.value='';
+          showSavedConversations();
+          scanGroup([other,peer,fresh,pair[0]]);
+          const rows=pendingRows(3);
+          assert.equal(rows.length,2);
+          assert.equal(rows[0].querySelector('strong').textContent,pair.join(', '));
+          assert.equal(rows[1].querySelector('strong').textContent,other);
+          assert.deepEqual(staged.querySelector('div').querySelector('div').querySelectorAll('input').map(box=>box.value),[fresh]);
+          const wait=find(rows[0],'Wait for setup · 2 inboxes');
+          const retry=find(rows[0],'Review 2 private request codes');
+          const grant=initialSetup(peer), deadline=grant.setup.approve_by;
+          grant.setup.approve_by=1;
+          wait.click(); retry.click();
+          assert.ok(!control('contact').value);
+          assert.match(control('status').textContent,/Inbox setup changed/);
+          grant.setup.approve_by=deadline;
+          scanId(); readId(peer);
+          const single=pendingRows(1);
+          wait.click(); retry.click();
+          assert.ok(!control('contact').value && !control('router').value);
+          control('pass').value='stale'; control('consent').checked=true;
+          find(single[0],'Review private request code').click();
+          assert.equal(calls.length,before);
+          assert.equal(control('contact').value,peer);
+          assert.deepEqual(additionalInboxes(),[]);
+          assert.ok(!control('pass').value && !control('consent').checked && !staged.children.length);
+          assert.equal(reviewedSetup.setup.approve_by,deadline);
+          await begin();
+          scanGroup([other,...pair]);
+          find(pendingRows(3)[0],'Review 2 private request codes').click();
+          pick();
+          answer={requests:pending};
+          control('pass').value='fresh'; control('consent').checked=true;
+          const beforeRetry=calls.length;
+          await submit();
+          assert.equal(calls.length,beforeRetry+1);
+          const retryBody=calls.at(-1);
+          assert.equal(retryBody.action,'request_inbox');
+          assert.deepEqual([retryBody.contact,...retryBody.additional],pair);
+          assert.equal(retryBody.reviewed_until,deadline);
+          assert.ok(!retryBody.history_consent && !retryBody.remember_router);
+          clearDeviceText();
+          await begin();
+          scanGroup([other,...pair]);
+          const count=calls.length;
+          find(pendingRows(3)[0],'Wait for setup · 2 inboxes').click();
+          assert.equal(control('action').value,'receive_inbox');
+          assert.deepEqual([control('contact').value,...additionalInboxes()],pair);
+          assert.ok(control('wait-for-setup').checked && !control('consent').checked && !control('pass').value);
+          assert.ok(!control('sync').checked && !control('background').checked && !staged.children.length);
+          assert.equal(calls.length,count);
+          clearDeviceText();
+        }
+        // Scanning a group does not establish that its members use the
+        // same router. Only the saved history grants can establish that.
+        {
+          const unseen='WBG0:'+'f'.repeat(42)+'A';
+          const route=[peer,extraIds[0],unseen], separate=extraIds[1];
+          const group=[separate,other,extraIds[0],peer];
+          const begin=async()=>{
+            await startPrivate({contacts:[...route,separate].map(contact=>({contact,alias:'Same',history_shared:true})),
+              setup_groups:[route],history_routers:route.map(contact=>({contact,router:loopback}))});
+            control('contact').value='';
+            resetDeviceTextAction({target:control('contact')});
+            scanGroup(group);
+          };
+          const selectShared=()=>{
+            const privateRows=staged.querySelector('div').querySelector('div');
+            assert.deepEqual(privateRows.querySelectorAll('input').map(box=>box.value),[other]);
+            const shared=staged.querySelector('details');
+            shared.open=true;
+            const forms=shared.children.filter(node=>node.tag==='div');
+            const lists=forms.map(form=>form.querySelector('div'));
+            assert.deepEqual(lists.map(list=>list.querySelectorAll('input').map(box=>box.value)),
+              [[peer,extraIds[0]],[separate]]);
+            for(const input of lists[0].querySelectorAll('input')){
+              assert.ok(!input.checked);
+              input.checked=true;
+            }
+            lists[0].change();
+            return forms[0].querySelector('button');
+          };
+          await begin();
+          const before=calls.length;
+          const stale=selectShared();
+          linkedTextIdentity.setup_groups=[route.slice()];
+          stale.click();
+          assert.ok(!control('contact').value && !control('router').value);
+          scanGroup(group);
+          const revise=selectShared();
+          control('pass').value='old'; control('consent').checked=true;
+          revise.click();
+          assert.equal(control('action').value,'send_request_inbox');
+          assert.deepEqual([control('contact').value,...additionalInboxes()],route.slice(0,2));
+          assert.equal(control('router').value,loopback);
+          assert.ok(!control('pass').value && !control('consent').checked && !enteredInboxIds);
+          control('pass').value='old'; control('consent').checked=true;
+          editIds('Change contacts').click();
+          assert.equal(control('action').value,'request_inbox');
+          assert.ok(!control('contact').value && !control('router').value && !control('pass').value && !control('consent').checked);
+          revise.click();
+          assert.ok(!control('contact').value);
+          selectShared().click();
+          linkedTextIdentity.pendingUpdateUntil=Date.now()+60000;
+          control('pass').value='fresh'; control('consent').checked=true;
+          await submit();
+          assert.equal(calls.length,before);
+          assert.match(control('status').textContent,/selection changed/);
+          clearDeviceText();
+          await begin();
+          selectShared().click();
+          control('pass').value='fresh'; control('consent').checked=true;
+          answer={requests:route.slice(0,2).map((contact,i)=>({contact,sent:i===0,expires_at:expiry,
+            inbox:{state:'waiting',expires_at:expiry,setup:{...pending[0].inbox.setup,shared_route:true}}}))};
+          await submit();
+          assert.ok(!control('reply-here').children.some(node=>
+            node.querySelector('summary')?.textContent.startsWith('More from this scan')));
+          clearDeviceText();
+          for(const sameRouter of [false,true]) {
+            await begin();
+            const reviewed=calls.length;
+            selectShared().click();
+            assert.equal(calls.length,reviewed);
+            control('pass').value='fresh'; control('consent').checked=true;
+            answer={requests:route.slice(0,2).map(contact=>({contact,sent:true,expires_at:expiry,
+              inbox:{state:'waiting',expires_at:expiry,setup:{...pending[0].inbox.setup,shared_route:true}}}))};
+            await submit();
+            assert.equal(calls.length,reviewed+1);
+            const sent=calls.at(-1);
+            assert.equal(sent.action,'send_request_inbox');
+            assert.deepEqual([sent.contact,...sent.additional],route.slice(0,2));
+            assert.equal(sent.router,loopback);
+            assert.ok(sent.inbox_consent && !sent.history_consent && !sent.new_contact_ids && !sent.saved_contact_flags);
+            // Continue with just the unrequested part of the original QR.
+            // An unrelated saved ID on the same route must never be added.
+            const next=moreScanned(2);
+            control('pass').value='old'; control('consent').checked=true;
+            next.click();
+            assert.equal(calls.length,reviewed+1);
+            assert.equal(control('action').value,'request_inbox');
+            assert.ok(!control('contact').value && !control('router').value && !control('pass').value &&
+              !control('consent').checked && !control('messages').children.length);
+            const only=staged.querySelector('div'), list=only.querySelector('div');
+            const shared=staged.querySelector('details').querySelector('div').querySelector('div');
+            assert.deepEqual(list.querySelectorAll('input').map(box=>box.value),[other]);
+            assert.deepEqual(shared.querySelectorAll('input').map(box=>box.value),[separate]);
+            assert.ok(!list.querySelectorAll('input:checked').length && !shared.querySelectorAll('input:checked').length);
+            list.querySelectorAll('input')[0].checked=true;
+            list.change();
+            only.querySelector('button').click();
+            assert.equal(control('contact').value,other);
+            assert.ok(!control('router').value);
+            control('router').value=sameRouter ? loopback : loopback.replace(/:\d+#/,':51337#');
+            control('pass').value='fresh'; control('consent').checked=true;
+            answer={code:pending[0].code,inbox:pending[0].inbox,expires_at:expiry};
+            await submit();
+            assert.equal(calls.length,reviewed+2);
+            assert.equal(calls.at(-1).contact,other);
+            assert.equal(calls.at(-1).action,'request_inbox');
+            assert.ok(!calls.at(-1).additional && control('code').value);
+            next.click();
+            assert.ok(control('code').value);
+            const wait=control('reply-here').children.find(node=>node.textContent==='Wait for setup · 3 inboxes from this scan');
+            if(!sameRouter) {
+              assert.ok(!wait);
+              moreScanned(1).click();
+              assert.ok(!control('code').value && !control('pass').value && !control('consent').checked);
+              assert.ok(!staged.querySelector('div'));
+              const last=staged.querySelector('details').querySelector('div').querySelector('div');
+              assert.deepEqual(last.querySelectorAll('input').map(box=>box.value),[separate]);
+              assert.equal(calls.length,reviewed+2);
+              clearDeviceText();
+              continue;
+            }
+            const earlier=initialSetup(peer);
+            const until=earlier.setup.approve_by;
+            earlier.setup.approve_by=Math.floor(Date.now()/1000)-1;
+            wait.click();
+            assert.ok(control('code').value);
+            earlier.setup.approve_by=until;
+            wait.click();
+            assert.equal(calls.length,reviewed+2);
+            assert.equal(control('action').value,'receive_inbox');
+            assert.deepEqual([control('contact').value,...additionalInboxes()].sort(),[peer,extraIds[0],other].sort());
+            assert.equal(control('router').value,loopback);
+            assert.ok(control('wait-for-setup').checked && !control('sync').checked && !control('background').checked);
+            assert.ok(!control('code').value && !control('pass').value && !control('consent').checked);
+            earlier.established=true;
+            control('pass').value='fresh'; control('consent').checked=true;
+            await submit();
+            assert.equal(calls.length,reviewed+2);
+            clearDeviceText();
+          }
+        }
+        // The owner may include names copied earlier and untouched IDs
+        // together. Review both sources in one pass and skip active chats.
+        {
+          const fresh=extraIds[0];
+          const mixed=[other,peer,fresh,extraIds[1]];
+          const openMixed=async()=>{
+            await startPrivate({lab_router:labPin,contacts:pair.map(contact=>({contact,alias:'Same'})),
+              inboxes:[other],inbox_access:[existing]});
+            control('contact').value='';
+            resetDeviceTextAction({target:control('contact')});
+            scanGroup(mixed);
+          };
+          const selectGroup=expected=>{
+            const form=staged.querySelector('div');
+            const choices=form.querySelector('div'), button=form.querySelector('button');
+            assert.deepEqual(choices.children.map(row=>row.querySelector('code').textContent),[...pair,fresh]);
+            assert.ok(button.disabled && !enteredInboxIds && !control('contact').value);
+            for(const row of choices.children) {
+              assert.ok(!row.querySelector('input').checked);
+              row.querySelector('input').checked=expected.includes(row.querySelector('code').textContent);
+            }
+            choices.change();
+            return button;
+          };
+          await openMixed();
+          const before=calls.length;
+          assert.equal(staged.querySelector('code').textContent,other);
+          const stale=selectGroup(pair);
+          scanGroup([peer,owner]);
+          stale.click();
+          assert.ok(!staged.children.length && !control('contact').value);
+          scanGroup(mixed);
+          const selected=[pair[0],fresh];
+          // Return to the original QR after choosing any subset. A detached
+          // button cannot reset a later review or restore old authorization.
+          let previousEdit;
+          for(const subset of [[fresh],pair,[peer],selected]) {
+            selectGroup(subset).click();
+            assert.deepEqual([control('contact').value,...additionalInboxes()],subset);
+            pick();
+            control('pass').value='old'; control('consent').checked=true;
+            previousEdit?.click();
+            assert.equal(control('contact').value,subset[0]);
+            previousEdit=editIds('Change contacts');
+            previousEdit.click();
+            assert.ok(!control('contact').value && !control('router').value &&
+              !control('pass').value && !control('consent').checked);
+            assert.equal(staged.querySelector('code').textContent,other);
+            assert.equal(calls.length,before);
+          }
+          const changed=selectGroup(selected);
+          linkedTextIdentity.contacts[0].alias='Changed';
+          changed.click();
+          assert.ok(!control('contact').value && !staged.children.length);
+          assert.match(control('status').textContent,/Scan the IDs again/);
+          scanGroup(mixed);
+          selectGroup([fresh]).click();
+          assert.equal(control('contact').value,fresh);
+          assert.deepEqual(additionalInboxes(),[]);
+          pick();
+          linkedTextIdentity.contacts.push({contact:fresh,alias:'Just copied'});
+          control('pass').value='fresh'; control('consent').checked=true;
+          await submit();
+          assert.equal(calls.length,before);
+          assert.match(control('status').textContent,/selection changed/);
+          linkedTextIdentity.contacts.pop();
+          control('contact').value='';
+          resetDeviceTextAction({target:control('contact')});
+          scanGroup(mixed);
+          selectGroup(pair).click();
+          assert.deepEqual([control('contact').value,...additionalInboxes()],pair);
+          assert.ok(!enteredInboxIds && !control('router').value && !control('consent').checked);
+          pick();
+          linkedTextIdentity.pending_replies=[{contact:peer,expires_at:expiry,reply_count:1}];
+          control('pass').value='fresh'; control('consent').checked=true;
+          await submit();
+          assert.equal(calls.length,before);
+          await openMixed();
+          selectGroup(pair).click();
+          pick();
+          answer={requests:pending};
+          control('pass').value='fresh'; control('consent').checked=true;
+          const ready=calls.length;
+          await submit();
+          assert.equal(calls.length,ready+1);
+          const sent=calls.at(-1);
+          assert.equal(sent.action,'request_inbox');
+          assert.deepEqual([sent.contact,...sent.additional],pair);
+          assert.ok(!sent.new_contact_ids && !sent.history_consent && !sent.remember_router);
+          assert.ok(!editIds('Change contacts'));
+          const elapsed=moreScanned(1);
+          const setup=initialSetup(pair[0]).setup;
+          const approveBy=setup.approve_by;
+          setup.approve_by=Math.floor(Date.now()/1000)-1;
+          elapsed.click();
+          assert.ok(elapsed.disabled && !staged.children.length);
+          setup.approve_by=approveBy;
+          clearDeviceText();
+          await openMixed();
+          selectGroup(selected).click();
+          pick();
+          control('pass').value='old'; control('consent').checked=true;
+          editIds('Change contacts').click();
+          assert.ok(!control('router').value && !control('pass').value && !control('consent').checked);
+          selectGroup(selected).click();
+          pick();
+          const reviewed=calls.length;
+          linkedTextIdentity.contacts.push({contact:fresh,alias:'Just copied'});
+          control('pass').value='fresh'; control('consent').checked=true;
+          await submit();
+          assert.equal(calls.length,reviewed);
+          await openMixed();
+          selectGroup(selected).click();
+          assert.deepEqual([control('contact').value,...additionalInboxes()],selected);
+          pick();
+          const mixedPending=[pending[0],{...pending[1],contact:fresh}];
+          answer={requests:mixedPending};
+          control('pass').value='fresh'; control('consent').checked=true;
+          const confirmed=calls.length;
+          await submit();
+          assert.equal(calls.length,confirmed+1);
+          const request=calls.at(-1);
+          assert.deepEqual(request.saved_contact_flags,[true,false]);
+          assert.deepEqual([request.contact,...request.additional],selected);
+          assert.ok(!request.new_contact_ids && !request.history_consent && !request.remember_router);
+          assert.deepEqual(control('messages').children.map(row=>row.querySelector('code').textContent),selected);
+          assert.ok(!enteredInboxIds && !staged.children.length);
+          const renamed=moreScanned(1);
+          linkedTextIdentity.contacts.find(chat=>chat.contact===peer).alias='Changed';
+          renamed.click();
+          assert.ok(renamed.disabled && !staged.children.length);
+          assert.equal(calls.length,confirmed+1);
+          clearDeviceText();
+          const restored=[fresh,pair[0]];
+          await reopen('link-resume',{account:owner,device:'phone',contacts:[{contact:pair[0],alias:'Same'}],
+            inboxes:restored,lab_router:labPin,setup_checks:[restored],inbox_access:restored.map(contact=>({
+              contact,expires_at:expiry,established:false,setup:pending[0].inbox.setup}))});
+          const retry=el('link-waiting-inboxes').children.flatMap(row=>row.children)
+            .find(node=>node.textContent==='Review 2 private request codes');
+          retry.click(); openDeviceText(); panel.toggle();
+          pick();
+          answer={requests:[...mixedPending].reverse()};
+          control('pass').value='fresh'; control('consent').checked=true;
+          await submit();
+          assert.deepEqual(calls.at(-1).saved_contact_flags,[false,true]);
+          assert.equal(calls.at(-1).reviewed_until,expiry-20);
+          clearDeviceText();
+        }
+        // With no camera, keep only the explicitly entered IDs selected.
+        // Each saved ID still requires a choice, even with identical names.
+        for (const desktop of [true,false]) {
+          Object.assign(state,{pairedBrowser:desktop,deviceTextMode:desktop?'desktop_link':'setup'});
+          const more=['f','g','h','i'].map(c=>'WBG0:'+c.repeat(42)+'A');
+          const saved=[extraIds[0],...more.slice(0,3)];
+          await startPrivate({contacts:[...saved,other,more[3]].map(contact=>({
+            contact,alias:'Same',history_shared:contact===more[3]})),inboxes:[other],inbox_access:[existing]});
+          const before=calls.length;
+          const include=()=>editIds('Include saved contacts');
+          const openSaved=()=>{
+            control('pass').value='old'; control('consent').checked=true;
+            include().click();
+            assert.ok(!control('contact').value && !control('pass').value && !control('consent').checked);
+            const form=staged.querySelector('div');
+            const list=form.querySelector('div');
+            const boxes=list.children.map(row=>row.querySelector('input'));
+            assert.deepEqual(boxes.map(box=>box.value),[peer,...saved]);
+            assert.deepEqual(boxes.map(box=>box.checked),[true,false,false,false,false]);
+            return {list,boxes,review:form.querySelector('button')};
+          };
+          const stale=openSaved();
+          stale.boxes[1].checked=true;
+          stale.list.change();
+          linkedTextIdentity.contacts[0].alias='Edited';
+          stale.review.click();
+          assert.ok(!enteredInboxIds && !control('contact').value && !staged.children.length);
+          control('contact').value=peer;
+          resetDeviceTextAction({target:control('contact')});
+          const first=openSaved();
+          for (let i=1;i<=3;i++) first.boxes[i].checked=true;
+          first.list.change();
+          assert.ok(first.boxes[4].disabled);
+          first.review.click();
+          assert.deepEqual(additionalInboxes(),saved.slice(0,3));
+          assert.ok(!include());
+          control('router').value=loopback;
+          control('pass').value='old'; control('consent').checked=true;
+          editIds('Change contacts').click();
+          assert.ok(!control('router').value && !control('pass').value && !control('consent').checked);
+          first.review.click();
+          assert.ok(!control('contact').value && !enteredInboxIds);
+          const form=staged.querySelector('div'), list=form.querySelector('div');
+          const boxes=list.children.map(row=>row.querySelector('input'));
+          assert.deepEqual(boxes.map(box=>box.checked),[true,false,false,false,false]);
+          boxes[1].checked=true;
+          list.change();
+          form.querySelector('button').click();
+          assert.equal(control('contact').value,peer);
+          assert.deepEqual(additionalInboxes(),[saved[0]]);
+          assert.equal(calls.length,before);
+          control('router').value=loopback;
+          resetDeviceTextAction({target:control('router')});
+          answer={requests:[pending[1],{...pending[0],contact:saved[0]}]};
+          control('pass').value='fresh'; control('consent').checked=true;
+          await submit();
+          assert.equal(calls.length,before+1);
+          const sent=calls.at(-1);
+          assert.deepEqual(sent.saved_contact_flags,[false,true]);
+          assert.deepEqual([sent.contact,...sent.additional],[peer,saved[0]]);
+          assert.ok(!sent.history_consent && !sent.new_contact_ids && !sent.remember_router);
+          assert.ok(!enteredInboxIds && !staged.children.length);
+          clearDeviceText();
+        }
+        // A fresh link can review a list before it has a directory. Keep
+        // the list local and send only the confirmed IDs on both clients.
+        for(const desktop of [true,false]){
+          Object.assign(state,{pairedBrowser:desktop,deviceTextMode:desktop?'desktop_link':'setup'});
+          await startPrivate();
+          const field=control('contact');
+          field.value='';
+          resetDeviceTextAction({target:field});
+          const before=calls.length;
+          const list=staged.querySelector('details');
+          list.open=true;
+          const input=list.querySelector('label').querySelector('textarea'), review=list.querySelector('button');
+          for(const text of [peer,peer+','+owner,peer+','+peer,peer+','+peer.toUpperCase(),
+              peer+',,'+other,[peer,other,...extraIds,peer].join(','),'WBG-INBOX-CONTACTS-1:'+pair.join(','),
+              pair.join(',').padEnd(256)]){
+            input.value=text;
+            review.click();
+            assert.ok(staged.contains(list) && !field.value && !enteredInboxIds);
+          }
+          control('pass').value='old'; control('consent').checked=true;
+          input.value=peer+'\n'+other+', '+extraIds.join(',');
+          input.input();
+          assert.ok(!control('pass').value && !control('consent').checked);
+          review.click();
+          assert.ok(!input.value && !control('pass').value && !control('consent').checked);
+          const picker=staged.querySelector('div'), rows=picker.querySelector('div');
+          const boxes=rows.querySelectorAll('input');
+          assert.deepEqual(boxes.map(box=>box.value),[peer,other,...extraIds]);
+          assert.ok(boxes.every(box=>!box.checked));
+          boxes[0].checked=boxes[3].checked=true;
+          rows.change();
+          picker.querySelector('button').click();
+          review.click();
+          const chosen=[peer,extraIds[1]];
+          assert.deepEqual([field.value,...additionalInboxes()],chosen);
+          assert.equal(calls.length,before);
+          control('router').value=loopback;
+          control('pass').value='fresh'; control('consent').checked=true;
+          answer={requests:pending.slice().reverse()};
+          await submit();
+          assert.equal(calls.length,before+1);
+          const request=calls.at(-1);
+          assert.deepEqual([request.contact,...request.additional],chosen);
+          assert.ok(request.new_contact_ids && !request.history_consent && !request.remember_router);
+          const more=control('reply-here').children.find(node=>node.tag==='details' &&
+            node.querySelector('summary')?.textContent==='More from this list (2)');
+          more.open=true;
+          more.querySelector('button').click();
+          const nextPicker=staged.querySelector('div'), nextRows=nextPicker.querySelector('div');
+          const remaining=nextRows.querySelectorAll('input');
+          assert.deepEqual(remaining.map(box=>box.value),[other,extraIds[0]]);
+          assert.ok(remaining.every(box=>!box.checked));
+          assert.ok(!control('router').value && !control('pass').value && !control('consent').checked);
+          remaining[0].checked=true;
+          nextRows.change();
+          nextPicker.querySelector('button').click();
+          control('router').value=loopback;
+          control('pass').value='fresh'; control('consent').checked=true;
+          linkedTextIdentity.pendingUpdateUntil=Date.now()+10000;
+          await submit();
+          assert.equal(calls.length,before+1);
+          assert.match(control('status').textContent,/selection changed/);
+          assert.ok(!control('pass').value && !control('consent').checked);
+          clearDeviceText();
+        }
+        // Search can combine a copied contact with an exact new
+        // ID. It cannot turn a shared chat or active inbox into a new ID.
+        {
+          const dir=el('link-directory'), section=el('link-search-private');
+          const fresh=extraIds[0], shared='WBG0:'+'h'.repeat(42)+'A';
+          const begin=async (query,desktop=false)=>{
+            Object.assign(state,{pairedBrowser:desktop,deviceTextMode:desktop?'desktop_link':'setup'});
+            await reopen('link-resume',{account:owner,device:'phone',
+              contacts:[...pair,other,shared].map(contact=>({contact,alias:'Bay',history_shared:contact===shared})),
+              inboxes:[other],inbox_access:[existing]});
+            dir.open=true;
+            searchFor(query);
+          };
+          const select=(available,chosen)=>{
+            assert.ok(!section.classList.contains('hidden'));
+            section.open=true;
+            const form=section.querySelector('div'), list=form.querySelector('div');
+            const boxes=list.querySelectorAll('input');
+            assert.deepEqual(boxes.map(box=>box.value),available);
+            assert.ok(boxes.every(box=>!box.checked));
+            for(const box of boxes) box.checked=chosen.includes(box.value);
+            list.change();
+            form.querySelector('button').click();
+            openDeviceText(); panel.toggle();
+            assert.equal(control('action').value,'request_inbox');
+            assert.deepEqual([control('contact').value,...additionalInboxes()],chosen);
+            assert.ok(!control('pass').value && !control('consent').checked && !control('router').value);
+          };
+          for(const desktop of [true,false]){
+            await begin('Bay',desktop);
+            const before=calls.length;
+            select(pair,pair);
+            control('router').value=loopback;
+            control('pass').value='fresh'; control('consent').checked=true;
+            answer={requests:pending};
+            await submit();
+            assert.equal(calls.length,before+1);
+            assert.deepEqual([calls.at(-1).contact,...calls.at(-1).additional],pair);
+            assert.ok(!calls.at(-1).saved_contact_flags && !calls.at(-1).history_consent && !calls.at(-1).new_contact_ids);
+            clearDeviceText();
+          }
+          const selected=[peer,fresh], query=[fresh,other,peer,shared].join(',');
+          await begin([peer,pair[0].toUpperCase()].join(','));
+          assert.ok(section.classList.contains('hidden'));
+          // A mixed result also replaces the shortcut for all-new IDs.
+          // Choosing only the new IDs must keep the original wire format.
+          const nextId='WBG0:'+'f'.repeat(42)+'A';
+          await begin([peer,fresh,nextId].join(','));
+          assert.ok(el('link-add-chat').classList.contains('hidden'));
+          select([peer,fresh,nextId],[fresh,nextId]);
+          control('router').value=loopback;
+          control('pass').value='fresh'; control('consent').checked=true;
+          answer={requests:pending.map((item,i)=>({...item,contact:i?nextId:fresh}))};
+          await submit();
+          assert.deepEqual([calls.at(-1).contact,...calls.at(-1).additional],[fresh,nextId]);
+          assert.ok(calls.at(-1).new_contact_ids && !calls.at(-1).saved_contact_flags && !calls.at(-1).history_consent);
+          clearDeviceText();
+          for(const desktop of [true,false]) for(const change of ['filter','copy','grant','rename','device','confirm']){
+            await begin(query,desktop);
+            const before=calls.length;
+            select(selected,selected);
+            assert.deepEqual(staged.children.filter(row=>row.tag==='code').map(row=>row.textContent),selected);
+            control('router').value=loopback;
+            resetDeviceTextAction({target:control('router')});
+            control('pass').value='fresh'; control('consent').checked=true;
+            if(change==='filter') searchFor('Bay');
+            if(change==='copy') linkedTextIdentity.contacts.push({contact:fresh,alias:'Copied'});
+            if(change==='grant') linkedTextIdentity.contacts[1].history_shared=true;
+            if(change==='rename') linkedTextIdentity.contacts[1].alias='Changed';
+            if(change==='device') linkedTextIdentity.pendingUpdateUntil=Date.now()+10000;
+            if(change==='confirm'){
+              editIds('Change contacts').click();
+              assert.ok(!panel.open && !control('pass').value && !control('consent').checked);
+              select(selected,selected);
+              control('router').value=loopback;
+              control('pass').value='fresh'; control('consent').checked=true;
+              answer={requests:[pending[1],{...pending[0],contact:fresh}]};
+            }
+            assert.equal(calls.length,before);
+            await submit();
+            if(change==='confirm'){
+              assert.equal(calls.length,before+1);
+              const sent=calls.at(-1);
+              assert.deepEqual([sent.contact,...sent.additional],selected);
+              assert.deepEqual(sent.saved_contact_flags,[true,false]);
+              assert.ok(!sent.new_contact_ids && !sent.history_consent && !sent.remember_router);
+            }else{
+              assert.equal(calls.length,before);
+              assert.match(control('status').textContent,/selection changed/);
+              assert.ok(!control('pass').value && !control('consent').checked);
+            }
+            clearDeviceText();
+          }
+        }
+        // A scanned public ID only filters the picker. Never select an
+        // alias that looks like the ID, replace input or open a chat.
+        {
+          await reopen('link-resume-write',{account:owner,device:'phone',contacts:[{contact:other,alias:peer}],
+            inboxes:[other],inbox_access:[existing]});
+          const before=calls.length, camera=el('link-scan-search'), search=el('link-search');
+          const picker=el('link-directory'), matches=el('link-matches'), add=el('link-add-chat');
+          camera.getClientRects=search.getClientRects=()=>[{}];
+          const start=(isTrusted=true)=>camera.click({isTrusted,preventDefault(){}});
+          assert.ok(!camera.classList.contains('hidden') && picker.open);
+          start(false); readId();
+          start(); readId(owner);
+          const readGroup=ids=>readId(ids.join(','),'WBG-INBOX-CONTACTS-1:');
+          const find=ids=>{ start(); readId(ids.join(','),'WBG-FIND-CONTACTS-1:'); };
+          for(const ids of [[peer,other],[other,other],[other.toUpperCase()],[owner],[extraIds[0]]]) {
+            find(ids);
+            assert.equal(search.value,'');
+            assert.match(el('link-search-hint').textContent,/missing or invalid/);
+          }
+          find([other]);
+          assert.equal(search.value,other);
+          assert.ok(!panel.open && !reader.open && add.classList.contains('hidden'));
+          search.value='';
+          linkedTextIdentity.contacts.push({contact:extraIds[1]});
+          find([other,extraIds[1]]);
+          assert.equal(search.value,[other,extraIds[1]].join(','));
+          assert.match(el('link-search-hint').textContent,/Found 2 of 2/);
+          assert.equal(calls.length,before);
+          linkedTextIdentity.contacts.pop();
+          // A search QR must not turn into a setup invitation when a
+          // contact is removed or a pending renewal expires mid-search.
+          showSavedConversations();
+          assert.match(el('link-search-hint').textContent,/no longer available/);
+          assert.ok(!matches.querySelector('article') && add.classList.contains('hidden'));
+          search.value='';
+          const expiring={contact:extraIds[1],expires_at:Math.floor(Date.now()/1000)+30};
+          linkedTextIdentity.renewals=[expiring];
+          find([other,expiring.contact]);
+          const previous=matches.querySelector('article').querySelector('button');
+          const deadline=directoryDeadline;
+          assert.equal(deadlines.get(deadline),expiring.expires_at*1000);
+          expiring.expires_at=1;
+          previous.click();
+          assert.ok(!panel.open && !reader.open);
+          deadline();
+          assert.match(el('link-search-hint').textContent,/no longer available/);
+          assert.ok(!matches.querySelector('article') && add.classList.contains('hidden'));
+          assert.equal(matches.querySelector('button').textContent,'Clear IDs');
+          matches.querySelector('button').click();
+          assert.ok(!search.value && !linkedTextIdentity.searchOnlyIds && matches.querySelector('article'));
+          linkedTextIdentity.renewals=[];
+          assert.equal(calls.length,before);
+          search.value='';
+          const fifth='WBG0:'+'f'.repeat(42)+'A';
+          for (const ids of [[peer],[peer,peer],[peer,owner],[peer,'bad'],[peer,other,...extraIds,fifth]]) {
+            start(); readGroup(ids);
+            assert.equal(search.value,'');
+          }
+          start(); picker.input(); readGroup([peer,other]);
+          start(); readId(peer,'WBG-LINK-ACCOUNT-1:'); readId();
+          start(); picker.input(); readId();
+          start(); linkedTextIdentity={...linkedTextIdentity}; readId();
+          start(); picker.open=false; picker.toggle(); picker.open=true; readId();
+          assert.equal(search.value,'');
+          start(); search.value='manual'; readId();
+          start(); readId();
+          assert.equal(search.value,'manual');
+          search.value='';
+          // A name identical to an ID cannot substitute for a missing
+          // chat. A case change must invalidate old buttons as well.
+          start(); readGroup([peer,...extraIds]);
+          assert.equal(search.value,[peer,...extraIds].join(','));
+          assert.match(el('link-search-hint').textContent,/Found 0 of 3/);
+          assert.ok(matches.querySelectorAll('article').every(row=>row.querySelector('button').textContent==='Check this ID'));
+          const stale=matches.querySelector('article').querySelector('button');
+          search.value=search.value.toUpperCase();
+          stale.click();
+          assert.equal(search.value,[peer,...extraIds].join(',').toUpperCase());
+          search.value='';
+          start(); readGroup([other,peer,other.toUpperCase(),extraIds[0]]);
+          assert.match(el('link-search-hint').textContent,/Found 1 of 4/);
+          const rows=matches.querySelectorAll('article');
+          assert.equal(rows.length,4);
+          const findRow=id=>rows.find(row=>row.querySelector('code').textContent===id);
+          assert.equal(findRow(other).querySelector('button').textContent,'Write a message');
+          assert.equal(add.querySelector('button').textContent,'Choose from 2 new IDs');
+          const chooseNew=add.querySelector('button');
+          linkedTextIdentity.pending_replies=[{contact:peer}];
+          chooseNew.click();
+          assert.ok(!panel.open);
+          linkedTextIdentity.pending_replies=[];
+          findRow(other.toUpperCase()).querySelector('button').click();
+          assert.match(el('link-search-hint').textContent,/differs from a saved ID/);
+          assert.ok(add.classList.contains('hidden'));
+          findRow(peer).querySelector('button').click();
+          assert.equal(search.value,other.toUpperCase());
+          search.value='';
+          start(); readGroup([peer,other]);
+          matches.querySelector('article').querySelector('button').click();
+          assert.equal(search.value,peer);
+          assert.ok(!add.classList.contains('hidden'));
+          search.value='';
+          start(); readGroup([peer,other]);
+          matches.querySelector('button').click();
+          assert.equal(search.value,'');
+          start(); readId(other);
+          assert.equal(search.value,other);
+          assert.equal(matches.querySelector('article').querySelector('code').textContent,other);
+          assert.ok(add.classList.contains('hidden'));
+          search.value='';
+          start(); readId(other.toUpperCase());
+          assert.ok(!matches.querySelector('article') && add.classList.contains('hidden'));
+          search.value='';
+          start(); readId(peer);
+          assert.equal(search.value,peer);
+          assert.ok(!matches.querySelector('article') && !add.classList.contains('hidden'));
+          assert.ok(!panel.open && !reader.open);
+          search.value='';
+          start(); readGroup([other,peer,other.toUpperCase(),extraIds[0]]);
+          add.querySelector('button').click();
+          openDeviceText(); panel.toggle();
+          const choices=staged.querySelector('div').querySelector('div');
+          const items=choices.children.map(row=>row.querySelector('input'));
+          assert.deepEqual(items.map(box=>box.value),[peer,extraIds[0]]);
+          assert.ok(items.every(box=>!box.checked));
+          items[1].checked=true;
+          choices.change();
+          staged.querySelector('div').querySelector('button').click();
+          assert.equal(control('contact').value,extraIds[0]);
+          assert.ok(!control('pass').value && !control('consent').checked && !control('router').value);
+          assert.deepEqual(additionalInboxes(),[]);
+          clearDeviceText();
+          assert.equal(calls.length,before);
+        }
+        await reopen('link-resume',{account:owner,device:'phone',contacts:[],inboxes:[other],
+          inbox_access:[existing],lab_router:labPin});
+        {
+          const directory=el('link-directory'), search=el('link-search');
+          const input=el('link-inbox-name-input'), pass=el('link-inbox-name-pass');
+          const save=()=>submitInboxName({preventDefault(){}});
+          const nameButton=()=>el('link-matches').querySelector('article')?.children.find(b=>b.textContent==='Name this inbox');
+          const before=calls.length;
+          directory.open=el('link-new').open=true;
+          search.value=other;
+          const session=linkedTextIdentity.inbox_access[0];
+          session.established=false;
+          showSavedConversations();
+          assert.ok(!nameButton());
+          session.established=true;
+          showSavedConversations();
+          nameButton().click();
+          assert.equal(el('link-inbox-name-id').textContent,other);
+          input.value='Harbour'; pass.value='temporary';
+          search.value=peer;
+          showSavedConversations();
+          assert.ok(!input.value && !pass.value && !namingInbox);
+          search.value=other;
+          linkedTextIdentity.writeOnly=true;
+          showSavedConversations();
+          nameButton().click();
+          input.value='Harbour'; pass.value='temporary';
+          session.expires_at++;
+          await save();
+          assert.ok(!input.value && !pass.value && !namingInbox);
+          assert.equal(calls.length,before);
+          session.expires_at--;
+          // Name the exact inbox from the setup result, even if the
+          // directory is closed and still filtered to another contact.
+          directory.open=false;
+          search.value=peer;
+          panel.open=true;
+          control('contact').value=other;
+          control('action').value='receive_inbox';
+          control('router').value=labPin;
+          const offer=()=>{
+            const actions=control('reply-here');
+            offerInboxAction(other,labPin,{...session,can_reply:true,pending:false});
+            return actions.children.find(button=>button.textContent==='Name this inbox');
+          };
+          const stale=offer();
+          stale.click();
+          assert.ok(directory.open && namingInbox && search.value===other);
+          input.value='Cancelled'; pass.value='temporary';
+          discardDeviceTextResult();
+          assert.ok(!input.value && !pass.value && !namingInbox);
+          stale.click();
+          assert.ok(!namingInbox && calls.length===before);
+          const selected=offer();
+          selected.click();
+          assert.equal(el('link-inbox-name-id').textContent,other);
+          const resultControls=panel.querySelectorAll;
+          const sibling=field('button');
+          sibling.dataset.nameInbox=peer;
+          panel.querySelectorAll=selector=>selector==='button[data-name-inbox]' ? [selected,sibling] : resultControls(selector);
+          input.value=' Harbour '; pass.value='temporary';
+          answer={contacts:[{contact:other,alias:'Harbour',named_here:true}]};
+          await save();
+          panel.querySelectorAll=resultControls;
+          assert.ok(!sibling.classList.contains('hidden'));
+          assert.equal(calls.length,before+1);
+          assert.deepEqual(calls.at(-1),{action:'name_inbox',account:owner,device:'phone',
+            contact:other,name:'Harbour',expires_at:session.expires_at,passphrase:'temporary'});
+          assert.ok(!input.value && !pass.value && !namingInbox && !nameButton());
+          assert.ok(selected.classList.contains('hidden') && panel.open);
+          assert.equal(control('router').value,labPin);
+          assert.equal(control('contact').value,other);
+          clearDeviceText();
+          search.value='Harbour';
+          showSavedConversations();
+          assert.equal(el('link-matches').querySelector('article').querySelector('code').textContent,other);
+          search.value='';
+        }
+        await reopen('link-resume',{account:owner,device:'phone',contacts:[],inboxes:[other],
+          inbox_access:[existing],lab_router:labPin});
+        const count=calls.length, directory=el('link-directory'), search=el('link-search');
+        const add=query=>{
+          directory.open=true;
+          search.value=query;
+          showSavedConversations();
+          return el('link-add-chat').querySelector('button');
+        };
+        for(const bad of [owner,other,other.toUpperCase(),peer.slice(0,-1),'unknown name'])
+          assert.ok(!add(bad));
+        const old=add(peer);
+        add('');
+        old.click();
+        assert.ok(!panel.open);
+        const disallowed=add(peer);
+        linkedTextIdentity.pending_replies=[{contact:peer}];
+        disallowed.click();
+        assert.ok(!panel.open);
+        linkedTextIdentity.pending_replies=[];
+        reader.open=true;
+        el('history-sealed').value='unimported';
+        add(peer).click();
+        assert.ok(reader.open && !panel.open);
+        assert.equal(el('history-sealed').value,'unimported');
+        el('history-sealed').value='';
+        add(peer).click();
+        assert.ok(panel.open);
+        search.value=other;
+        openDeviceText(); panel.toggle();
+        assert.ok(!control('contact').value);
+        clearDeviceText();
+        add('').click();
+        openDeviceText(); panel.toggle();
+        assert.ok(!scanContact.classList.contains('hidden') && scanContact.focused);
+        scanId(); readId(other);
+        assert.equal(control('contact').value,'');
+        scanId(); readId(peer);
+        assert.equal(control('contact').value,peer);
+        assert.equal(control('review-contact').textContent,peer);
+        assert.deepEqual(linkedTextIdentity.inboxes,[other]);
+        assert.equal(calls.length,count);
+        pick();
+        assert.equal(control('router').value,labPin);
+        control('pass').value='fresh'; control('consent').checked=true;
+        answer={code:'private code'};
+        await submit();
+        assert.equal(calls.length,count+1);
+        const request=calls.at(-1);
+        assert.equal(request.action,'request_inbox');
+        assert.equal(request.contact,peer);
+        assert.equal(request.router,labPin);
+        assert.ok(!request.history_consent && !request.remember_router);
+        assert.ok(linkedTextIdentity.inboxes.includes(other));
+        clearDeviceText();
+        panel.querySelectorAll=previousFields;
+      }
+      await startPrivate();
+      assert.ok(control('use-lab-router').classList.contains('hidden'));
+      assert.ok(!control('scan-row').classList.contains('hidden'));
+      const count=calls.length;
+      scan(); result();
+      assert.equal(control('router').value,'');
+      assert.match(control('router-warning').textContent,/loopback/);
+      const scanLoopback=()=>document['wbg-link-scan']({detail:loopback});
+      scan(); control('contact').value=other; scanLoopback();
+      scan(); control('duration').value='one_day'; scanLoopback();
+      scan(); linkedTextIdentity.pending_replies=[{contact:other}]; scanLoopback();
+      assert.equal(control('router').value,'');
+      linkedTextIdentity.pending_replies=[];
+      control('pass').value='old';
+      control('consent').checked=true;
+      scan(); scanLoopback();
+      assert.equal(control('router').value,loopback);
+      assert.equal(control('duration').value,'one_day');
+      assert.ok(!control('pass').value && !control('consent').checked);
+      control('contact').value=peer;
+      control('pass').value='fresh'; control('consent').checked=true;
+      await submit();
+      assert.equal(calls.length,count);
+      assert.match(control('status').textContent,/private inbox request again/);
+      await startPrivate({lab_router:labPin,contacts:[{contact:peer,alias:'Friend'}]});
+      assert.ok(!control('use-lab-router').classList.contains('hidden'));
+      const beforePrivate=calls.length;
+      for(const bad of [owner,'incomplete','']){
+        control('contact').value=bad; pick();
+        assert.equal(control('router').value,'');
+      }
+      control('contact').value=peer;
+      scan(); document['wbg-link-scan']({detail:labPin.replace('4567','4568')});
+      assert.equal(control('router').value,'');
+      control('pass').value='old'; control('consent').checked=true;
+      pick();
+      assert.equal(control('router').value,labPin);
+      assert.ok(!control('pass').value && !control('consent').checked);
+      assert.equal(calls.length,beforePrivate);
+      linkedTextIdentity.inboxes=[peer];
+      const setup={contact:peer,expires_at:expiry,established:false,
+        setup:{kind:'requested',duration:'preview',approve_by:expiry-1}};
+      linkedTextIdentity.inbox_access=[setup];
+      control('pass').value='fresh'; control('consent').checked=true;
+      await submit();
+      assert.equal(calls.length,beforePrivate);
+      assert.equal(control('router').value,'');
+      scan(); linkedTextIdentity.inbox_access=[{...setup}]; result();
+      assert.equal(control('router').value,'');
+      resetDeviceTextAction();
+      pick();
+      control('pass').value='fresh'; control('consent').checked=true;
+      answer={code:'private code'};
+      await submit();
+      assert.equal(calls.length,beforePrivate+1);
+      assert.equal(calls.at(-1).action,'request_inbox');
+      assert.equal(calls.at(-1).router,labPin);
+      assert.equal(calls.at(-1).contact,peer);
+      assert.equal(calls.at(-1).reviewed_until,setup.setup.approve_by);
+      assert.ok(!calls.at(-1).remember_router && !calls.at(-1).history_consent);
+    }
+    const pair=['first','second'];
+    const data={...resumeData,contacts:pair.map(contact=>({contact,history_shared:true})),
+      inboxes:pair,setup_groups:[pair],lab_router:labPin,
+      inbox_access:pair.map(contact=>({contact,established:true,expires_at:expiry}))};
+    // A pasted private address must not authorize a reply or a separate
+    // receive while composing. Correcting it keeps the same chat and text.
+    for(const lab of [false,true]){
+      el('link-new').open=true;
+      await reopen('link-resume',{...data,lab_router:lab?labPin:undefined});
+      panel.open=true;
+      openDeviceText();
+      control('contact').value='first';
+      control('router').value='';
+      choose('reply_inbox');
+      control('input').value='draft before correcting router';
+      editDeviceTextInput();
+      const before=calls.length;
+      control('router').value=lab?labPin.replace('4567','4568'):labPin;
+      resetDeviceTextAction({target:control('router')});
+      assert.match(control('router-warning').textContent,lab?/Use lab router/:/ADB forwarding/);
+      assert.ok(control('check-draft').classList.contains('hidden'));
+      control('pass').value='fresh';
+      control('consent').checked=control('remember').checked=true;
+      await submit();
+      assert.equal(calls.length,before);
+      assert.ok(!control('pass').value&&!control('consent').checked&&!control('remember').checked);
+      control('router').value=lab?labPin:forwardedPin;
+      resetDeviceTextAction({target:control('router')});
+      assert.equal(control('router-warning').textContent,'');
+      assert.ok(!control('check-draft').classList.contains('hidden'));
+      assert.equal(control('contact').value,'first');
+      assert.equal(control('input').value,'draft before correcting router');
+    }
+    // Start offline before scanning. Only the separate receive may use
+    // the address, even if the user later switches back to sending.
+    for(const change of ['timing','grant','saved','receive']){
+      el('link-new').open=true;
+      await reopen('link-resume',{...data,lab_router:undefined,history_routers:[],inbox_routers:[],
+        inbox_access:data.inbox_access.map(item=>({...item})),contacts:[],unopened_chats:{}});
+      panel.open=true;
+      openDeviceText();
+      control('contact').value='first';
+      control('router').value='';
+      choose('reply_inbox');
+      const box=control('draft-address');
+      const before=calls.length;
+      const later=checked=>{control('later').checked=checked;chooseReplyTiming();};
+      later(true);
+      assert.ok(!box.childElementCount);
+      control('input').value='new offline draft';
+      editDeviceTextInput();
+      const manual=box.querySelector('details');
+      manual.open=true;
+      const address=manual.querySelector('label').querySelector('textarea');
+      const camera=manual.querySelector('a');
+      camera.getClientRects=()=>[{}];
+      const capture=()=>camera.click({isTrusted:true,preventDefault(){}});
+      const read=()=>document['wbg-link-scan']({detail:forwardedPin});
+      capture();
+      control('input').value='edited offline draft';
+      editDeviceTextInput();
+      read();
+      assert.equal(address.value,'');
+      control('consent').checked=true;
+      control('pass').value='old';
+      capture();read();
+      assert.equal(address.value,forwardedPin);
+      assert.ok(!control('pass').value && !control('consent').checked);
+      assert.equal(control('router').value,'');
+      manual.querySelector('button').click();
+      assert.ok(el('reply-activity').open && !manual.open && !address.value);
+      assert.equal(el('reply-activity-router').textContent,forwardedPin);
+      assert.equal(calls.length,before);
+      if(change==='timing') later(false);
+      if(change==='grant') linkedTextIdentity.inbox_access[0]={...linkedTextIdentity.inbox_access[0]};
+      if(change==='saved') linkedTextIdentity.inbox_routers=[{contact:'first',router:forwardedPin,expires_at:expiry}];
+      el('reply-activity-pass').value='receive';
+      el('reply-activity-consent').checked=true;
+      answer={expires_at:expiry,received:1,established:true,can_reply:true,pending:false,
+        contacts:[{contact:'first',unopened:0}],
+        opened:{contact:'first',offset:0,messages:[{body:'new arrival'}],new_positions:[0]}};
+      await el('reply-activity-form').submit({preventDefault(){}});
+      assert.ok(!el('reply-activity').open);
+      assert.equal(control('input').value,'edited offline draft');
+      assert.equal(calls.length,before+(change==='receive'?1:0));
+      if(change!=='receive') continue;
+      assert.deepEqual(calls.at(-1),{action:'receive_inbox',linked:true,account:'owner',device:'phone',
+        contact:'first',router:forwardedPin,consent:true,inbox_consent:true,read_oldest_activity:true,passphrase:'receive'});
+      assert.equal(control('thread-messages').children[0].children[1].textContent,'new arrival');
+      assert.ok(control('later').checked && !control('pass').value && !control('consent').checked);
+      assert.ok(box.querySelector('details') && !box.contains(manual));
+      later(false);
+      assert.ok(!box.childElementCount && !control('router').value);
+      later(true);
+      control('pass').value='fresh';
+      control('consent').checked=true;
+      answer={pending:true,queued_locally:true,first_unsent:true,reply_count:1,expires_at:expiry,
+        established:true,can_reply:false,messages:[]};
+      await submit();
+      assert.equal(calls.length,before+2);
+      assert.equal(calls.at(-1).action,'stage_inbox');
+      assert.equal(calls.at(-1).input,'edited offline draft');
+      assert.equal(calls.at(-1).router,'');
+    }
+    // Compose before choosing a router. Edits replace the recipient record,
+    // even if the user ends up typing exactly the same text.
+    for(const lab of [false,true]) for(const change of [
+        'edit','grant','recipient','queue','send','quiet','first','paused','expired',...(lab?['pin','offline']:[])]){
+      el('link-new').open=true;
+      const newChat=change==='first'||change==='paused';
+      await reopen('link-resume',{...data,lab_router:lab?labPin:undefined,
+        inbox_access:data.inbox_access.map(item=>({...item})),
+        contacts:newChat?[]:data.contacts,unopened_chats:{}});
+      panel.open=true;
+      openDeviceText();
+      control('contact').value='first';
+      control('router').value='';
+      choose('reply_inbox');
+      const text='draft before router selection';
+      const pin=lab?labPin:labPin.replace('192.168.1.2','127.0.0.1');
+      const read=()=>document['wbg-link-scan']({detail:pin});
+      const beforeScan=calls.length;
+      control('input').value=text;
+      editDeviceTextInput();
+      if(change==='offline'){
+        control('later').checked=true;
+        chooseReplyTiming();
+      }
+      if(!lab){
+        scan(); result();
+        assert.equal(control('router').value,'');
+        scan();
+        editDeviceTextInput();
+        read();
+        assert.equal(control('router').value,'');
+      }
+      control('pass').value='old';
+      control('consent').checked=control('remember').checked=true;
+      if(!lab) scan();
+      if(change==='recipient') control('contact').value='second';
+      if(lab) pick(); else read();
+      assert.equal(control('input').value,text);
+      assert.equal(calls.length,beforeScan);
+      assert.ok(!control('pass').value && !control('consent').checked && !control('remember').checked);
+      if(change==='recipient'){
+        assert.equal(control('router').value,'');
+        continue;
+      }
+      assert.equal(control('router').value,pin);
+      if(newChat || change==='quiet'){
+        const check=control('check-draft');
+        const reader=el('reply-activity');
+        const receive=async result=>{
+          control('pass').value='old send';
+          control('consent').checked=true;
+          check.click();
+          assert.ok(reader.open && !control('pass').value && !control('consent').checked);
+          assert.equal(el('reply-activity-contact').textContent,'first');
+          el('reply-activity-pass').value='receive';
+          el('reply-activity-consent').checked=true;
+          answer=result;
+          await el('reply-activity-form').submit({preventDefault(){}});
+          assert.deepEqual(calls.at(-1),{action:'receive_inbox',linked:true,account:'owner',device:'phone',
+            contact:'first',router:pin,consent:true,inbox_consent:true,read_oldest_activity:true,passphrase:'receive'});
+          assert.equal(control('input').value,text);
+          assert.ok(!control('pass').value && !control('consent').checked);
+        };
+        assert.ok(!check.classList.contains('hidden'));
+        const quiet={expires_at:expiry,received:0,established:true,can_reply:true,pending:false,
+          contacts:newChat?[]:[{contact:'first',unopened:0}]};
+        for(const invalid of [{...quiet,contacts:[{contact:'second'}]},
+          {...quiet,contacts:[],received:1},{...quiet,contacts:[],expires_at:expiry+1},
+          ...(!newChat?[{...quiet,contacts:[]}]:[])]){
+          await receive(invalid);
+          assert.ok(reader.open && !el('reply-activity-consent').checked);
+          closeDraftActivity();
+        }
+        await receive(quiet);
+        assert.ok(!reader.open);
+        assert.match(control('status').textContent,/No unread updates/);
+        if(newChat){
+          assert.ok(control('draft-latest').classList.contains('hidden'));
+          assert.equal(linkedTextIdentity.contacts.length,0);
+          await receive({...quiet,received:1,contacts:[{contact:'first',unopened:0}],
+            needs_reapproval:change==='paused',can_reply:change!=='paused',
+            opened:{contact:'first',offset:0,older:false,messages:[{body:'first arrival'}],new_positions:[0]}});
+          assert.ok(!reader.open);
+          assert.equal(control('thread-messages').children[0].children[1].textContent,'first arrival');
+          assert.deepEqual(linkedTextIdentity.contacts.map(row=>row.contact),['first']);
+        }
+      }
+      if(change==='queue'){
+        control('later').checked=true;
+        chooseReplyTiming();
+        assert.equal(control('router').value,'');
+        const before=calls.length;
+        const check=control('check-draft');
+        const reader=el('reply-activity');
+        for(const stale of ['timing','grant',...(lab?['pin']:[]),null]){
+          check.click();
+          assert.ok(reader.open);
+          assert.equal(el('reply-activity-router').textContent,pin);
+          const grant=linkedTextIdentity.inbox_access[0];
+          if(stale==='timing') control('later').checked=false;
+          if(stale==='grant') linkedTextIdentity.inbox_access[0]={...grant};
+          if(stale==='pin') linkedTextIdentity.labRouter=pin.replace('4567','4568');
+          el('reply-activity-pass').value='receive';
+          el('reply-activity-consent').checked=true;
+          answer={expires_at:expiry,received:0,established:true,can_reply:true,pending:false,
+            contacts:[{contact:'first',unopened:0}]};
+          await el('reply-activity-form').submit({preventDefault(){}});
+          assert.ok(!reader.open);
+          assert.equal(calls.length,before+(stale?0:1));
+          if(stale==='timing') control('later').checked=true;
+          if(stale==='grant') linkedTextIdentity.inbox_access[0]=grant;
+          if(stale==='pin') linkedTextIdentity.labRouter=pin;
+        }
+        assert.equal(calls.at(-1).action,'receive_inbox');
+        assert.equal(calls.at(-1).router,pin);
+        assert.ok(!calls.at(-1).input && control('later').checked && !control('router').value);
+        assert.equal(control('input').value,text);
+        control('pass').value='old';
+        control('consent').checked=true;
+        control('input').value=text+' edited';
+        editDeviceTextInput();
+        assert.ok(!control('consent').checked && !control('pass').value);
+        control('input').value=text;
+        editDeviceTextInput();
+      }
+      const beforeSubmit=calls.length;
+      if(change==='grant') linkedTextIdentity.inbox_access[0]={...linkedTextIdentity.inbox_access[0]};
+      if(change==='expired') linkedTextIdentity.inbox_access[0].expires_at=1;
+      if(change==='pin') linkedTextIdentity.labRouter=labPin.replace('4567','4568');
+      if(change==='edit') control('router').value=pin+'x';
+      control('pass').value='fresh';
+      control('consent').checked=true;
+      const queued=change==='queue'||change==='offline';
+      answer={pending:queued,delivered:!queued,established:true,expires_at:expiry,
+        received:0,messages:[],can_reply:!queued};
+      await submit();
+      if(['edit','grant','paused','expired','pin'].includes(change)){
+        assert.equal(calls.length,beforeSubmit);
+        assert.equal(control('input').value,text);
+        continue;
+      }
+      assert.equal(calls.length,beforeSubmit+1,change);
+      const sent=calls.at(-1);
+      assert.equal(sent.action,queued?'stage_inbox':'reply_inbox');
+      assert.equal(sent.router,change==='queue'?'':pin);
+      assert.equal(sent.contact,'first');
+      assert.equal(sent.input,text);
+      assert.ok(!sent.additional && !sent.remember_router && !sent.background_consent);
+    }
+    const prepare=async (profile,action)=>{
+      el('link-new').open=true;
+      await reopen('link-resume',profile);
+      panel.open=true;
+      openDeviceText();
+      control('router').value='';
+      control('contact').value='first';
+      choose(action);
+      selectExtra('second').checked=true;
+      control('choices').change();
+      assert.ok(!control('scan-row').classList.contains('hidden'));
+      assert.equal(control('use-lab-router').classList.contains('hidden'),!profile.lab_router);
+    };
+    await prepare(data,'send_renewal_inbox');
+    const before=calls.length;
+    scan();
+    linkedTextIdentity.inbox_access[1]={...linkedTextIdentity.inbox_access[1]};
+    result();
+    linkedTextIdentity.setup_groups=[];
+    pick();
+    linkedTextIdentity.setup_groups=[pair];
+    linkedTextIdentity.pending_replies=[{contact:'second',expires_at:expiry}];
+    pick();
+    linkedTextIdentity.pending_replies=[];
+    assert.equal(control('router').value,'');
+    control('duration').value='one_day';
+    resetDeviceTextAction({target:control('duration')});
+    control('pass').value='old';
+    control('consent').checked=true;
+    scan(); result();
+    assert.equal(control('router').value,labPin);
+    assert.equal(control('duration').value,'one_day');
+    assert.equal(control('pass').value,'');
+    assert.ok(!control('consent').checked && !control('remember').checked);
+    assert.equal(calls.length,before);
+    linkedTextIdentity.inbox_access[1]={...linkedTextIdentity.inbox_access[1]};
+    control('pass').value='fresh';
+    control('consent').checked=true;
+    await submit();
+    assert.equal(calls.length,before);
+    assert.match(control('status').textContent,/Renewal access changed/);
+    assert.equal(control('router').value+control('pass').value,'');
+    selectExtra('second').checked=true;
+    control('choices').change();
+    control('duration').value='one_day';
+    resetDeviceTextAction({target:control('duration')});
+    pick();
+    assert.equal(control('router').value,labPin);
+    assert.equal(calls.length,before);
+    const renewals=pair.map(contact=>({contact,expires_at:expiry+84600,
+      setup:{duration:'one_day',approve_by:expiry-900,needs_reapproval:false}}));
+    control('pass').value='fresh';
+    control('consent').checked=true;
+    answer={requests:renewals.map(entry=>({...entry,sent:true}))};
+    await submit();
+    assert.equal(calls.at(-1).action,'send_renewal_inbox');
+    assert.equal(calls.at(-1).inbox_duration,'one_day');
+    assert.deepEqual(calls.at(-1).additional,['second']);
+    assert.ok(!calls.at(-1).reviewed_until);
+    await prepare({...data,renewals},'send_renewal_inbox');
+    pick();
+    assert.ok(control('duration').disabled && control('duration').value==='one_day');
+    assert.equal(control('router').value,labPin);
+    control('pass').value='fresh';
+    control('consent').checked=true;
+    answer={requests:renewals.map(entry=>({...entry,sent:true}))};
+    await submit();
+    assert.equal(calls.at(-1).reviewed_until,renewals[0].setup.approve_by);
+    // A pending confirmation survives expiry of its previous inbox.
+    Date.now=()=>expiry*1000;
+    await prepare({...data,lab_router:undefined,renewals,inboxes:[],inbox_access:[]},'fetch_inbox');
+    const beforeFetch=calls.length;
+    scan();
+    linkedTextIdentity.renewals[1]={...linkedTextIdentity.renewals[1]};
+    result();
+    assert.equal(control('router').value,'');
+    control('after-renewal').checked=control('remember').checked=true;
+    scan(); result();
+    assert.equal(control('router').value,'');
+    assert.match(control('router-warning').textContent,/loopback/);
+    const forwarded=labPin.replace('192.168.1.2','127.0.0.1');
+    scan(); document['wbg-link-scan']({detail:forwarded});
+    assert.equal(control('router').value,forwarded);
+    assert.equal(control('router-warning').textContent,'');
+    assert.ok(!control('after-renewal').checked && !control('remember').checked);
+    assert.equal(calls.length,beforeFetch);
+    const confirmSelected=async ()=>{
+      control('pass').value='fresh';
+      control('consent').checked=true;
+      answer={confirmations:neitherConfirmed};
+      await submit();
+    };
+    await confirmSelected();
+    assert.equal(calls.at(-1).action,'fetch_inbox');
+    assert.equal(calls.at(-1).router,forwarded);
+    assert.deepEqual(calls.at(-1).additional,['second']);
+    assert.ok(!calls.at(-1).receive_after_renewal && !calls.at(-1).remember_router);
+    await prepare({...data,renewals,inboxes:[],inbox_access:[]},'fetch_inbox');
+    pick();
+    assert.equal(control('router').value,labPin);
+    const beforeExpired=calls.length;
+    Date.now=()=>renewals[0].expires_at*1000;
+    await confirmSelected();
+    Date.now=beforeDeadline;
+    assert.equal(calls.length,beforeExpired);
+    assert.equal(control('router').value+control('pass').value,'');
+    assert.ok(!control('consent').checked);
+
+    // A nearby contact can complete renewal even if the old inbox has
+    // expired. Capture one pending request and recheck it on camera return.
+    {
+      const button=el('link-scan-inbox-confirmation'), input=control('input');
+      button.getClientRects=input.getClientRects=()=>[{}];
+      input.input=editDeviceTextInput;
+      const payload='a'.repeat(1365)+'Q';
+      const show=(isTrusted=true)=>button.click({isTrusted,preventDefault(){}});
+      const read=(kind='CONFIRMATION',body=payload)=>document['wbg-link-scan']({detail:'WBG-INBOX-'+kind+'-1:'+body});
+      await reopen('link-resume',{...data,renewals,inboxes:[],inbox_access:[]});
+      const start=calls.length;
+      panel.open=true;
+      openDeviceText();
+      control('contact').value='first';
+      choose('finish_inbox');
+      assert.ok(!button.classList.contains('hidden'));
+      control('router').value='';
+      show(); read();
+      assert.equal(input.value,'');
+      pick();
+      assert.equal(control('router').value,labPin);
+      show(false); read();
+      show(); read('APPROVAL');
+      show(); read('REQUEST');
+      show(); read('CONFIRMATION','short');
+      show(); control('contact').value='second'; read(); control('contact').value='first';
+      show(); control('router').value=''; read(); control('router').value=labPin;
+      show(); control('after-renewal').checked=true; read(); control('after-renewal').checked=false;
+      show(); Date.now=()=>renewals[0].expires_at*1000; read(); Date.now=beforeDeadline;
+      const current=linkedTextIdentity.renewals[0];
+      show(); linkedTextIdentity.renewals[0]={...current}; read(); linkedTextIdentity.renewals[0]=current;
+      assert.equal(input.value,'');
+      input.value='kept'; show(); read();
+      assert.equal(input.value,'kept');
+      input.value='';
+      control('router').value='';
+      resetDeviceTextAction({target:control('router')});
+      scan(); document['wbg-link-scan']({detail:labPin.replace('192.168.1.2','127.0.0.1')});
+      assert.equal(control('router').value,labPin.replace('192.168.1.2','127.0.0.1'));
+      show(); read('CONFIRMATION','a'.repeat(5461)+'w');
+      assert.equal(input.value,'WBG-DEVICE-TEXT-1:'+'a'.repeat(5461)+'w');
+      linkedTextIdentity.renewals[0]={...current};
+      control('pass').value='fresh'; control('consent').checked=true;
+      await submit();
+      assert.equal(calls.length,start);
+      assert.equal(input.value+control('router').value,'');
+      control('router').value=labPin;
+      control('pass').value='old'; control('consent').checked=control('remember').checked=true;
+      show();
+      assert.ok(!control('pass').value && !control('consent').checked && !control('remember').checked);
+      control('pass').value='old'; control('consent').checked=true;
+      read();
+      assert.equal(input.value,'WBG-DEVICE-TEXT-1:'+payload);
+      assert.ok(!control('pass').value && !control('consent').checked);
+      assert.equal(calls.length,start);
+      control('pass').value='fresh'; control('consent').checked=true;
+      answer={accepted:true,inbox:{state:'waiting',expires_at:expiry}};
+      await submit();
+      assert.equal(calls.length,start+1);
+      assert.equal(calls.at(-1).action,'finish_inbox');
+      assert.equal(calls.at(-1).contact,'first');
+      assert.equal(calls.at(-1).input,'WBG-DEVICE-TEXT-1:'+payload);
+      assert.ok(!calls.at(-1).receive_after_renewal && !calls.at(-1).remember_router);
+      choose('fetch_inbox');
+      assert.ok(button.classList.contains('hidden'));
+    }
+    // Stopping delivery offline must never inherit consent or switch chats.
+    {
+      const button=el('link-scan-inbox-stop'), input=control('input');
+      button.getClientRects=()=>[{}];
+      const open=(isTrusted=true)=>button.click({isTrusted,preventDefault(){}});
+      const read=(kind='STOP')=>document['wbg-link-scan']({detail:'WBG-INBOX-'+kind+'-1:'+'a'.repeat(5461)+'w'});
+      await reopen('link-resume',data);
+      panel.open=true;
+      openDeviceText();
+      control('contact').value='first';
+      choose('apply_stop_inbox');
+      assert.ok(button.classList.contains('hidden'));
+      navigator.userAgent+=' WobbegongInboxStopScanner';
+      showSavedRouter();
+      assert.ok(!button.classList.contains('hidden'));
+      assert.ok(el('link-scan-inbox-confirmation').classList.contains('hidden'));
+      const count=calls.length;
+      open(false); read();
+      open(); read('CONFIRMATION');
+      open(); read('APPROVAL');
+      open(); control('contact').value='second'; read(); control('contact').value='first';
+      open(); linkedTextIdentity.pending_replies=[{contact:'first'}]; read();
+      showSavedRouter(); assert.ok(button.classList.contains('hidden'));
+      linkedTextIdentity.pending_replies=[];
+      open(); linkedTextIdentity.renewals=[{contact:'first'}]; read(); linkedTextIdentity.renewals=[];
+      open(); Date.now=()=>expiry*1000; read(); Date.now=beforeDeadline;
+      open(); linkedTextIdentity.inbox_access[0]={...linkedTextIdentity.inbox_access[0]}; read();
+      assert.equal(input.value,'');
+      showSavedRouter();
+      input.value='manual'; open(); read(); assert.equal(input.value,'manual');
+      input.value=''; control('pass').value='old'; control('consent').checked=true;
+      open(); read();
+      assert.equal(input.value,'WBG-DEVICE-TEXT-1:'+'a'.repeat(5461)+'w');
+      assert.ok(!control('pass').value && !control('consent').checked);
+      assert.equal(calls.length,count);
+      assert.deepEqual(linkedTextIdentity.inboxes,['first','second']);
+      control('pass').value='fresh'; control('consent').checked=true;
+      answer={inbox_stopped:true,expires_at:expiry};
+      await submit();
+      assert.equal(calls.length,count+1);
+      assert.equal(calls.at(-1).action,'apply_stop_inbox');
+      assert.equal(calls.at(-1).contact,'first');
+      assert.equal(calls.at(-1).router,undefined);
+      assert.deepEqual(linkedTextIdentity.inboxes,['second']);
+      assert.equal(input.value,'');
+    }
+    // The Android share bar asks permission before it releases any text.
+    // Recheck the exact session, recipient, live grant and empty editor.
+    await reopen('link-resume',data);
+    panel.open=true;
+    openDeviceText();
+    control('contact').value='first';
+    choose('reply_inbox');
+    pick();
+    assert.equal(control('router').value,labPin);
+    const editor=control('input');
+    editor.getClientRects=()=>[{}];
+    document.visibilityState='visible';
+    state.call={screenCapture:false};
+    const share=(step,text,request='a'.repeat(32))=>{
+      let accepted=false;
+      document['wbg-android-share-'+step]({detail:{request,text},cancelable:true,preventDefault(){accepted=true}});
+      return accepted;
+    };
+    const beforeShare=calls.length;
+    assert.ok(share('check'));
+    control('contact').value='second';
+    assert.ok(!share('text','Wrong contact'));
+    control('contact').value='first';
+    assert.ok(share('check'));
+    linkedTextIdentity.inbox_access[0]={...linkedTextIdentity.inbox_access[0]};
+    assert.ok(!share('text','Replacement access'));
+    assert.ok(share('check'));
+    control('router').value='';
+    assert.ok(!share('text','Changed router'));
+    control('router').value=labPin;
+    assert.ok(share('check'));
+    state.call.screenCapture=true;
+    assert.ok(!share('text','Hidden conversation'));
+    state.call.screenCapture=false;
+    assert.ok(share('check'));
+    assert.ok(!share('text','Different offer','b'.repeat(32)));
+    assert.ok(!share('text','Consumed offer'));
+    assert.ok(share('check'));
+    Date.now=()=>expiry*1000;
+    assert.ok(!share('text','Expired access'));
+    Date.now=beforeDeadline;
+    linkedTextIdentity.pending_replies=[{contact:'first',expires_at:expiry}];
+    assert.ok(!share('check'));
+    linkedTextIdentity.pending_replies=[];
+    linkedTextIdentity.renewals=renewals;
+    assert.ok(!share('check'));
+    linkedTextIdentity.renewals=[];
+    assert.ok(share('check'));
+    editor.value='Mine';
+    editDeviceTextInput();
+    editor.value='';
+    assert.ok(!share('text','Delayed'));
+    assert.ok(share('check'));
+    assert.ok(!share('text','é'.repeat(1025)));
+    assert.match(control('status').textContent,/2,048 UTF-8 bytes/);
+    assert.equal(editor.value,'');
+    control('later').checked=true;
+    chooseReplyTiming();
+    control('pass').value='old';
+    control('consent').checked=true;
+    assert.ok(share('check'));
+    const shared='é'.repeat(1024);
+    assert.ok(share('text',shared));
+    assert.ok(!share('text','Replay') && !share('check'));
+    assert.equal(editor.value,shared);
+    assert.equal(control('pass').value,'');
+    assert.ok(!control('consent').checked && control('later').checked);
+    assert.equal(control('router').value,labPin);
+    await submit();
+    assert.equal(calls.length,beforeShare);
+    // Leaving an editor never authorizes a queue operation. An old offer
+    // cannot select offline queueing after access has been replaced.
+    control('later').checked=false;
+    chooseReplyTiming();
+    control('pass').value='stale';
+    control('consent').checked=true;
+    assert.ok(linkedBack() && exitPrompt.open);
+    assert.equal(control('pass').value,'');
+    assert.ok(!control('consent').checked && !el('reply-exit-queue').classList.contains('hidden'));
+    await submit();
+    assert.equal(calls.length,beforeShare);
+    assert.ok(linkedBack() && !exitPrompt.open);
+    assert.equal(editor.value,shared);
+    assert.ok(linkedBack() && exitPrompt.open);
+    linkedTextIdentity.inbox_access[0]={...linkedTextIdentity.inbox_access[0]};
+    el('reply-exit-queue').click();
+    assert.ok(!control('later').checked && !exitPrompt.open);
+    assert.equal(editor.value,shared);
+    assert.match(control('status').textContent,/access changed/);
+    assert.ok(linkedBack());
+    el('reply-exit-queue').click();
+    assert.ok(control('later').checked && !control('consent').checked && !control('pass').value);
+    assert.equal(editor.value,shared);
+    assert.equal(control('submit').textContent,'Queue reply');
+    assert.equal(calls.length,beforeShare);
+    // Do not discard the draft if the intended destination changed.
+    searchFor('second');
+    actionFor('Write a message').click();
+    assert.ok(exitPrompt.open);
+    const targetGrant=linkedTextIdentity.inbox_access[1];
+    targetGrant.needs_reapproval=true;
+    confirmDraftSwitch(shared);
+    assert.equal(editor.value,shared);
+    assert.match(control('status').textContent,/draft is still here/);
+    assert.equal(control('contact').value,'first');
+    targetGrant.needs_reapproval=false;
+    searchFor('second');
+    actionFor('Select saved copy').click();
+    assert.ok(exitPrompt.open);
+    linkedTextIdentity.contacts[1]={...linkedTextIdentity.contacts[1]};
+    confirmDraftSwitch(shared);
+    assert.match(control('status').textContent,/draft is still here/);
+    control('consent').checked=true;
+    control('pass').value='temporary';
+    historyRequest=new AbortController();
+    control('saved').value='second';
+    control('saved').change({target:control('saved')});
+    historyRequest=null;
+    assert.equal(control('contact').value,'first');
+    assert.ok(!exitPrompt.open && !control('consent').checked && !control('pass').value);
+    assert.ok(panel.open && !el('history-target').open);
+    assert.equal(editor.value,shared);
+    assert.equal(calls.length,beforeShare);
+    assert.ok(linkedBack() && exitPrompt.open);
+    control('contact').value='second';
+    resetDeviceTextAction({target:control('contact')});
+    assert.ok(!exitPrompt.open);
+    el('reply-exit-discard').click();
+    assert.ok(panel.open);
+    assert.equal(editor.value,'');
+    choose('fetch_inbox');
+    assert.ok(!share('check'));
+
+    // Android Share may add a follow-up only to a reviewed local queue.
+    // A stale share or revision must never become a normal send.
+    control('contact').value='first';
+    control('router').value=labPin;
+    const queueButton=label=>control('reply-here').children.find(b=>b.textContent===label);
+    const confirmQueue=()=>{
+      control('pass').value='fresh';
+      control('consent').checked=true;
+    };
+    const openFollowUp=async (count=2)=>{
+      choose('review_queue_inbox');
+      confirmQueue();
+      answer={pending:true,can_reply:false,established:true,expires_at:expiry,reply_count:count,
+        first_unsent:false,queue_after:revision,reviewed_replies:Array.from({length:count},(_,i)=>'draft '+i)};
+      await submit();
+      assert.equal(calls.at(-1).action,'review_queue_inbox');
+      assert.ok(!share('check'));
+      if(count===8) {
+        assert.ok(!queueButton('Queue another reply'));
+        return;
+      }
+      queueButton('Queue another reply').click();
+      assert.equal(control('thread-messages').children.length,count);
+      assert.match(control('thread-messages').children[0].children[0].textContent,/May already be delivered/);
+      assert.equal(control('thread-messages').children[1].children[1].textContent,'draft 1');
+      assert.ok(control('later-row').classList.contains('hidden'));
+      confirmQueue();
+      assert.ok(share('check'));
+      return calls.length;
+    };
+    await openFollowUp(8);
+    const beforeEditExit=calls.length;
+    control('messages').children[1].children.find(button=>button.textContent==='Edit reply').click();
+    editor.value='unsaved edit';
+    confirmQueue();
+    assert.ok(linkedBack() && exitPrompt.open);
+    assert.equal(el('reply-exit-discard').textContent,'Discard changes');
+    assert.ok(el('reply-exit-queue').classList.contains('hidden'));
+    assert.ok(!control('pass').value && !control('consent').checked);
+    el('reply-exit-keep').click();
+    assert.ok(replyQueue.editing && editor.value==='unsaved edit');
+    assert.ok(linkedBack() && exitPrompt.open);
+    // The reader fixture stubs panel queries. Include the actual editor
+    // in the inbox's input list for the close-and-clear path.
+    const readerQuery=panel.querySelectorAll;
+    panel.querySelectorAll=()=>[editor,control('pass'),control('contact'),control('router')];
+    el('reply-exit-discard').click();
+    panel.querySelectorAll=readerQuery;
+    assert.ok(!panel.open && !editor.value && !replyQueue && !exitPrompt.open);
+    assert.equal(calls.length,beforeEditExit);
+    panel.open=true;
+    openDeviceText();
+    control('contact').value='first';
+    control('router').value=labPin;
+    const staleFollowUp=await openFollowUp();
+    linkedTextIdentity.pending_replies=linkedTextIdentity.pending_replies.map(item=>({...item}));
+    assert.ok(!share('text','stale'));
+    assert.equal(editor.value,'');
+    queueButton('Cancel follow-up').click();
+    assert.ok(!share('check'));
+    assert.equal(calls.length,staleFollowUp);
+    const cancelled=await openFollowUp();
+    queueButton('Cancel follow-up').click();
+    assert.ok(!share('text','cancelled'));
+    assert.equal(control('thread-messages').children.length,0);
+    assert.equal(calls.length,cancelled);
+    const expired=await openFollowUp();
+    assert.ok(share('text','expired follow-up'));
+    confirmQueue();
+    assert.ok(linkedBack() && exitPrompt.open);
+    assert.ok(el('reply-exit-queue').classList.contains('hidden'));
+    assert.ok(!control('consent').checked && !control('pass').value);
+    el('reply-exit-keep').click();
+    assert.equal(editor.value,'expired follow-up');
+    assert.equal(control('thread-messages').children.length,2);
+    confirmQueue();
+    Date.now=()=>expiry*1000;
+    await submit();
+    Date.now=beforeDeadline;
+    assert.equal(editor.value+control('pass').value,'');
+    assert.equal(control('thread-messages').children.length,0);
+    assert.equal(control('action').value,'review_queue_inbox');
+    assert.equal(calls.length,expired);
+    const replaced=await openFollowUp();
+    assert.ok(share('text','do not queue'));
+    linkedTextIdentity.inbox_access=linkedTextIdentity.inbox_access.map(item=>({...item}));
+    confirmQueue();
+    await submit();
+    assert.equal(calls.length,replaced);
+    assert.equal(control('action').value,'review_queue_inbox');
+    const localOnly=await openFollowUp();
+    assert.ok(share('text','new follow-up'));
+    assert.equal(control('pass').value,'');
+    assert.ok(!control('consent').checked);
+    assert.equal(control('thread-messages').children.length,2);
+    assert.ok(!share('text','replay'));
+    await submit();
+    assert.equal(calls.length,localOnly);
+    confirmQueue();
+    answer={pending:true,can_reply:false,established:true,queued_locally:true,expires_at:expiry,
+      reply_count:3,queue_after:'b'.repeat(64),messages:[]};
+    await submit();
+    const queued=calls.at(-1);
+    assert.equal(calls.length,localOnly+1);
+    assert.equal(queued.action,'queue_inbox');
+    assert.equal(queued.queue_after,revision);
+    assert.equal(queued.contact,'first');
+    assert.equal(queued.router,labPin);
+    assert.equal(queued.input,'new follow-up');
+    assert.ok(!queued.additional && !queued.background_consent && !queued.history_consent && !queued.remember_router);
+    assert.equal(control('thread-messages').children.length,0);
+    assert.equal(editor.value,'');
+    queueButton('Queue another reply').click();
+    assert.ok(!share('check'));
+
+    // Search has its own passphrase and paging. It must never submit a
+    // history_show, clear reminders or render late results for a new chat.
+    await reopen('link-resume',{...data,unseen_replies:{first:1}});
+    reader.open=true;
+    savedHistoryPicker(linkedTextIdentity.contacts,'first');
+    const find=el('history-find'), query=el('history-query'), secret=el('history-search-pass');
+    const results=el('history-search-results'), feedback=el('history-search-status');
+    const runSearch=(value='history_search')=>{
+      secret.value='fresh';
+      return transferLinkedHistory({preventDefault(){},submitter:{value}});
+    };
+    const page={offset:0,other_device_positions:[1],matches:{contact:'first',alias:'Pilot',older:true,
+      messages:[{created_at_ms:1,body:'<img> café'},
+        {created_at_ms:2,body:'CAFÉ <script>',outgoing:true}]}};
+    el('history-target-pass').value='old';
+    find.open=true;
+    find.toggle({currentTarget:find});
+    assert.equal(el('history-target-pass').value,'');
+    const beforeFind=calls.length;
+    for (const term of ['  ','é'.repeat(129)]) {
+      query.value=term;
+      await runSearch();
+      assert.equal(secret.value,'');
+      assert.equal(calls.length,beforeFind);
+    }
+    query.value=' café ';
+    answer=page;
+    await runSearch();
+    assert.equal(calls.length,beforeFind+1);
+    assert.deepEqual(calls.at(-1),{action:'history_search',query:'café',offset:0,contact:'first',passphrase:'fresh'});
+    assert.equal(secret.value,'');
+    assert.equal(results.children.length,2);
+    assert.match(results.children[0].children[0].textContent,/You · Another linked device/);
+    assert.equal(results.children[0].children[1].querySelector('mark').textContent,'CAFÉ');
+    assert.equal(results.children[0].children[1].children.at(-1),' <script>');
+    assert.ok(el('history-search-newer').classList.contains('hidden'));
+    assert.ok(!el('history-search-older').classList.contains('hidden'));
+    assert.equal(linkedTextIdentity.unseenReplies.get('first'),1);
+    assert.equal(unreadLabel('first'),'1 new text');
+    answer={offset:50,matches:{contact:'first',alias:'Pilot',messages:[],catch_up:true}};
+    await runSearch('history_search_older');
+    assert.equal(calls.at(-1).offset,50);
+    assert.equal(results.children.length,0);
+    assert.match(feedback.textContent,/No older matches.*original device/);
+    assert.ok(!el('history-search-newer').classList.contains('hidden'));
+    answer=page;
+    await runSearch('history_search_newer');
+    assert.equal(calls.at(-1).offset,0);
+    assert.equal(results.children.length,2);
+    query.value='other';
+    secret.value='old';
+    query.input();
+    assert.equal(results.children.length,0);
+    assert.equal(secret.value,'');
+    const oldPage=calls.length;
+    await runSearch('history_search_older');
+    assert.equal(calls.length,oldPage);
+    answer={...page,matches:{...page.matches,contact:'second'}};
+    await runSearch();
+    assert.equal(results.children.length,0);
+    assert.match(feedback.textContent,/Could not search/);
+    answer=page;
+    query.value='café';
+    const late=runSearch();
+    savedHistoryPicker(linkedTextIdentity.contacts,'second');
+    await late;
+    assert.equal(results.children.length,0);
+    assert.ok(!find.open && !query.value && !secret.value && !feedback.textContent);
+    savedHistoryPicker(linkedTextIdentity.contacts,'first');
+    find.open=true;
+    query.value='café';
+    await runSearch();
+    assert.equal(results.children.length,2);
+    find.open=false;
+    find.toggle({currentTarget:find});
+    assert.equal(results.children.length,0);
+    assert.equal(query.value,'');
+
+    // Android Back steps out of search, then the reader. A filtered
+    // directory must survive both transitions without contacting a router.
+    clearDeviceText();
+    clearLinkedHistory();
+    el('link-directory').open=true;
+    searchFor('first');
+    const staleSearch=actionFor('Search this chat');
+    const beforeShortcut=calls.length;
+    searchFor('second');
+    staleSearch.click();
+    assert.ok(!reader.open);
+    searchFor('first');
+    actionFor('Search this chat').click();
+    reader.toggle();
+    assert.ok(reader.open && find.open);
+    assert.equal(el('history-saved-id').textContent,'first');
+    assert.equal(calls.length,beforeShortcut);
+    find.toggle({currentTarget:find});
+    assert.ok(query.focused);
+    query.value='café';
+    answer=page;
+    await runSearch();
+    const afterShortcut=calls.length;
+    assert.equal(results.children.length,2);
+    secret.value='erase';
+    assert.ok(linkedBack() && !find.open && reader.open);
+    assert.ok(!query.value && !secret.value && !results.children.length);
+    const remove=el('history-remove'), confirmRemove=el('history-confirm-remove');
+    remove.open=confirmRemove.checked=true;
+    el('history-target-pass').value='erase';
+    assert.ok(linkedBack() && !remove.open && !confirmRemove.checked && !el('history-target-pass').value);
+    el('history-sealed').value='unimported';
+    assert.ok(linkedBack() && reader.open && el('history-sealed').value==='unimported');
+    el('history-sealed').value='';
+    assert.ok(linkedBack() && !reader.open && el('link-directory').open);
+    assert.equal(el('link-search').value,'first');
+    assert.equal(unreadLabel('first'),'1 new text');
+    assert.equal(linkedTextIdentity.unseenReplies.get('first'),1);
+    assert.ok(!linkedBack());
+    actionFor('Select saved copy').click();
+    reader.toggle();
+    assert.ok(reader.open && !find.open);
+    el('history-back').click();
+    assert.ok(!reader.open && el('link-directory').open);
+    assert.equal(calls.length,afterShortcut);
+
+    // The five-minute edge is local. A sent head is never a draft.
+    const clock=Date.now, end=Math.floor(clock()/1000)+600;
+    Date.now=()=>(end-300)*1000-1;
+    const held={contact:'first',expires_at:end,reply_count:3,first_unsent:false};
+    const receipt={contact:'second',expires_at:end-20,reply_count:1,first_unsent:false};
+    await reopen('link-resume',{...data,pending_replies:[held,receipt]});
+    panel.open=true;
+    openDeviceText();
+    const beforeWarning=calls.length;
+    const warnings=el('link-draft-warnings'), warning=el('link-draft-warning');
+    assert.ok(warning.classList.contains('hidden'));
+    assert.equal(deadlines.get(inboxWarningTimer),(end-300)*1000);
+    Date.now=()=>(end-300)*1000;
+    inboxWarningTimer();
+    assert.ok(!warning.classList.contains('hidden'));
+    assert.equal(warnings.children.length,1);
+    const row=warnings.children[0], review=row.querySelector('button');
+    assert.equal(row.querySelector('code').textContent,'first');
+    assert.match(row.querySelector('p').textContent,/^2 drafts expire at /);
+    assert.ok(row.children.some(node=>node.textContent.includes('waiting for a receipt')));
+    assert.equal(deadlines.get(inboxWarningTimer),end*1000);
+    control('pass').value='clear';
+    control('consent').checked=true;
+    review.click();
+    assert.equal(control('action').value,'review_queue_inbox');
+    assert.equal(control('contact').value,'first');
+    assert.ok(!control('pass').value && !control('consent').checked);
+    control('contact').value='second';
+    linkedTextIdentity.pending_replies=[{...held}];
+    review.click();
+    assert.equal(control('contact').value,'second');
+    linkedTextIdentity.renewals=[{contact:'first',expires_at:end+60}];
+    showInboxDeadlines();
+    const finish=warnings.children[0].querySelector('button');
+    finish.click();
+    assert.equal(control('action').value,'fetch_inbox');
+    assert.equal(control('contact').value,'first');
+    control('contact').value='second';
+    Date.now=()=>end*1000;
+    finish.click();
+    assert.equal(control('contact').value,'second');
+    inboxWarningTimer();
+    assert.ok(warning.classList.contains('hidden'));
+    assert.equal(warnings.children.length,0);
+    assert.doesNotMatch(control('title').textContent,/Reply pending/);
+    assert.equal(calls.length,beforeWarning);
+    // Losing a grant also stops new texts when the original is off.
+    // A warning must never send a renewal or consume an unrelated queue.
+    const accessPanel=el('link-access-warning'), accessList=el('link-access-warnings');
+    const count=el('link-access-count');
+    const accessRows=()=>accessList.children.map(row=>row.querySelector('code').textContent);
+    const nextEnd=end+600;
+    for(const client of ['android','desktop']){
+      Object.assign(state,{pairedBrowser:client==='desktop',deviceTextMode:client==='desktop'?'desktop_link':'setup'});
+      Date.now=()=>(nextEnd-300)*1000-1;
+      const contacts=['first','second','third','draft','receipt','waiting','expired'];
+      await reopen('link-resume',{...resumeData,inboxes:contacts,
+        contacts:[{contact:'first',alias:'Pilot',history_shared:true},{contact:'second',alias:'Pilot'}],
+        inbox_access:contacts.map(contact=>({contact,established:contact!=='waiting',
+          expires_at:contact==='expired'?end:contact==='first'?nextEnd+1:nextEnd})),
+        renewals:[{contact:'third',expires_at:nextEnd+100}],
+        pending_replies:[{...held,contact:'draft',expires_at:nextEnd},{...receipt,contact:'receipt',expires_at:nextEnd}]});
+      const checks=calls.length;
+      assert.ok(accessPanel.classList.contains('hidden'));
+      assert.equal(deadlines.get(inboxWarningTimer),(nextEnd-300)*1000);
+      Date.now=()=>(nextEnd-300)*1000;
+      inboxWarningTimer();
+      assert.deepEqual(accessRows(),['second','third','receipt']);
+      assert.match(count.textContent,/3 inboxes expire/);
+      assert.deepEqual(warnings.children.map(row=>row.querySelector('code').textContent),['draft']);
+      accessPanel.open=true;
+      const stale=accessList.children[0].querySelector('button');
+      Date.now=()=>(nextEnd-299)*1000;
+      inboxWarningTimer();
+      assert.deepEqual(accessRows(),['second','third','receipt','first']);
+      stale.click();
+      assert.ok(!panel.open);
+      const [privateReview,confirmation,receiptReview,sharedReview]=accessList.children.map(row=>row.querySelector('button'));
+      privateReview.click();
+      assert.ok(panel.open);
+      openDeviceText();
+      panel.toggle();
+      assert.equal(control('action').value,'renew_inbox');
+      assert.equal(control('contact').value,'second');
+      assert.ok(!control('consent').checked && !control('pass').value && !additionalInboxes().length);
+      control('input').value='in progress';
+      confirmation.click();
+      assert.equal(control('contact').value,'second');
+      assert.equal(control('input').value,'in progress');
+      control('input').value='';
+      confirmation.click();
+      assert.equal(control('action').value,'fetch_inbox');
+      assert.equal(control('contact').value,'third');
+      assert.equal(receiptReview.textContent,'Check for receipt · Receive only');
+      receiptReview.click();
+      assert.equal(control('action').value,'receive_inbox');
+      assert.equal(control('contact').value,'receipt');
+      assert.equal(control('single-display').value,'summary');
+      assert.ok(!control('consent').checked && !control('pass').value && !additionalInboxes().length);
+      control('pass').value='old';
+      control('consent').checked=true;
+      sharedReview.click();
+      assert.equal(control('action').value,'send_renewal_inbox');
+      assert.equal(control('contact').value,'first');
+      assert.ok(!control('pass').value && !control('consent').checked && !reader.open);
+      linkedTextIdentity.inbox_access=linkedTextIdentity.inbox_access.map(item=>({...item}));
+      privateReview.click();
+      assert.equal(control('contact').value,'first');
+      control('pass').value='fresh';
+      control('router').value=labPin;
+      control('consent').checked=true;
+      await submit();
+      assert.match(control('status').textContent,/selection changed/);
+      const later=accessList.children[0].querySelector('button');
+      linkedTextIdentity.pending_replies.push({...held,contact:'second',expires_at:nextEnd});
+      later.click();
+      assert.equal(control('contact').value,'first');
+      Date.now=()=>nextEnd*1000;
+      inboxWarningTimer();
+      assert.deepEqual(accessRows(),['first']);
+      assert.match(count.textContent,/1 inbox expires/);
+      Date.now=()=>(nextEnd+1)*1000;
+      inboxWarningTimer();
+      assert.ok(!accessPanel.open && accessPanel.classList.contains('hidden'));
+      assert.equal(count.textContent,'');
+      assert.equal(calls.length,checks);
+
+      // The warning sorts by deadline. A renewal must still follow the
+      // picker and exclude drafts, different desktops and conflicting routes.
+      Date.now=()=>(nextEnd-240)*1000;
+      const shared=['a','b','other','paused','no-key','held','later'];
+      const ids=['b','a','other','paused','no-key','held','later','p','q','r','s','t','u'];
+      const profile={...resumeData,inboxes:ids,unopened_chats:{},
+        contacts:[...shared,...ids.slice(shared.length)].map(contact=>({contact,history_shared:shared.includes(contact)})),
+        inbox_access:ids.map(contact=>({contact,established:true,needs_reapproval:contact==='paused',
+          expires_at:contact==='later'?nextEnd+70:contact==='q'?nextEnd-1:nextEnd})),
+        setup_groups:[shared.filter(id=>id!=='other'),['other','outside']],
+        receive_groups:[ids],renewal_groups:[shared.filter(id=>id!=='no-key')],
+        pending_replies:[{...held,contact:'held',expires_at:nextEnd}],
+        inbox_routers:ids.slice(-6).map(contact=>({contact,expires_at:nextEnd,
+          router:contact==='u'?labPin.replace(':4567',':4568'):labPin}))};
+      await reopen('link-resume',profile);
+      const beforeGroup=calls.length, groups=el('link-access-groups');
+      const batches=()=>groups.children.map(row=>row.children.filter(node=>node.tag==='code').map(code=>code.textContent));
+      assert.deepEqual(batches(),[['a','b'],['p','q','r'],['s','t']]);
+      assert.equal(accessRows()[0],'q');
+      assert.match(count.textContent,/11 inboxes expire/);
+      accessPanel.open=true;
+      const [routed,byCode]=groups.children.map(row=>row.querySelector('button'));
+      assert.match(routed.textContent,/via desktop/);
+      assert.match(byCode.textContent,/by code/);
+      el('history-sealed').value='unfinished';
+      byCode.click();
+      assert.ok(!panel.open);
+      el('history-sealed').value='';
+      byCode.click();
+      assert.ok(panel.open);
+      openDeviceText();
+      panel.toggle();
+      assert.equal(control('action').value,'renew_inbox');
+      assert.equal(control('contact').value,'p');
+      assert.deepEqual(additionalInboxes(),['q','r']);
+      assert.ok(!control('router').value && !control('pass').value && !control('consent').checked);
+      const checkHeld=warnings.children[0].children.filter(node=>node.tag==='button')[1];
+      assert.match(checkHeld.textContent,/Receive only/);
+      checkHeld.click();
+      assert.equal(control('contact').value,'held');
+      assert.equal(control('action').value,'receive_inbox');
+      assert.equal(control('single-display').value,'summary');
+      assert.deepEqual(additionalInboxes(),[]);
+      assert.equal(unsentDraftCount(linkedTextIdentity.pending_replies[0]),2);
+      const grant=linkedTextIdentity.inbox_access.find(item=>item.contact==='held');
+      grant.needs_reapproval=true;
+      assert.ok(!reviewedRouterGroup.current());
+      grant.needs_reapproval=false;
+      routed.click();
+      assert.equal(control('action').value,'send_renewal_inbox');
+      assert.equal(control('contact').value,'a');
+      assert.deepEqual(additionalInboxes(),['b']);
+      control('pass').value='fresh';
+      control('router').value=labPin;
+      control('consent').checked=true;
+      linkedTextIdentity.pending_replies.push({...held,contact:'b',expires_at:nextEnd});
+      await submit();
+      assert.match(control('status').textContent,/selection changed/);
+      assert.deepEqual(batches(),[['p','q','r'],['s','t']]);
+      const oldGroup=groups.children[0].querySelector('button');
+      linkedTextIdentity.inbox_access=linkedTextIdentity.inbox_access.map(item=>({...item}));
+      oldGroup.click();
+      assert.equal(control('contact').value,'a');
+      Date.now=()=>nextEnd*1000;
+      inboxWarningTimer();
+      assert.ok(groups.classList.contains('hidden') && !groups.children.length);
+      assert.equal(calls.length,beforeGroup);
+
+      // Only the original renewal group can travel from the last five
+      // minutes into confirmation after the old address has expired.
+      Date.now=()=>(nextEnd-120)*1000;
+      const pair=['second','first'], finish=nextEnd+86400;
+      const pending=()=>({...resumeData,inboxes:[...pair].reverse(),confirmation_groups:[pair],
+        inbox_access:pair.map(contact=>({contact,established:true,expires_at:nextEnd})),
+        inbox_routers:pair.map(contact=>({contact,router:pin,expires_at:nextEnd})),
+        renewals:pair.map(contact=>({contact,expires_at:finish,
+          setup:{approve_by:nextEnd+600,duration:'one_day',needs_reapproval:false}}))});
+      const split=pending();
+      split.inbox_routers[0].router=forwardedPin;
+      await reopen('link-resume',split);
+      assert.deepEqual(batches(),[]);
+      await reopen('link-resume',{...pending(),confirmation_groups:[]});
+      assert.deepEqual(batches(),[]);
+      await reopen('link-resume',pending());
+      assert.deepEqual(batches(),[pair]);
+      const beforeConfirm=calls.length;
+      accessPanel.open=true;
+      const checkPair=groups.children[0].querySelector('button');
+      assert.equal(checkPair.textContent,'Review 2 confirmations');
+      checkPair.click();
+      openDeviceText();
+      panel.toggle();
+      assert.equal(control('action').value,'fetch_inbox');
+      assert.equal(control('contact').value,'second');
+      assert.deepEqual(additionalInboxes(),['first']);
+      assert.equal(control('router').value,pin);
+      assert.ok(!control('pass').value && !control('consent').checked && !control('after-renewal').checked);
+      Date.now=()=>nextEnd*1000;
+      inboxWarningTimer();
+      savedInboxDeadline();
+      assert.ok(!accessPanel.open && groups.classList.contains('hidden'));
+      await collect([]);
+      assert.equal(calls.length,beforeConfirm);
+      assert.match(control('status').textContent,/selection changed/);
+      const outstanding=()=>el('link-waiting-inboxes').children[0]?.querySelector('button');
+      assert.match(outstanding().textContent,/Review 2 confirmations .*Finish by/);
+      outstanding().click();
+      assert.equal(control('router').value,'');
+      assert.deepEqual(additionalInboxes(),['first']);
+      linkedTextIdentity.renewals[1].setup.needs_reapproval=true;
+      await collect([]);
+      assert.equal(calls.length,beforeConfirm);
+      assert.match(outstanding().textContent,/Review 1 confirmation /);
+      await reopen('link-resume',{...pending(),inbox_routers:[],inboxes:[],inbox_access:[]});
+      const beforeFinish=calls.length;
+      outstanding().click();
+      openDeviceText();
+      panel.toggle();
+      await collect(pair.map(contact=>({contact,accepted:false})));
+      assert.equal(calls.length,beforeFinish+1);
+      assert.equal(calls.at(-1).action,'fetch_inbox');
+      assert.equal(calls.at(-1).contact,'second');
+      assert.deepEqual(calls.at(-1).additional,['first']);
+      assert.ok(!calls.at(-1).receive_after_renewal && !calls.at(-1).remember_router);
+      Date.now=()=>finish*1000;
+      savedInboxDeadline();
+      assert.ok(!outstanding());
+    }
+    Date.now=clock;
+  }
+  // A camera result can fill only the still-open offline form that requested it.
+  {
+    clearDeviceText();
+    const owner='WBG0:'+'a'.repeat(42)+'A', peer='WBG0:'+'b'.repeat(42)+'A', key='a'.repeat(64);
+    const payload='a'.repeat(1365)+'A', packet='WBG-DEVICE-TEXT-1:'+payload;
+    const input=control('input'), camera=control('scan-offline'), pass=control('pass'), consent=control('consent');
+    const start=(isTrusted=true)=>camera.click({isTrusted,preventDefault(){}});
+    const finish=(kind='TEXT',body=payload)=>document['wbg-link-scan']({detail:'WBG-OFFLINE-'+kind+'-1:'+body});
+    window.navigator={userAgent:'WobbegongAndroidTest WobbegongOfflineScanner'};
+    input.getClientRects=camera.getClientRects=()=>[{}];
+    Object.assign(state,{deviceTextMode:'linked',pairedBrowser:false,unlocked:false});
+    linkedTextIdentity={account:owner,device:key,contacts:[],inboxes:[]};
+    el('link-new').open=true;
+    el('link-device-id').textContent=key;
+    panel.open=true;
+    openDeviceText();
+    enableOfflineScanner();
+    const before=calls.length;
+    control('contact').value=peer;
+    choose('request');
+    assert.ok(camera.classList.contains('hidden'));
+    for(const [action,kind] of [['request','request'],['approve','approval'],['send','text'],['retry','text']]){
+      displayDeviceText(action,{code:packet,offline_qrs:[['101']]},'', [peer]);
+      const qr=control('qrs').querySelector('details');
+      assert.equal(qr.querySelector('summary').textContent,'Show QR code for offline '+kind);
+      qr.open=true; qr.toggle();
+      assert.deepEqual(qr.querySelector('canvas').frame,['101']);
+      qr.open=false; qr.toggle();
+      assert.equal(qr.querySelector('canvas').width,0);
+    }
+    choose('read');
+    assert.equal(camera.href,'/android/scan-offline-text');
+    assert.ok(!camera.classList.contains('hidden'));
+    start(false); finish();
+    start(); finish('APPROVAL');
+    start(); finish('TEXT',payload+'a');
+    start(); panel.change(); finish();
+    start(); document.visibilitychange(); finish();
+    start(); control('contact').value=owner; finish(); control('contact').value=peer;
+    start(); linkedTextIdentity={...linkedTextIdentity}; finish();
+    start(); state.pairedBrowser=true; finish(); state.pairedBrowser=false;
+    start(); state.deviceTextMode='setup'; finish(); state.deviceTextMode='linked';
+    assert.equal(input.value,'');
+    start(); input.value='manual'; finish();
+    assert.equal(input.value,'manual');
+    input.value=''; pass.value='old'; consent.checked=true;
+    start();
+    assert.ok(!pass.value && !consent.checked);
+    finish();
+    assert.equal(input.value,packet);
+    assert.equal(calls.length,before);
+    pass.value='fresh'; answer={messages:[]};
+    await submit();
+    assert.equal(calls.length,before+1);
+    assert.equal(calls.at(-1).input,packet);
+    assert.equal(calls.at(-1).action,'read');
+    assert.equal(input.value,'');
+    const chat={contact_id:peer,verified:true};
+    Object.assign(state,{deviceTextMode:'account',unlocked:true,account:{account_id:owner},contacts:[chat]});
+    el('link-owner').open=true;
+    openDeviceText();
+    control('select').value=peer;
+    for (const [action,kind] of [['approve','REQUEST'],['accept','APPROVAL'],['read','TEXT']]) {
+      choose(action);
+      control('key').value=key;
+      assert.equal(camera.href,'/android/scan-offline-'+kind.toLowerCase());
+      start(); control('key').value='b'.repeat(64); finish(kind); control('key').value=key;
+      start(); chat.verified=false; finish(kind); chat.verified=true;
+      start(); state.vaultLockGeneration=99; finish(kind); state.vaultLockGeneration=1;
+      assert.equal(input.value,'');
+      start(); finish(kind,'a'.repeat(5461)+'A');
+      assert.equal(input.value,'WBG-DEVICE-TEXT-1:'+'a'.repeat(5461)+'A');
+      assert.ok(!pass.value && !consent.checked);
+      input.value='';
+    }
+    assert.equal(calls.length,before+1);
+  }
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
         script = f"const ids={json.dumps(ids)};\n" + harness + make_el + form + trial
@@ -11360,20 +22308,27 @@ if (process.argv.includes("--android-wifi")) {
   const urls = [], posts = [];
   let retryPin;
   let holdHomePreview = false, releaseHomePreview;
+  let holdLabPin = false, releaseLabPin;
   const status = { unlocked: false, vault_exists: false, relay_preview_enabled: true, device_text_mode: "setup",
     account: null, relay_connections: { entries: [] } };
   const savedProfile = process.argv.includes("--saved-link");
   if (savedProfile) status.saved_link_present = true;
   const accountActions = [];
-  window.navigator = { userAgent: "WobbegongAndroidTest WobbegongTrialUpdates WobbegongMailboxTrial" };
+  window.navigator = { userAgent: "WobbegongAndroidTest WobbegongTrialUpdates WobbegongMailboxTrial WobbegongLinkScanner" };
+  const linkedMail = process.argv.includes("--linked-mail");
+  if (linkedMail) window.navigator.userAgent += " WobbegongLinkedMail";
+  globalThis.navigator.userAgent = window.navigator.userAgent;
   window.location.assign = path => urls.push(path);
   document.visibilityState = "visible";
   globalThis.getComputedStyle = () => ({ visibility: "visible" });
   const updateReview = byId.get("vault-updates-review");
   byId.get("modal-vault").appendChild(updateReview);
-  for (const id of ["gate-updates", "vault-updates", "vault-updates-cancel", "vault-updates-check", "vault-updates-continue", mailboxId]) {
+  for (const id of ["gate-updates", "vault-updates", "vault-updates-cancel", "vault-updates-check", "vault-updates-continue",
+      mailboxId, "link-check-alerts", "link-prepare-camera", "gate-prepare-camera"]) {
     const button = byId.get(id);
-    const parent = id === "gate-updates" ? byId.get("vault-gate-panel") :
+    const parent = id.endsWith("-prepare-camera") ? byId.get(id.replace("prepare-camera", "camera-setup")) :
+      id === "link-check-alerts" ? byId.get("link-alert-setup") :
+      id === "gate-updates" ? byId.get("vault-gate-panel") :
       id === "vault-updates" || id === mailboxId ? byId.get("modal-vault") : updateReview;
     parent.appendChild(button);
     button.getClientRects = () => [{}];
@@ -11423,7 +22378,12 @@ if (process.argv.includes("--android-wifi")) {
     if (init.method === "POST") posts.push([path, JSON.parse(init.body)]);
     if (path === "/api/v1/status") return Response.json(status);
     if (path === "/api/v1/network") return Response.json({ ...networkFixture,
-      active_mode: "relay_only", mode: "relay_only", android_wifi_scan_allowed: true });
+      active_mode: "relay_only", mode: "relay_only", strict: false, active_strict: false,
+      android_wifi_scan_allowed: true });
+    if (path === "/api/v1/android/lab-router") {
+      if (holdLabPin) await new Promise(resolve => { releaseLabPin = resolve; });
+      return Response.json({ lab_router: pin });
+    }
     if (retryPin && path === "/api/v1/server/preview") {
       if (holdHomePreview) await new Promise(resolve => { releaseHomePreview = resolve; });
       return Response.json({ peer_spec: retryPin, needs_approval: false });
@@ -11447,9 +22407,64 @@ if (process.argv.includes("--android-wifi")) {
   const signupHost = byId.get("gate-create-domain");
   const signupPass = byId.get("gate-create-passphrase");
   const signIn = byId.get("link-new");
+  const linkTab = gateTabs.find(b => b.dataset.gateTab === "unlock");
+  const signupTab = gateTabs.find(b => b.dataset.gateTab === "create");
+  if (linkTab.textContent !== (savedProfile ? "Saved link" : "Link device") ||
+      linkTab.getAttribute("aria-controls") !== "link-new" || linkTab.getAttribute("aria-pressed") !== "true")
+    throw new Error("The private account tab must lead to the linked profile");
   if (!signIn.open || hidden("link-read-option") || !hidden("gate-create-form") || !hidden("gate-unlock-form") ||
       document.activeElement !== byId.get("link-password") || byId.get("link-password").value ||
       posts.length || accountActions.length) throw new Error("A linked alert must only select the blank sign-in form");
+  if (!hidden("link-first-time") || hidden("link-resume") || hidden("link-switch-mode") !== savedProfile)
+    throw new Error("A mailbox alert should open sign-in even without a saved-link hint");
+  if (hidden("link-alert-setup") === linkedMail || hidden("link-background-option") === linkedMail)
+    throw new Error("Only a linked-mail build can prepare alerts and review background checks");
+  if (!hidden("link-camera-setup") || !hidden("gate-camera-setup")) throw new Error("Wait for the native camera hint");
+  await updateTap("link-prepare-camera");
+  await document.dispatch("wbg-android-camera-setup");
+  await updateTap("link-prepare-camera", false);
+  await updateTap("gate-prepare-camera");
+  if (hidden("link-camera-setup") || urls.length) throw new Error("Only a real tap on the active form may request camera access");
+  await updateTap("link-check-alerts", false);
+  const linkPass = byId.get("link-password");
+  linkPass.value = "keep-local";
+  await updateTap("link-prepare-camera");
+  await updateTap("link-check-alerts");
+  if (urls.length || linkPass.value !== "keep-local") throw new Error("Never leave a populated sign-in form");
+  linkPass.value = "";
+  await updateTap("link-prepare-camera");
+  if (urls.splice(0).join() !== "/android/prepare-camera" || posts.length || accountActions.length)
+    throw new Error("Camera setup must never open a scanner or submit a link");
+  await updateTap("link-check-alerts");
+  if (urls.splice(0).join() !== (linkedMail ? "/android/linked-alerts" : "") || posts.length || accountActions.length)
+    throw new Error("Preparing alerts must only open local settings on a trusted tap");
+  // The remaining router tests start with the standard APK.
+  window.navigator.userAgent = window.navigator.userAgent.replace(" WobbegongLinkedMail", "");
+  globalThis.navigator.userAgent = window.navigator.userAgent;
+  if (!savedProfile) {
+    const pass = byId.get("link-password");
+    const repeat = byId.get("link-confirm");
+    const change = byId.get("link-switch-mode");
+    pass.value = "saved-example";
+    await change.click();
+    if (pass.value || hidden("link-first-time") || !hidden("link-resume") || !hidden("link-read-option") ||
+        pass.getAttribute("enterkeyhint") !== "next") throw new Error("Enrollment must start blank");
+    repeat.value = "keep-local";
+    await updateTap("link-prepare-camera");
+    if (urls.length || repeat.value !== "keep-local" || document.activeElement !== repeat)
+      throw new Error("Do not leave a populated confirmation field");
+    repeat.value = "";
+    await updateTap("link-prepare-camera");
+    if (urls.splice(0).join() !== "/android/prepare-camera") throw new Error("Blank enrollment can request permission");
+    pass.value = "new-example";
+    await pass.dispatch("keydown", {key:"Enter",preventDefault(){}});
+    if (document.activeElement !== repeat || pass.value !== "new-example") throw new Error("Enter must advance locally");
+    repeat.value = pass.value;
+    await change.click();
+    if (pass.value || repeat.value || !hidden("link-first-time") || hidden("link-resume") || hidden("link-read-option") ||
+        pass.getAttribute("enterkeyhint") !== "go" || document.activeElement !== pass || posts.length || accountActions.length)
+      throw new Error("Manual sign-in must forget both enrollment fields without posting");
+  }
   signIn.open = false;
   await signIn.dispatch("toggle", {currentTarget:signIn});
   if (savedProfile) {
@@ -11457,15 +22472,28 @@ if (process.argv.includes("--android-wifi")) {
         byId.get("link-device-id").textContent || byId.get("link-account-id").textContent)
       throw new Error("A saved link hint must not expose account details or enable original vault unlock");
     await byId.get("gate-recheck-vault").click();
-    if (signIn.open || hidden("gate-create-form") || posts.length || accountActions.length)
-      throw new Error("Status refresh must respect a closed linked sign-in");
+    if (signIn.open || !hidden("gate-create-form") || !hidden("gate-unlock-form") || posts.length || accountActions.length ||
+        gateTabs.some(tab => tab.getAttribute("aria-pressed") === "true"))
+      throw new Error("Closing a saved link must not start signup even after a status refresh");
+    await signupTab.click();
+    if (hidden("gate-create-form") || hidden("gate-create-link-warning") || signIn.open)
+      throw new Error("Explicit signup must explain that it hides the saved link");
+    signupPass.value = "temporary";
+    await linkTab.click();
+    if (!signIn.open || !hidden("gate-create-form") || signupPass.value || byId.get("link-password").value ||
+        document.activeElement !== byId.get("link-password") || posts.length || accountActions.length)
+      throw new Error("Returning to the saved link must open a blank form without submitting");
+    byId.get("link-password").value = "still typing";
+    await linkTab.click();
+    if (byId.get("link-password").value !== "still typing") throw new Error("The active tab must keep sign-in open");
     status.vault_exists = true;
     await byId.get("gate-recheck-vault").click();
-    if (signIn.open || !hidden("link-new") || hidden("gate-unlock-form") || gate.textContent.includes("Saved device link"))
+    if (signIn.open || !hidden("link-new") || hidden("gate-unlock-form") || gate.textContent.includes("Saved device link") ||
+        linkTab.textContent !== "Existing vault" || linkTab.getAttribute("aria-controls") !== "gate-unlock-form")
       throw new Error("An original vault takes precedence over a stale link hint");
     process.exit(0);
   }
-  if (hidden("link-first-time")) throw new Error("A new profile must still offer enrollment");
+  if (hidden("link-first-time") || !hidden("gate-create-link-warning")) throw new Error("A new profile must still offer enrollment");
   signupHost.value = pin;
   await signupHost.dispatch("input");
   if (signupHost.value !== address) throw new Error("Signup should show only the invitation address");
@@ -11485,7 +22513,7 @@ if (process.argv.includes("--android-wifi")) {
       link.open = true;
       await link.dispatch("toggle", {currentTarget:link});
       if (!hidden("gate-create-form") || !hidden("gate-unlock-form") || signupPass.value ||
-          gateTabs.some(tab => tab.getAttribute("aria-pressed") === "true")) {
+          linkTab.getAttribute("aria-pressed") !== "true" || signupTab.getAttribute("aria-pressed") !== "false") {
         throw new Error("Linking must isolate the account forms and clear the signup passphrase");
       }
       link.open = false;
@@ -11523,11 +22551,20 @@ if (process.argv.includes("--android-wifi")) {
   if (signIn.open || hidden("gate-unlock-form") || !hidden("link-new") || accountActions.length)
     throw new Error("A linked alert must not replace the regular vault unlock screen");
   await updateTap(mailboxId);
+  await updateTap("link-check-alerts");
   if (urls.length) throw new Error("A locked phone cannot open mailbox settings");
   await updateTap("gate-updates");
   if (urls.splice(0).join() !== "/android/version-updates") throw new Error("Locked updates must open directly");
   const unlock = byId.get("gate-unlock-passphrase");
+  await updateTap("link-prepare-camera");
+  await updateTap("gate-prepare-camera", false);
+  if (urls.length || hidden("gate-camera-setup")) throw new Error("Require a visible vault setup tap");
+  await updateTap("gate-prepare-camera");
+  if (urls.splice(0).join() !== "/android/prepare-camera" || accountActions.length)
+    throw new Error("Preparing a camera must leave the original vault locked");
   unlock.value = "wrong";
+  await updateTap("gate-prepare-camera");
+  if (urls.length || unlock.value !== "wrong") throw new Error("A typed vault passphrase must block camera setup");
   await byId.get("gate-unlock-form").dispatch("submit");
   await byId.get("gate-recover-access").click();
   if (unlock.value || !guide.textContent.includes("original passphrase") ||
@@ -11538,6 +22575,9 @@ if (process.argv.includes("--android-wifi")) {
   unlock.value = "fixture";
   await byId.get("gate-unlock-form").dispatch("submit");
   await waitForUi(() => byId.get("vault-status-label").textContent === "SQLCipher Unlocked", "WebView unlock");
+  await updateTap("gate-prepare-camera");
+  await updateTap("link-prepare-camera");
+  if (urls.length) throw new Error("A stale camera setup control cannot interrupt an open vault");
   if (!byId.get("save-dm-videos").disabled || byId.get("save-dm-videos").checked) {
     throw new Error("An older vault without a media preference scope must keep automatic saves disabled");
   }
@@ -11630,6 +22670,73 @@ if (process.argv.includes("--android-wifi")) {
   const reply = (request, addresses = [address]) =>
     document.dispatch("wbg-wifi-scan-result", { detail: { request, addresses, status: "ok" } });
   if (section.classList.contains("hidden") || urls.length || posts.length) throw new Error("Search must be opt-in");
+  const labButton = byId.get("mesh-use-lab-router"), labAddress = byId.get("mesh-peer-addr");
+  if (!hidden(labButton.id)) throw new Error("Standard Android must not offer a lab invitation");
+  const scanner = byId.get("mesh-scan-router");
+  scanner.getClientRects = () => [{}];
+  scanner.closest = () => null;
+  const scan = detail => document.dispatch("wbg-link-scan", {detail});
+  if (hidden(scanner.id)) throw new Error("Router only should allow a private invitation scan");
+  await updateTap(scanner.id, false);
+  await scan(pin);
+  if (labAddress.value) throw new Error("A simulated tap must not authorize a scan");
+  await updateTap(scanner.id);
+  await byId.get("modal-backdrop").click();
+  await byId.get("mesh-status-pill").click();
+  await scan(pin);
+  if (labAddress.value) throw new Error("Closing NET must cancel the scan");
+  for (const bad of [pin.replace(address, "8.8.8.8:19410"), pin.slice(0,-1), address + "#" + "A".repeat(43)]) {
+    await updateTap(scanner.id);
+    await scan(bad);
+    await scan(pin);
+    if (labAddress.value) throw new Error("Reject an invalid invitation and consume only one result");
+  }
+  await updateTap(scanner.id);
+  labAddress.value = "example.test";
+  await labAddress.dispatch("input");
+  await scan(pin);
+  if (labAddress.value !== "example.test") throw new Error("A scan must not overwrite a host");
+  labAddress.value = "";
+  await labAddress.dispatch("input");
+  const localPin = pin.replace(address, "127.0.0.1:19410");
+  await updateTap(scanner.id);
+  await scan(localPin);
+  if (labAddress.value !== "127.0.0.1:19410" || !hidden(scanner.id) || posts.length ||
+      byId.get("mesh-peer-pin-note").children.at(-1)?.textContent !== localPin)
+    throw new Error("Show the exact scanned router for review without connecting");
+  retryPin = pin;
+  await byId.get("mesh-connect-form").dispatch("submit");
+  retryPin = undefined;
+  if (posts.length !== 1 || posts[0][0] !== "/api/v1/server/preview" ||
+      posts[0][1].domain !== localPin || labAddress.value) throw new Error("Preview changed the scanned router");
+  posts.length = 0;
+  window.navigator.userAgent += " WobbegongLinkedMail";
+  await byId.get("modal-backdrop").click();
+  await byId.get("mesh-status-pill").click();
+  if (hidden(labButton.id)) throw new Error("Lab first connection missing");
+  holdLabPin = true;
+  const pendingLab = labButton.click();
+  await waitForUi(() => releaseLabPin, "Lab invitation lookup");
+  await byId.get("modal-backdrop").click();
+  await byId.get("mesh-status-pill").click();
+  releaseLabPin();
+  await pendingLab;
+  if (labAddress.value || labButton.disabled) throw new Error("Closed form retained a late invitation");
+  holdLabPin = false;
+  await labButton.click();
+  if (labAddress.value !== address || !hidden(labButton.id) ||
+      byId.get("mesh-peer-pin-note").children.at(-1)?.textContent !== pin ||
+      posts.length !== 2 || posts.some(([path, body]) =>
+        path !== "/api/v1/android/lab-router" || Object.keys(body).length)) {
+    throw new Error("Choosing the built-in pin must only fill the form for review");
+  }
+  retryPin = address + "#" + "d".repeat(43);
+  await byId.get("mesh-connect-form").dispatch("submit");
+  retryPin = undefined;
+  if (posts.length !== 3 || posts[2][0] !== "/api/v1/server/preview" ||
+      posts[2][1].domain !== pin || labAddress.value) throw new Error("Changed lab pin reached Connect");
+  posts.length = 0;
+  window.navigator.userAgent = window.navigator.userAgent.replace(" WobbegongLinkedMail", "");
   const old = await tap();
   await reply(old);
   if (hints.children.length) throw new Error("No hints before native confirmation");
@@ -11803,6 +22910,7 @@ if (process.argv.includes("--android-wifi")) {
 }
 
 startClient();
+if (!byId.get("mesh-scan-router").classList.contains("hidden")) throw new Error("Desktop must hide Android scanning");
 if (!byId.get("android-wifi-search").classList.contains("hidden")) throw new Error("Desktop must hide Wi-Fi search");
 if (![mailboxId, mailboxId + "-help"].every(id => byId.get(id).classList.contains("hidden"))) {
   throw new Error("Desktop must hide native mailbox settings");
@@ -19327,7 +30435,8 @@ process.exit(0);
             str(CLIENT_DIR / "ui" / "youtube-player.js"),
             str(CLIENT_DIR / "ui" / "theme.js"),
         ]
-        for extra in (["--android-wifi", "--saved-link"], ["--android-wifi"], []):
+        for extra in (["--android-wifi", "--saved-link", "--linked-mail"],
+                      ["--android-wifi", "--saved-link"], ["--android-wifi"], []):
             proc = subprocess.run(
                 [*harness_args, *extra], capture_output=True, text=True, timeout=20.0, check=False,
             )
@@ -19617,6 +30726,379 @@ process.exit(0);
             page.close()
             browser.close()
 
+    def test_linked_phone_search_and_back(self) -> None:
+        """Exercise the rendered directory, including the CSS shared by inbox lists."""
+        try:
+            from playwright.sync_api import expect, sync_playwright
+        except ImportError:
+            self.skipTest("Python Playwright is unavailable")
+        from test_real_browser_e2e import locate_chromium_executable
+
+        first, second = "WBG0:" + "a" * 54, "WBG0:" + "b" * 54
+        third = "WBG0:" + "c" * 54
+        unnamed = "WBG0:" + "D" * 42 + "A"
+        actions = []
+        contacts = [{"contact": first, "alias": "Pilot"}, {"contact": second, "alias": "Sailor"},
+                    {"contact": third, "alias": "Captain"}, {"contact": unnamed, "alias": unnamed}]
+
+        def resume(route):
+            actions.append("resume")
+            route.fulfill(json={
+                "account": "owner", "device": "phone", "unopened_chats": {first: 2, unnamed: 1},
+                "unseen_replies": {unnamed: 1},
+                "inboxes": [second, third],
+                "inbox_access": [{"contact": second, "established": True, "expires_at": int(time.time()) + 600},
+                                 {"contact": third, "established": True, "expires_at": int(time.time()) + 240}],
+                "pending_replies": [{"contact": third, "expires_at": int(time.time()) + 240,
+                                     "reply_count": 1, "first_unsent": True}],
+                "contacts": contacts,
+            })
+
+        def search(route):
+            body = route.request.post_data_json
+            actions.append(body.get("action"))
+            if body.get("action") == "history_show":
+                if body != {"action": "history_show", "passphrase": "test-example", "contact": unnamed,
+                            "first_activity": True, "include_inbox": True}:
+                    route.abort()
+                    return
+                route.fulfill(json={
+                    "contacts": contacts, "offset": 0, "unopened": 0, "unseen_replies": {unnamed: 0},
+                    "inbox": {"state": "unconfigured"}, "new_positions": [1],
+                    "linked_reply_position": 0, "other_device_positions": [0],
+                    "history": {"contact": unnamed, "alias": unnamed, "messages": [
+                        {"body": "Earlier reply", "created_at_ms": 500, "outgoing": True},
+                        {"body": "Later text", "created_at_ms": 600, "outgoing": False},
+                    ]},
+                })
+                return
+            if body.get("action") == "history_name":
+                local = contacts[0].get("named_here", False)
+                name = "" if local else "Harbour"
+                if body != {"action": "history_name", "passphrase": "test-example", "account": "owner",
+                            "device": "phone", "contact": first, "name": name,
+                            "expected": contacts[0]["alias"], "was_local": local}:
+                    route.abort()
+                    return
+                contacts[0] = {"contact": first, "alias": name or "Pilot", "named_here": bool(name)}
+                route.fulfill(json={"contacts": contacts})
+                return
+            if body.get("contact") != first or body.get("query") != "test":
+                route.abort()
+                return
+            route.fulfill(json={"offset": 0, "matches": {
+                "contact": first, "alias": "Pilot", "messages": [{"body": "Test message", "created_at_ms": 500}],
+            }})
+
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                executable_path=locate_chromium_executable(), args=["--no-sandbox"],
+            )
+            page = browser.new_page(viewport={"width": 360, "height": 720}, has_touch=True,
+                                    user_agent="Mozilla/5.0 WobbegongAndroidTest")
+            page.set_default_timeout(4000)
+            page.route("**/api/v1/status", lambda route: route.fulfill(json={
+                "vault_status": "missing", "unlocked": False, "device_text_mode": "setup",
+                "saved_link_present": True, "paired_browser": False,
+            }))
+            page.route("**/api/v1/android/resume-inboxes", resume)
+            page.route("**/api/v1/account/device-link", search)
+            creates = []
+
+            def decline_create(route):
+                creates.append(route.request.method)
+                route.fulfill(status=400, json={"error": "bad_request"})
+
+            page.route("**/api/v1/account/create", decline_create)
+            page.goto(self.gateway.ui_url)
+
+            def back():
+                return page.evaluate("!document.dispatchEvent(new Event('wbg-android-back',{cancelable:true}))")
+
+            # Enter, a direct submit and a previous visit must all require a fresh choice.
+            signup = page.locator('[data-gate-tab="create"]')
+            saved = page.locator('[data-gate-tab="unlock"]')
+            password = page.locator("#gate-create-passphrase")
+            separate = page.locator("#gate-create-separate")
+            signup.tap()
+            password.fill("test-example")
+            password.press("Enter")
+            expect(separate).to_be_focused()
+            page.locator("#gate-create-form").dispatch_event("submit")
+            separate.check()
+            saved.tap()
+            expect(password).to_have_value("")
+            expect(separate).not_to_be_checked()
+            expect(separate).to_be_disabled()
+            signup.tap()
+            expect(separate).not_to_be_checked()
+            self.assertEqual(creates, [])
+            password.fill("test-example")
+            separate.check()
+            page.get_by_role("button", name="Create separate account").tap()
+            expect(separate).not_to_be_checked()
+            self.assertEqual(creates, ["POST"])
+            saved.tap()
+            page.locator("#link-password").fill("test-example")
+            page.locator("#link-resume").tap()
+            directory = page.locator("#link-directory")
+            expect(directory).to_be_visible()
+            if not directory.evaluate("e => e.open"):
+                directory.locator("summary").tap()
+            new_contact = "WBG0:" + "aB" * 21 + "Q"
+            add = page.locator("#link-add-chat button")
+            expect(add).to_have_text("Add another chat")
+            page.locator("#link-search").fill(new_contact)
+            expect(add).to_have_text("Set up this ID for new messages")
+            add.tap()
+            expect(page.locator("#device-text-action")).to_have_value("request_inbox")
+            expect(page.locator("#device-text-contact")).to_have_value(new_contact)
+            expect(page.locator("#device-text-review-contact")).to_have_text(new_contact)
+            entered = page.locator("#device-text-entered-ids")
+            entered.get_by_text("Add another contact ID", exact=True).tap()
+            expect(page.locator("#device-text-contact")).to_have_value("")
+            expect(entered.locator("code")).to_have_text(new_contact)
+            page.locator("#device-text-contact").fill("WBG0:" + "z" * 42 + "A")
+            self.assertTrue(entered.evaluate("e => e.scrollWidth <= e.clientWidth"))
+            entered.get_by_text("Remove ID 1", exact=True).tap()
+            expect(entered.locator("code")).to_have_count(0)
+            expect(page.locator("#device-text-router")).to_have_value("")
+            expect(page.locator("#device-text-duration")).to_have_value("preview")
+            expect(page.locator("#device-text-pass")).to_have_value("")
+            expect(page.locator("#device-text-consent")).not_to_be_checked()
+            self.assertEqual(actions, ["resume"])
+            page.locator("#device-text-title").tap()
+            page.locator("#link-search").fill(unnamed)
+            matches = page.locator("#link-matches")
+            expect(matches.locator("article")).to_have_count(1)
+            self.assertEqual(matches.inner_text().count(unnamed), 1)
+            expect(page.locator("#link-unread-only")).not_to_be_checked()
+            matches.get_by_text("Read oldest update", exact=True).tap()
+            expect(page.locator("#history-saved-id")).to_have_text(unnamed)
+            first_read = page.locator("#history-receive button[type=submit]").first
+            expect(first_read).to_have_id("history-activity")
+            expect(page.locator("#history-target-pass")).to_be_focused()
+            expect(page.locator("#history-view")).to_be_empty()
+            self.assertTrue(back())
+            expect(page.locator("#link-search")).to_have_value(unnamed)
+            expect(first_read).to_have_id("history-latest")
+            self.assertEqual(actions, ["resume"])
+            matches.get_by_text("Name this chat", exact=True).tap()
+            expect(page.locator("#history-name-input")).to_be_focused()
+            expect(page.locator("#history-saved-id")).to_have_text(unnamed)
+            expect(page.locator("#history-name-pass")).to_have_value("")
+            expect(page.locator("#history-view")).to_be_empty()
+            page.locator("#history-name-input").fill("Unsaved name")
+            matches.get_by_text("Name this chat", exact=True).tap()
+            expect(page.locator("#history-name-input")).to_have_value("Unsaved name")
+            self.assertTrue(back())
+            expect(page.locator("#history-name-input")).to_have_value("")
+            page.locator("#history-sealed").fill("unopened")
+            matches.get_by_text("Name this chat", exact=True).tap()
+            expect(page.locator("#history-name-input")).to_be_hidden()
+            expect(page.locator("#history-sealed")).to_have_value("unopened")
+            page.locator("#history-sealed").fill("")
+            self.assertTrue(back())
+            expect(matches).to_contain_text("1 new text")
+            self.assertEqual(actions, ["resume"])
+            unread = page.locator("#link-unread-only")
+            unread_count = page.locator("#link-unread-count")
+            expect(unread_count).to_have_text("· 2 chats")
+            directory.locator("summary").tap()
+            page.locator("#link-find-unread").tap()
+            expect(directory.locator("summary")).to_be_focused()
+            expect(unread).to_be_checked()
+            expect(add).to_be_hidden()
+            expect(page.locator("#link-search")).to_have_value("")
+            expect(matches.locator("article")).to_have_count(2)
+            expect(matches).not_to_contain_text("Sailor")
+            page.locator("#link-search").fill(unnamed)
+            matches.get_by_text("Read oldest update", exact=True).tap()
+            expect(page.locator("#history-saved-id")).to_have_text(unnamed)
+            expect(page.locator("#history-enter-hint")).to_contain_text("oldest unread activity")
+            expect(page.locator("#history-view")).to_be_empty()
+            self.assertEqual(actions, ["resume"])
+            page.locator("#history-target-pass").fill("test-example")
+            page.locator("#history-target-pass").press("Enter")
+            expect(page.locator("#history-view article").first).to_be_focused()
+            expect(page.locator("#history-view article").first).to_contain_text("Earlier reply")
+            self.assertTrue(back())
+            expect(unread).to_be_checked()
+            expect(unread_count).to_have_text("· 1 chat")
+            expect(page.locator("#link-find-unread")).to_be_hidden()
+            expect(page.locator("#link-search")).to_have_value(unnamed)
+            expect(matches).to_contain_text("No unread chats match")
+            page.locator("#link-search").fill("")
+            expect(matches.locator("article")).to_have_count(1)
+            expect(matches).to_contain_text("2 new texts")
+            unread.tap()
+            page.locator("#link-search").fill("Pil")
+            expect(add).to_be_hidden()
+            matches.get_by_text("Read oldest update", exact=True).tap()
+            expect(first_read).to_have_id("history-unopened")
+            expect(page.locator("#history-saved-id")).to_have_text(first)
+            expect(page.locator("#history-view")).to_be_empty()
+            self.assertTrue(back())
+            expect(first_read).to_have_id("history-latest")
+            self.assertEqual(actions, ["resume", "history_show"])
+            expect(matches.get_by_text("Name this chat", exact=True)).to_have_count(0)
+            matches.get_by_text("Search this chat", exact=True).tap()
+            expect(page.locator("#history-query")).to_be_focused()
+            expect(page.locator("#history-saved-id")).to_have_text(first)
+            expect(page.locator("#history-receive")).to_be_hidden()
+            page.locator("#history-query").fill("test")
+            page.locator("#history-search-pass").fill("test-example")
+            page.locator("#history-search-pass").press("Enter")
+            expect(page.locator("#history-search-results mark")).to_have_text("Test")
+            self.assertTrue(back())
+            expect(page.locator("#history-find summary")).to_be_focused()
+            expect(page.locator("#history-search-results")).to_be_empty()
+            expect(page.locator("#history-query")).to_have_value("")
+            expect(page.locator("#history-receive")).to_be_visible()
+            self.assertTrue(back())
+            expect(directory.locator("summary")).to_be_focused()
+            expect(page.locator("#link-search")).to_have_value("Pil")
+            expect(matches.locator("article")).to_have_count(1)
+            expect(matches).to_contain_text("2 new texts")
+            self.assertFalse(back())
+            matches.get_by_text("Select saved copy", exact=True).tap()
+            rename = page.locator("#history-name summary")
+            name = page.locator("#history-name-input")
+            secret = page.locator("#history-name-pass")
+            rename.tap()
+            expect(page.locator("#history-receive")).to_be_hidden()
+            expect(name).to_be_focused()
+            name.fill("Unsaved")
+            secret.fill("test-example")
+            page.locator("#history-saved").select_option(second)
+            expect(name).to_be_hidden()
+            expect(secret).to_have_value("")
+            expect(name).to_have_value("")
+            page.locator("#history-saved").select_option(first)
+            rename.tap()
+            expect(page.locator("#history-name-clear")).to_be_hidden()
+            name.fill("Harbour")
+            secret.fill("test-example")
+            page.get_by_text("Save private name", exact=True).tap()
+            expect(page.locator("#history-target-status")).to_have_text("Private name saved on this device.")
+            expect(page.locator("#history-saved-id")).to_have_text(first)
+            expect(secret).to_have_value("")
+            self.assertTrue(back())
+            expect(page.locator("#link-search")).to_have_value("")
+            page.locator("#link-search").fill("Harb")
+            expect(matches.locator("article")).to_have_count(1)
+            expect(matches).to_contain_text("2 new texts")
+            matches.get_by_text("Select saved copy", exact=True).tap()
+            rename.tap()
+            expect(name).to_have_value("Harbour")
+            secret.fill("test-example")
+            page.locator("#history-name-clear").tap()
+            expect(page.locator("#history-target-status")).to_have_text("Using the original name or ID.")
+            self.assertTrue(back())
+            expect(page.locator("#link-search")).to_have_value("")
+            page.locator("#link-search").fill("Pilot")
+            expect(matches).to_contain_text("2 new texts")
+            page.locator("#link-search").fill("Sailor")
+            matches.get_by_text("Select saved copy", exact=True).tap()
+            expect(page.locator("#history-target-pass")).to_be_focused()
+            expect(page.locator("#history-saved-id")).to_have_text(second)
+            page.locator("#history-back").tap()
+            expect(directory.locator("summary")).to_be_focused()
+            matches.get_by_text("Write a message", exact=True).tap()
+            editor = page.locator("#device-text-input")
+            editor.fill("Unsent draft")
+            password = page.locator("#device-text-pass")
+            password.fill("test-example")
+            consent = page.locator("#device-text-consent")
+            consent.check()
+            dialog = page.locator("#reply-exit")
+            self.assertTrue(back())
+            expect(dialog).to_be_visible()
+            expect(dialog).not_to_contain_text("Unsent draft")
+            expect(page.locator("#reply-exit-keep")).to_be_focused()
+            expect(password).to_have_value("")
+            expect(consent).not_to_be_checked()
+            self.assertTrue(back())
+            expect(editor).to_be_focused()
+            expect(editor).to_have_value("Unsent draft")
+            page.keyboard.press("Escape")
+            expect(dialog).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(dialog).not_to_be_visible()
+            expect(editor).to_have_value("Unsent draft")
+            page.locator("#device-text-title").tap()
+            expect(dialog).to_be_visible()
+            page.locator("#reply-exit-queue").tap()
+            expect(editor).to_have_value("Unsent draft")
+            expect(page.locator("#device-text-later")).to_be_checked()
+            expect(page.locator("#device-text-submit")).to_have_text("Queue reply")
+            expect(consent).not_to_be_checked()
+            self.assertTrue(back())
+            page.locator("#reply-exit-discard").tap()
+            expect(editor).to_have_value("")
+            expect(directory.locator("summary")).to_be_focused()
+            expect(page.locator("#link-search")).to_have_value("Sailor")
+            self.assertFalse(back())
+
+            # Selecting a new ID must leave the original draft and its
+            # recipient together until the user confirms the switch.
+            matches.get_by_text("Write a message", exact=True).tap()
+            editor.fill("Only for Sailor")
+            recipient = page.locator("#device-text-contact")
+            picker = page.locator("#device-text-saved")
+            action = page.locator("#device-text-action")
+            page.locator("#link-search").fill(new_contact)
+            add.tap()
+            expect(action).to_have_value("reply_inbox")
+            expect(recipient).to_have_value(second)
+            expect(editor).to_have_value("Only for Sailor")
+            page.locator("#link-search").fill("Sailor")
+            for change in (lambda: picker.select_option(first), lambda: recipient.fill(first),
+                           lambda: action.select_option("receive_inbox")):
+                password.fill("test-example")
+                consent.check()
+                change()
+                expect(dialog).to_be_visible()
+                expect(dialog).not_to_contain_text("Only for Sailor")
+                expect(recipient).to_have_value(second)
+                expect(picker).to_have_value(second)
+                expect(action).to_have_value("reply_inbox")
+                page.locator("#reply-exit-keep").tap()
+                expect(editor).to_have_value("Only for Sailor")
+                expect(password).to_have_value("")
+                expect(consent).not_to_be_checked()
+            picker.select_option(first)
+            page.locator("#reply-exit-discard").tap()
+            expect(picker).to_have_value(first)
+            expect(recipient).to_have_value(first)
+            expect(editor).to_have_value("")
+            expect(password).to_have_value("")
+            expect(consent).not_to_be_checked()
+            expect(page.locator("#device-text-router")).to_have_value("")
+            editor.fill("Only for Pilot")
+            matches.get_by_text("Search this chat", exact=True).tap()
+            expect(dialog).to_be_visible()
+            expect(page.locator("#history-query")).to_be_hidden()
+            page.locator("#reply-exit-discard").tap()
+            expect(page.locator("#history-query")).to_be_focused()
+            expect(page.locator("#history-saved-id")).to_have_text(second)
+            expect(editor).to_have_value("")
+            expect(page.locator("#history-query")).to_have_value("")
+            self.assertTrue(back())
+            self.assertTrue(back())
+            warning = page.locator("#link-draft-warning")
+            expect(warning).to_be_visible()
+            expect(warning.locator("code")).to_have_text(third)
+            expect(warning).to_contain_text("1 draft expires at")
+            self.assertTrue(warning.evaluate("e => e.scrollWidth <= e.clientWidth"))
+            warning.get_by_text("Review expiring drafts", exact=True).tap()
+            expect(action).to_have_value("review_queue_inbox")
+            expect(recipient).to_have_value(third)
+            expect(password).to_have_value("")
+            expect(consent).not_to_be_checked()
+            self.assertEqual(actions, ["resume", "history_show", "history_search", "history_name", "history_name"])
+            browser.close()
+
     def test_phone_chat_navigation_and_visibility_receipts(self) -> None:
         try:
             from playwright.sync_api import expect, sync_playwright
@@ -19762,8 +31244,12 @@ process.exit(0);
             page.locator("#btn-generate-invite").tap()
             invite_code = page.locator("#generated-invite-code")
             expect(invite_code).to_be_visible()
-            invite_field = invite_code.bounding_box()
-            invite_copy = page.locator("#btn-copy-invite-code").bounding_box()
+            # Loading active invites can recenter the dialog between two
+            # browser calls. Measure the row together after the refresh.
+            expect(page.locator("#btn-generate-invite")).to_be_enabled()
+            invite_field, invite_copy = invite_code.evaluate("""field =>
+                [field, document.getElementById('btn-copy-invite-code')].map(e => e.getBoundingClientRect().toJSON())
+            """)
             self.assertLess(abs(invite_field["y"] + invite_field["height"] / 2
                                 - invite_copy["y"] - invite_copy["height"] / 2), 2)
             self.assertLessEqual(invite_copy["x"] + invite_copy["width"], 360)

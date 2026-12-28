@@ -34,6 +34,19 @@ pub fn to_code(envelope: &SealedEnvelope) -> Result<String> {
     ))
 }
 
+/// Render the same offline camera frames as Android, from a sealed folder.
+/// The operator chooses the receiving form. The vault verifies the packet.
+#[cfg(target_os = "linux")]
+pub fn offline_camera_frames(envelope: &SealedEnvelope, kind: &str) -> Option<Vec<Vec<String>>> {
+    let label = match kind {
+        "request" => "REQUEST",
+        "approval" => "APPROVAL",
+        "text" => "TEXT",
+        _ => return None,
+    };
+    crate::service::offline_qrs(&to_code(envelope).ok()?, label)
+}
+
 /// Decode one complete, canonical code without invoking any message handler.
 ///
 /// # Errors

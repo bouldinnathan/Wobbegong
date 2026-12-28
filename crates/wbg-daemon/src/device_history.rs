@@ -279,7 +279,7 @@ pub(crate) mod tests {
         assert!(import(&phone, &active).unwrap().roster == current);
     }
 
-    fn personal_vault() -> (IdentityKeyPair, VaultDb) {
+    pub(crate) fn personal_vault() -> (IdentityKeyPair, VaultDb) {
         let owner = IdentityKeyPair::generate().unwrap();
         let source = VaultDb::open_in_memory(b"owner fixture").unwrap();
         source
@@ -934,6 +934,7 @@ pub(crate) mod tests {
             .unwrap();
         assert!(update.histories.is_empty());
         assert_eq!(update.contacts_only, 2);
+        assert_eq!(update.copied_contacts, [a.clone(), b.clone()]);
         assert!(import(&phone, &labels).is_err());
         drop(phone);
         let phone = VaultDb::open_existing(root.path(), b"separate fixture").unwrap();
@@ -1005,6 +1006,7 @@ pub(crate) mod tests {
             })
             .unwrap();
         assert_eq!(update.contacts_only, 2);
+        assert!(update.copied_contacts.is_empty());
         assert_eq!(update.histories.len(), 1);
         assert_eq!(update.histories[0].contact, chat);
         assert_eq!(update.histories[0].messages.len(), 2);

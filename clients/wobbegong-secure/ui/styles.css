@@ -787,15 +787,23 @@ code,
   width: min(100%, 580px, 65vh);
 }
 #link-account-source[open] ~ #link-owner-result,
-#link-device-source[open] ~ #link-new-qr {
+#link-find[open] ~ #link-approve,
+#link-previous-review[open] ~ :is(#link-device-label, #link-device-id, #link-device-source, #link-pending),
+#link-device-source[open] ~ #link-pending #link-new-qr {
   display: none;
 }
-#link-device-groups, #link-owner-groups {
+#link-device-groups, #link-owner-groups, #link-previous-id {
   display: block;
   overflow-wrap: normal;
   white-space: normal;
   word-spacing: .45em;
   line-height: 1.8;
+}
+#link-find[open] ~ #link-roster > li > code,
+#link-find[open] ~ #link-recent > #link-revoked > li > code {
+  display: block;
+  overflow-wrap: normal;
+  line-height: 1.7;
 }
 #link-owner-groups:empty {
   display: none;
@@ -813,6 +821,64 @@ code,
   resize: vertical;
 }
 .device-link .btn {
+  white-space: normal;
+}
+.link-saved-title,
+#link-new:has(> #link-start[data-mode="resume"]) .link-enroll-title,
+#link-new:has(#link-start[data-mode="resume"] #link-switch-mode.hidden) .link-enroll-help {
+  display: none;
+}
+#link-new:has(> #link-start[data-mode="resume"]) .link-saved-title {
+  display: inline;
+}
+#link-start[data-mode="resume"] {
+  margin-top: 10px;
+}
+#link-start[data-mode="resume"],
+#link-read-option, #link-read-option .gate-form {
+  gap: 8px;
+}
+#link-start[data-mode="resume"] .muted-note {
+  margin: 0;
+  line-height: 1.35;
+}
+.link-action-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7em), 1fr));
+  gap: 8px;
+}
+#link-start[data-mode="resume"] .btn {
+  min-height: 44px;
+  padding-inline: 8px;
+  line-height: 1.3;
+}
+#link-read-kind {
+  margin-block: 2px;
+  padding-block: 0;
+}
+#link-read-kind > summary {
+  padding-block: 12px;
+}
+#link-read-kind[open] {
+  padding-bottom: 10px;
+}
+.gate-vault-check:has(.saved-link) {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.gate-vault-check .saved-link {
+  flex: 1;
+  font-size: 13px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.gate-vault-check .saved-link + button {
+  max-width: 44%;
+  min-height: 44px;
+  padding: 5px 8px;
+  margin: 0;
   white-space: normal;
 }
 .device-link li {
@@ -841,10 +907,16 @@ code,
   margin-block: 6px;
 }
 #link-matches,
+#link-paused-renewals,
+#history-imported-inboxes,
 #link-waiting-inboxes,
 #link-unfinished-chats,
+#link-draft-warnings,
+#link-access-groups,
+#link-access-warnings,
 #link-expired-replies,
 #link-history-groups,
+#link-receive-choices,
 #link-inbox-groups,
 #device-text-approved-list,
 #history-approved-list,
@@ -860,7 +932,12 @@ code,
   flex-wrap: wrap;
   gap: 8px;
 }
-#device-text-router {
+#device-text-reply-here .queue-address {
+  width: 100%;
+  min-width: 0;
+}
+#device-text-router,
+.queue-address textarea {
   box-sizing: border-box;
   overflow-wrap: anywhere;
   word-break: break-all;
@@ -872,6 +949,10 @@ code,
   margin-block: 6px;
 }
 #link-matches code,
+#history-imported-inboxes code,
+#link-draft-warnings code,
+#link-access-groups code,
+#link-access-warnings code,
 #device-text-unconfirmed code,
 #device-text-approved-list code,
 #history-approved-list code,
@@ -880,16 +961,43 @@ code,
   display: block;
   white-space: normal;
 }
+/* While searching, keep the regular reader's passphrase and message
+   actions out of the way. Closing search restores the previous page. */
+#history-library:has(#history-find[open]) ~ *,
+#history-library:has(#history-name[open]) ~ :not(#history-target-status),
+#history-library:has(#history-find[open]) #history-name,
+#history-name[open] ~ #history-find {
+  display: none;
+}
+#history-search-results {
+  max-height: min(28rem, 55vh);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+#link-saved-chats code,
+#link-receive-choices code,
+#link-paused-renewals code {
+  display: block;
+  margin-block-end: 8px;
+}
 #link-matches article,
+#link-paused-renewals article,
+#history-imported-inboxes article,
 #link-waiting-inboxes article,
+#device-text-entered-ids article,
 #link-unfinished-chats article,
+#link-draft-warnings article,
+#link-access-groups article,
+#link-access-warnings article,
 #link-expired-replies article,
 #link-history-groups article,
+#link-receive-choices article,
 #link-inbox-groups article,
 #device-text-approved-list article,
 #history-approved-list article,
 #device-text-unconfirmed article,
 #device-text-pending article,
+#history-search-results article,
 #device-text-thread-messages article,
 #device-text-messages article,
 #history-view article {
@@ -898,6 +1006,12 @@ code,
   padding-inline-start: 10px;
   text-align: start;
 }
+#device-text-entered-ids article {
+  display: grid;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+#history-search-results article.outgoing,
 #device-text-thread-messages article.outgoing,
 #device-text-messages article.outgoing,
 #history-view article.outgoing {
@@ -912,6 +1026,7 @@ code,
 #history-view article.new-text small {
   font-weight: 700;
 }
+#history-search-results article p,
 #device-text-thread-messages article p,
 #device-text-messages article p,
 #history-view article p {
@@ -941,12 +1056,14 @@ code,
   flex-shrink: 0;
   min-height: 0;
 }
+.new-inbox-choices,
 #device-text-choices,
 #device-text-background-choices,
 #history-choices {
   max-height: 14rem;
   overflow: auto;
 }
+.new-inbox-choices label,
 #device-text-choices label,
 #device-text-background-choices label,
 #history-choices label {
@@ -954,6 +1071,7 @@ code,
   padding-block: 6px;
   overflow-wrap: anywhere;
 }
+.new-inbox-choices code,
 #device-text-choices code,
 #device-text-background-choices code,
 #history-choices code {
@@ -3923,7 +4041,10 @@ body.pairing {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
-.relay-trust {
+.relay-trust,
+#reply-devices,
+#reply-activity,
+#reply-exit {
   margin: auto;
   width: min(29rem, 92vw);
   padding: 1.5rem;
@@ -3934,7 +4055,17 @@ body.pairing {
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
-.relay-trust::backdrop { background: rgb(0 0 0 / 65%); }
+.relay-trust::backdrop,
+#reply-devices::backdrop,
+#reply-activity::backdrop,
+#reply-exit::backdrop { background: rgb(0 0 0 / 65%); }
+#reply-devices { max-height: 85dvh; overflow-y: auto; }
+#reply-devices p { margin: .75rem 0 .25rem; color: var(--text-secondary); }
+#reply-devices code { display: block; white-space: normal; user-select: all; }
+#reply-devices-close { margin-top: 1rem; width: 100%; }
+#reply-activity .gate-form { min-width: 0; }
+#reply-activity code { white-space: normal; }
+#reply-exit p { margin: .8rem 0 1rem; color: var(--text-secondary); }
 .relay-trust p, .relay-trust details { margin: .8rem 0 .25rem; color: var(--text-secondary); }
 .relay-trust code { display: block; margin-bottom: .5rem; user-select: all; }
 .relay-trust-actions { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: end; margin-top: 1.3rem; }

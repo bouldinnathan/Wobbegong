@@ -33,6 +33,10 @@ pub enum Operation<'a> {
     /// Receive on a linked inbox without sealing the next queued draft
     /// when a previously sent reply is acknowledged.
     ReceiveOnly(&'a [u8]),
+    /// Authenticate a non-consuming background copy with receive-only rules.
+    ImportCopy(&'a [u8]),
+    /// Retire this grant's local reminder after a completed foreground check.
+    FinishCopyReview(u64),
 }
 
 /// Private output to a dedicated transport, never serializable or logged.
@@ -55,6 +59,8 @@ pub struct Update {
     pub incoming: Option<Text>,
     /// Newly saved outgoing copy from another device, never an unread text.
     pub linked_reply: bool,
+    /// A sealed import still needs a foreground check. Never a delivery claim.
+    pub copy_review: bool,
     /// The peer acknowledged this session's outstanding packet.
     pub delivered: bool,
     /// Outstanding linked replies including the one awaiting a receipt.
@@ -71,6 +77,44 @@ pub struct Update {
     pub message_id: Option<String>,
 }
 
+// Retain the exact old encoding (omitted or true) for existing grants.
+// Older readers reject the new value instead of silently losing receipts.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Zeroize)]
+#[serde(untagged)]
+pub(super) enum ReceiptWindow {
+    Legacy(bool),
+    Extended(ExtendedWindow),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Zeroize)]
+pub(super) enum ExtendedWindow {
+    Four,
+}
+
+impl Default for ReceiptWindow {
+    fn default() -> Self {
+        Self::Legacy(false)
+    }
+}
+
+impl ReceiptWindow {
+    pub(super) fn day() -> Self {
+        if cfg!(feature = "four-inbox-receipts") {
+            Self::Extended(ExtendedWindow::Four)
+        } else {
+            Self::Legacy(true)
+        }
+    }
+
+    pub(super) fn single(&self) -> bool {
+        *self == Self::Legacy(false)
+    }
+
+    pub(super) fn four(self) -> bool {
+        self == Self::Extended(ExtendedWindow::Four)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Offer {
@@ -81,8 +125,12 @@ pub(super) struct Offer {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) inbox: bool,
     // Signed by the device. Absent on existing requests and short previews.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(super) paired: bool,
+    #[serde(
+        default,
+        rename = "paired",
+        skip_serializing_if = "ReceiptWindow::single"
+    )]
+    pub(super) receipts: ReceiptWindow,
 }
 
 // Vault-only. Preserve the original representation of a sealed note so that
@@ -112,14 +160,24 @@ pub(super) struct State {
     pub(super) remote: Option<[u8; 32]>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) inbox: bool,
+    // Stored only in the encrypted session. Replacing the grant starts
+    // clean, and opening an unread page never changes this reminder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    copy_review: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) host: Option<[u8; 32]>,
     received: Option<[u8; 32]>,
     receipt: Vec<u8>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(super) paired: bool,
+    #[serde(
+        default,
+        rename = "paired",
+        skip_serializing_if = "ReceiptWindow::single"
+    )]
+    pub(super) receipts: ReceiptWindow,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     previous_receipt: Option<([u8; 32], Vec<u8>)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    older_receipts: Vec<([u8; 32], Vec<u8>)>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) save: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -194,7 +252,7 @@ impl State {
             hop: self.hop(),
             save: self.save,
             inbox: self.inbox,
-            paired: self.paired,
+            receipts: self.receipts,
         }
     }
 
@@ -209,7 +267,7 @@ impl State {
 
     pub(super) fn accept(offer: &Offer) -> Result<Self> {
         let mut state = Self::new(offer.relay, offer.save, offer.inbox)?;
-        state.paired = offer.paired;
+        state.receipts = offer.receipts;
         state.bind(offer.hop)?;
         Ok(state)
     }
@@ -536,8 +594,28 @@ impl State {
                 reviewed_replies = Some(Zeroizing::new(rows));
                 None
             }
-            Operation::Receive(wire) | Operation::ReceiveOnly(wire) => {
-                let receive_only = matches!(operation, Operation::ReceiveOnly(_));
+            Operation::FinishCopyReview(deadline) => {
+                if !self.inbox
+                    || !self.save
+                    || !matches!(exchange.local, Endpoint::Linked)
+                    || self.remote.is_none()
+                    || needs_reapproval
+                    || !self.copy_review
+                    || exchange
+                        .window
+                        .issued
+                        .checked_add(exchange.window.duration.seconds())
+                        != Some(deadline)
+                {
+                    return Err(invalid());
+                }
+                self.copy_review = false;
+                None
+            }
+            Operation::Receive(wire)
+            | Operation::ReceiveOnly(wire)
+            | Operation::ImportCopy(wire) => {
+                let receive_only = !matches!(operation, Operation::Receive(_));
                 if wire.len() > 65536
                     || (receive_only
                         && !(self.inbox && self.save && matches!(exchange.local, Endpoint::Linked)))
@@ -545,16 +623,18 @@ impl State {
                     return Err(invalid());
                 }
                 let digest = *blake3::hash(wire).as_bytes();
-                // A locked check cannot acknowledge either copy. Preserve both
-                // committed receipts on the linked side until the pair drains.
-                let paired =
-                    self.paired && self.inbox && matches!(exchange.local, Endpoint::Linked);
+                // A locked check cannot acknowledge a copy. Return the exact
+                // committed receipt on retry, without replaying the text.
+                let retain = !self.receipts.single()
+                    && self.inbox
+                    && matches!(exchange.local, Endpoint::Linked);
                 if self.received == Some(digest) {
                     Some(self.receipt.clone())
                 } else if let Some((_, receipt)) = self
                     .previous_receipt
-                    .as_ref()
-                    .filter(|(id, _)| paired && *id == digest)
+                    .iter()
+                    .chain(self.older_receipts.iter().filter(|_| self.receipts.four()))
+                    .find(|(id, _)| retain && *id == digest)
                 {
                     Some(receipt.clone())
                 } else {
@@ -643,7 +723,15 @@ impl State {
                                 }
                                 _ => return Err(invalid()),
                             };
-                            if paired {
+                            if retain {
+                                if self.receipts.four()
+                                    && let Some(old) = self.previous_receipt.take()
+                                {
+                                    if self.older_receipts.len() == 2 {
+                                        self.older_receipts.remove(0);
+                                    }
+                                    self.older_receipts.push(old);
+                                }
                                 self.previous_receipt = self
                                     .received
                                     .map(|id| (id, std::mem::take(&mut self.receipt)));
@@ -656,8 +744,12 @@ impl State {
                 }
             }
         };
+        if matches!(operation, Operation::ImportCopy(_)) && (incoming.is_some() || linked_reply) {
+            self.copy_review = true;
+        }
         let (reply_count, queue_after) = self.reply_queue(session, exchange.local);
         Ok(Update {
+            copy_review: self.copy_review,
             first_unsent: self.first_unsent(),
             reviewed_replies,
             synced_retry,

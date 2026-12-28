@@ -7,18 +7,14 @@ use super::{
 use crate::{device_chat::Envelopes, device_live, dm_route, types::OutboxJournalTask};
 use serde_json::json;
 use std::sync::Arc;
-use wbg_vault::vault::device_link::{
-    chat::{
-        Handoff,
-        inbox::{Delivery, INBOX_BATCH_LIMIT},
-        sync::Reply,
-    },
-    history::feed::Request,
+use wbg_vault::vault::device_link::chat::{
+    inbox::{Delivery, INBOX_BATCH_LIMIT},
+    sync::Reply,
 };
+use wbg_vault::vault::device_link::{chat::Handoff, history::feed::Request};
 
 enum Destination<'a> {
     VerifiedAccount,
-    #[cfg(target_os = "linux")]
     InboxApproval([u8; 32], u64),
     Inbox(&'a str),
     ActiveChat(&'a str, [u8; 32]),
@@ -32,7 +28,14 @@ pub(crate) fn pending_notice(
     peer: &str,
     pin: [u8; 32],
 ) -> Result<Option<Vec<u8>>> {
-    if !id.starts_with("device-notice:") || vault.device_sync_relay(id, peer)? != Some(pin) {
+    if !id.starts_with("device-notice:") {
+        return Ok(None);
+    }
+    pending_packet(vault, id, peer, pin)
+}
+
+fn pending_packet(vault: &VaultDb, id: &str, peer: &str, pin: [u8; 32]) -> Result<Option<Vec<u8>>> {
+    if vault.device_sync_relay(id, peer)? != Some(pin) {
         return Ok(None);
     }
     let Some(row) = vault.get_outbox_entry(id)?.filter(|r| r.target_id == peer) else {
@@ -51,15 +54,32 @@ pub(crate) fn pending_notice(
 }
 
 impl DaemonCore {
+    fn serves_linked_inboxes(&self) -> bool {
+        if self.config.mobile_media_controls {
+            self.network.relay_only()
+                && !self.config.relay_enabled
+                && !self.overlay.mesh_restricted()
+        } else {
+            cfg!(target_os = "linux")
+        }
+    }
+
     async fn inbox_routers(&self) -> Vec<super::RouteHop> {
         let mut pins = Vec::new();
         if self.managed_mesh() || self.network.offline() || self.network.strict() {
             return pins;
         }
         for router in self.client_routers().await {
-            if super::device_relay(&self.config.data_dir, &router.to_peer_spec()).is_ok()
-                && self.overlay.has_live_relay_tunnel(&router).await
-            {
+            let dir = &self.config.data_dir;
+            let spec = router.to_peer_spec();
+            let permitted = if self.config.mobile_media_controls {
+                self.network.phone_owner_router(dir, &spec).is_ok()
+                    && self.overlay.live_relay_recommendation(&router).await == Some(false)
+            } else {
+                super::device_relay(dir, &spec).is_ok()
+                    && self.overlay.has_live_relay_tunnel(&router).await
+            };
+            if permitted {
                 pins.push(router);
             }
         }
@@ -85,6 +105,9 @@ impl DaemonCore {
     }
 
     pub(super) async fn flush_device_inboxes(&self, vault: &Arc<VaultDb>) -> Result<()> {
+        if !self.serves_linked_inboxes() {
+            return Ok(());
+        }
         let now = unix_ms();
         let mut due = vault.due_inbox_texts(now)?;
         if due.is_empty() {
@@ -114,6 +137,9 @@ impl DaemonCore {
                 let Some(rt) = guard.as_ref().filter(|rt| Arc::ptr_eq(&rt.vault, vault)) else {
                     return Ok(());
                 };
+                if rt.roster().managed() || *self.shutdown_tx.borrow() {
+                    return Ok(());
+                }
                 vault.prepare_inbox_text(
                     &rt.identity,
                     self.overlay.hop_public_key(),
@@ -131,7 +157,7 @@ impl DaemonCore {
     }
 
     pub(super) async fn accept_inbox_text(&self, payload: &[u8]) -> Result<()> {
-        if payload.len() > 16384 {
+        if !self.serves_linked_inboxes() || payload.len() > 16384 {
             return Ok(());
         }
         let routers = self.inbox_routers().await;
@@ -144,6 +170,9 @@ impl DaemonCore {
             let Some(rt) = guard.as_ref() else {
                 return Ok(());
             };
+            if rt.roster().managed() || *self.shutdown_tx.borrow() {
+                return Ok(());
+            }
             let delivery = rt.vault.receive_inbox_text(
                 &rt.identity,
                 self.overlay.hop_public_key(),
@@ -186,22 +215,31 @@ impl DaemonCore {
     }
 
     pub(super) async fn answer_device_history(&self, payload: &[u8]) -> Result<()> {
-        if self.managed_mesh()
+        if !self.serves_linked_inboxes()
+            || self.managed_mesh()
+            || *self.shutdown_tx.borrow()
             || self.network.offline()
             || self.network.strict()
             || payload.len() > 4096
         {
             return Ok(());
         }
+        let generation = *self.vault_lock_generation.borrow();
         let (vault, bytes) = {
             let guard = self.unlocked.lock().await;
-            let Some(rt) = guard.as_ref() else {
+            let Some(rt) = guard.as_ref().filter(|rt| !rt.roster().managed()) else {
                 return Ok(());
             };
             (
                 Arc::clone(&rt.vault),
                 Envelopes.open(&rt.identity, payload)?,
             )
+        };
+        let current = |rt: &&super::UnlockedRuntime| {
+            Arc::ptr_eq(&rt.vault, &vault)
+                && !rt.roster().managed()
+                && *self.vault_lock_generation.borrow() == generation
+                && !*self.shutdown_tx.borrow()
         };
         let owner = self.overlay.hop_public_key();
         if bytes.starts_with(wbg_vault::vault::device_link::chat::ROUTED_REQUEST) {
@@ -212,7 +250,7 @@ impl DaemonCore {
                 .map(|r| r.hop_pk)
                 .collect::<Vec<_>>();
             let guard = self.unlocked.lock().await;
-            if let Some(rt) = guard.as_ref().filter(|rt| Arc::ptr_eq(&rt.vault, &vault)) {
+            if let Some(rt) = guard.as_ref().filter(current) {
                 vault.receive_inbox_proposal(
                     &rt.identity,
                     owner,
@@ -227,21 +265,16 @@ impl DaemonCore {
         // An incoming request cannot add a router, choose a direct address,
         // or trigger discovery. The signed grant must name this active pin.
         let Some(router) = self
-            .client_routers()
+            .inbox_routers()
             .await
             .into_iter()
             .find(|r| r.hop_pk == request.relay())
         else {
             return Ok(());
         };
-        if !self.overlay.has_live_relay_tunnel(&router).await
-            || super::device_relay(&self.config.data_dir, &router.to_peer_spec()).is_err()
-        {
-            return Ok(());
-        }
         let wire = {
             let guard = self.unlocked.lock().await;
-            let Some(rt) = guard.as_ref().filter(|rt| Arc::ptr_eq(&rt.vault, &vault)) else {
+            let Some(rt) = guard.as_ref().filter(current) else {
                 return Ok(());
             };
             vault.answer_history_pull(
@@ -291,11 +324,7 @@ impl DaemonCore {
             return Ok(false);
         }
         let router = &route.hops[0];
-        if router.hop_pk != pin
-            || !self.overlay.has_live_relay_tunnel(router).await
-            || !self.client_routers().await.contains(router)
-            || super::device_relay(&self.config.data_dir, &router.to_peer_spec()).is_err()
-        {
+        if router.hop_pk != pin || !self.inbox_routers().await.contains(router) {
             return Ok(false);
         }
         {
@@ -303,10 +332,12 @@ impl DaemonCore {
             let Some(rt) = guard.as_ref().filter(|rt| Arc::ptr_eq(&rt.vault, vault)) else {
                 return Ok(false);
             };
-            if !rt.authorized_dm_contact(peer)?.verified {
+            if !rt.authorized_dm_contact(peer)?.verified
+                || (self.config.mobile_media_controls
+                    && (rt.roster().managed() || *self.shutdown_tx.borrow()))
+            {
                 return Ok(false);
             }
-            #[cfg(target_os = "linux")]
             if let Destination::InboxApproval(device, generation) = destination
                 && (*self.vault_lock_generation.borrow() != generation
                     || *self.shutdown_tx.borrow()
@@ -336,7 +367,6 @@ impl DaemonCore {
         Ok(true)
     }
 
-    #[cfg(target_os = "linux")]
     pub(super) async fn send_inbox_approval(
         &self,
         vault: &Arc<VaultDb>,
@@ -364,6 +394,7 @@ impl DaemonCore {
 
     // The network callback needs the unlocked account lock to apply the
     // signed withdrawal. Never retain that lock while awaiting the peer.
+    #[cfg(target_os = "linux")]
     pub(super) async fn check_missed_revocation(
         &self,
         vault: &Arc<VaultDb>,
@@ -411,10 +442,23 @@ impl DaemonCore {
         payload: Vec<u8>,
     ) -> Result<()> {
         let id = &entry.entry_id;
+        if (cfg!(target_os = "android") && !self.config.mobile_media_controls)
+            || (self.config.mobile_media_controls
+                && !(id.starts_with("device-notice:")
+                    || (self.serves_linked_inboxes() && id.starts_with("device-sync:"))))
+        {
+            return Ok(());
+        }
         let Some(pin) = vault.device_sync_relay(id, &entry.target_id)? else {
             vault.ack_outbox_entry(id)?;
             return Ok(());
         };
+        if self.config.mobile_media_controls
+            && pending_packet(vault, id, &entry.target_id, pin)?.as_deref()
+                != Some(payload.as_slice())
+        {
+            return Ok(());
+        }
         let delay = dm_retry_delay_ms(entry.attempts, OUTBOX_PUSH_RETRY_MS);
         vault.mark_outbox_attempt(id, unix_ms().saturating_add(delay))?;
         // A failed connection must not block ordinary DMs to this contact.
@@ -434,6 +478,10 @@ impl DaemonCore {
         if self.managed_mesh() || self.network.offline() || self.network.strict() {
             return Ok(());
         }
+        let mobile = cfg!(target_os = "android") || self.config.mobile_media_controls;
+        if cfg!(target_os = "android") && !self.config.mobile_media_controls {
+            return Ok(());
+        }
         let pins = self
             .inbox_routers()
             .await
@@ -445,14 +493,23 @@ impl DaemonCore {
             let Some(rt) = guard.as_ref() else {
                 return Ok(());
             };
-            let Some(copy) = rt.vault.receive_device_sync_on(
-                &rt.identity,
-                payload,
-                &pins,
-                unix_ms() / 1000,
-                &Envelopes,
-            )?
-            else {
+            let now = unix_ms() / 1000;
+            let received = if mobile {
+                if pins.is_empty() || rt.roster().managed() || *self.shutdown_tx.borrow() {
+                    return Ok(());
+                }
+                if self.serves_linked_inboxes() {
+                    rt.vault
+                        .receive_phone_sync_on(&rt.identity, payload, &pins, now, &Envelopes)?
+                } else {
+                    rt.vault
+                        .receive_owner_copy_on(&rt.identity, payload, &pins, now, &Envelopes)?
+                }
+            } else {
+                rt.vault
+                    .receive_device_sync_on(&rt.identity, payload, &pins, now, &Envelopes)?
+            };
+            let Some(copy) = received else {
                 return Ok(());
             };
             if let Some(id) = &copy.message_id
