@@ -63,7 +63,13 @@ impl DaemonCore {
             .vault
             .queue_offline_save(message, index, &handle, &stage)?
             .ok_or_else(|| DaemonError::Conflict("offline save queue is full".into()))?;
-        self.offline_saves.wake.notify_one();
+        if let Some(job) = rt.vault.offline_save(id)?
+            && matches!(job.status.as_str(), "quota" | "disk_full" | "failed")
+        {
+            self.retry_offline_save(rt, &job)?;
+        } else {
+            self.offline_saves.wake.notify_one();
+        }
         Ok(id)
     }
 
@@ -102,14 +108,18 @@ impl DaemonCore {
             .offline_save(id)?
             .ok_or_else(|| DaemonError::NotFound("offline save".into()))?;
         if retry {
-            source(rt, &job)?;
-            if !matches!(job.status.as_str(), "saving" | "complete") {
-                rt.vault
-                    .update_offline_save(id, job.saved_bytes, "queued", 0)?;
-                self.offline_saves.wake.notify_one();
-            }
+            self.retry_offline_save(rt, &job)
         } else {
-            self.discard_save(rt, &job)?;
+            self.discard_save(rt, &job)
+        }
+    }
+
+    fn retry_offline_save(&self, rt: &UnlockedRuntime, job: &OfflineSaveJob) -> Result<()> {
+        source(rt, job)?;
+        if !matches!(job.status.as_str(), "saving" | "complete") {
+            rt.vault
+                .update_offline_save(job.id, job.saved_bytes, "queued", 0)?;
+            self.offline_saves.wake.notify_one();
         }
         Ok(())
     }

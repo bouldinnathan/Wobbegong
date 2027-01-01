@@ -10607,6 +10607,21 @@ async fn queued_offline_save_cancels_and_resumes_missing_parts_after_restart() {
     let paused = api.get(SAVES).await.1;
     assert_eq!(paused["mobile_transfers"], "paused");
     assert_eq!(paused["jobs"][0]["saved_bytes"], saved);
+    // With transfers paused, requeue must revive the same partial save.
+    {
+        let vault = VaultDb::open_existing(&dir, passphrase.as_bytes()).unwrap();
+        let saved = saved as u64;
+        for status in ["quota", "disk_full", "failed"] {
+            vault.update_offline_save(id, saved, status, 0).unwrap();
+            assert_eq!(
+                api.post(&queue, json!({"user_consented": true})).await,
+                (200, job.clone())
+            );
+            let resumed = vault.offline_save(id).unwrap().unwrap();
+            assert_eq!(resumed.status, "queued");
+            assert_eq!(resumed.saved_bytes, saved);
+        }
+    }
     assert!(
         tokio::time::timeout(Duration::from_millis(100), source.requested.recv())
             .await
