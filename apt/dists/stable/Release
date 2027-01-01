@@ -5,7 +5,7 @@ Codename: stable
 Architectures: amd64
 Components: main
 Acquire-By-Hash: yes
-Date: Fri, 01 Jan 2027 07:18:08 GMT
+Date: Fri, 01 Jan 2027 12:29:28 GMT
 SHA256:
- 573f9cd391c4fe64c62c9483da9e27cb55155b43f07bc61c5abbdaeb3f475c1b 496 main/binary-amd64/Packages
- 2951a878d5952e7091f5f203505c66e4e12375b4512fcf52942fb3846ad24293 356 main/binary-amd64/Packages.gz
+ 7676308091e24be3d37b360a2248734253f2cd2fa84d51003bedf2fdcfe6afb5 496 main/binary-amd64/Packages
+ b75589ca5a23f086ed50e41660f8a57ce63dbaeb2878fc67820b9fe92eca47b6 355 main/binary-amd64/Packages.gz
