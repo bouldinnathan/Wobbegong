@@ -219,7 +219,7 @@ verified work in this plan, never elapsed effort or security assurance.
 | PATCH | Linux v0.1.3 trial | NET-19 NET-20 NET-21 NET-22 NET-23 NET-28 NET-25 DAY-09 NET-01 NET-06 REL-07 REL-08 REL-10 REL-11 REL-12 REL-20 |
 | LINUX | Linux install and update | REL-21 REL-13 REL-14 REL-15 REL-16 REL-18 REL-20 |
 | DAILY | Daily usability | REL-21 DAY-01 DAY-09 DAY-13 DAY-02 DAY-03 REL-05 DAY-04 DAY-11 DAY-12 REL-06 NET-11 DAY-05 MOB-02 MOB-07 DAY-06 REL-03 |
-| UI | Layout and embed privacy | EXT-08 DAY-13 MEDIA-18 MEDIA-19 |
+| UI | Layout and privacy | EXT-08 DAY-13 MEDIA-18 MEDIA-19 EXT-12 |
 | RELEASE | Linux release v0.1.2 | DAY-01 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 REL-01 REL-02 REL-04 REL-09 REL-17 NET-02 NET-08 DAY-07 DAY-08 MEDIA-06 REL-16 REL-19 |
 | NETWORK | Networking | ROUTING NET |
 | MOBILE | Android app and GrapheneOS testing | MOB-07 MOB-02 DAY-13 MOB |
@@ -306,11 +306,12 @@ records the recovery and publication history.
 **Proposed.** Start in Simple when no layout has been saved. Preserve an
 explicit Advanced choice. Use one **Settings** gear with two independent
 controls at the top. **View** switches between Simple and Advanced.
-**Embed privacy** shows the [four levels](#four-embed-privacy-levels)
-with one short explanation each. Open the gear and tap a choice to apply
-it immediately. Remember each choice on this device. Changing the view
-never changes permissions or privacy. Keep Settings in reach from chat.
-Stack the four named choices on narrow screens and mark the active one
+**Privacy** shows the [four presets](#four-embed-privacy-levels) and
+[Custom](#custom-privacy-settings) with a short explanation of each.
+Tap a preset or saved Custom profile to switch. Use **Edit Custom** to
+change individual settings. Remember each choice on this device. Changing
+the view never changes privacy. Keep Settings in reach from chat.
+Stack the five choices on narrow screens and mark the active one
 with a check. Support touch, keyboard and screen readers without relying on color.
 
 | Available space | What stays on screen | What opens on demand |
@@ -4474,44 +4475,47 @@ before encoding. Transport congestion control remains under MEDIA-05.
 
 **Proposed default for new setups — High.** Keep stricter existing
 preferences, blocked providers, data limits and private mesh rules.
+Choose [Custom](#custom-privacy-settings) to adjust individual settings.
+The last column lists the available choices and fixed protections.
 These levels govern previews of links, images, GIFs and videos. All four
 retain the same encryption, verification and access checks. A preview
 does not grant permission to save offline, redistribute or autoplay media.
 
 **Auto** applies only to small, verified previews in view. **Tap** means
-permission for this item only. **Blocked** means a tap cannot override the
-rule. Use the device copy first, then an authorized Wobbegong copy. Only
-consider an outside provider if neither has the preview and access is allowed.
+permission for this item only. **Never** disables that action until you
+change the setting. **Always blocked** marks a fixed protection. Use the
+device copy first, then an authorized Wobbegong copy. Only consider an
+outside provider if neither has the preview and access is allowed.
 
-| What happens when you see a message | Low | Medium | High · default | Paranoid |
-| --- | --- | --- | --- | --- |
-| **Who can provide a preview automatically?** | Wobbegong and sites you approve across accepted chats | Wobbegong and sites you approve in this chat | This device and Wobbegong only | No source |
-| **Where does an outside approval apply?** | Selected site across accepted chats | Selected site in one chat | One item | One item |
-| **On this device** | | | | |
-| Read message text, filenames and displayed URLs | Visible | Visible | Visible | Visible |
-| Show a preview included in the encrypted message | Auto | Auto | Auto | Tap |
-| Look up or decode a cached image or GIF preview | Auto | Auto | Auto | Tap |
-| Display a saved video thumbnail | Auto | Auto | Auto | Tap |
-| **On the Wobbegong network** | | | | |
-| Ask an authorized node whether it has a copy | Auto | Auto | Auto | Tap |
-| Retrieve a verified preview from an authorized node | Auto | Auto | Auto | Tap |
-| Reuse a GIF already shared with this conversation | Auto | Auto | Auto | Tap |
-| Read a private copy without permission | Blocked | Blocked | Blocked | Blocked |
-| **When Wobbegong has no usable copy** | | | | |
-| Site approved across chats, no approval in this chat | Auto | Tap | Tap | Tap |
-| Site explicitly approved in this chat | Auto here | Auto here | Tap | Tap |
-| Supported site with no prior approval | Tap | Tap | Tap | Tap |
-| Contact another site after a redirect | Check that site’s grant | Check this chat’s grant | Separate tap | Separate tap |
-| Save permission for future previews | **Always allow this site** | **Always allow here** | Load once only | Load once only |
-| Use a relay to bypass a site restriction | Blocked | Blocked | Blocked | Blocked |
-| Load a blocked provider | Blocked | Blocked | Blocked | Blocked |
-| **Actions that stay under your control** | | | | |
-| Load the official YouTube player | Tap | Tap | Tap | Tap |
-| Start audio or video, or join synchronized playback | Tap | Tap | Tap | Tap |
-| Open an ordinary link in the default browser | Tap | Tap | Tap | Tap |
-| Download a large file or keep a copy offline | Tap | Tap | Tap | Tap |
-| Fetch previews for hidden chats or notifications | Blocked | Blocked | Blocked | Blocked |
-| Let another viewer authorize a provider for you | Blocked | Blocked | Blocked | Blocked |
+| What happens when you see a message | Low | Medium | High · default | Paranoid | Custom |
+| --- | --- | --- | --- | --- | --- |
+| **Who can provide a preview automatically?** | Wobbegong and sites you approve across accepted chats | Wobbegong and sites you approve in this chat | This device and Wobbegong only | No source | Choose per source and media type |
+| **Where does an outside approval apply?** | Selected site across accepted chats | Selected site in one chat | One item | One item | Choose per provider |
+| **On this device** | | | | |  |
+| Read message text, filenames and displayed URLs | Visible | Visible | Visible | Visible | Visible |
+| Show a preview included in the encrypted message | Auto | Auto | Auto | Tap | Auto, Tap or Never |
+| Look up or decode a cached image or GIF preview | Auto | Auto | Auto | Tap | Auto, Tap or Never |
+| Display a saved video thumbnail | Auto | Auto | Auto | Tap | Auto, Tap or Never |
+| **On the Wobbegong network** | | | | |  |
+| Ask an authorized node whether it has a copy | Auto | Auto | Auto | Tap | Auto, Tap or Never |
+| Retrieve a verified preview from an authorized node | Auto | Auto | Auto | Tap | Auto, Tap or Never |
+| Reuse a GIF already shared with this conversation | Auto | Auto | Auto | Tap | Auto, Tap or Never |
+| Read a private copy without permission | Blocked | Blocked | Blocked | Blocked | Always blocked |
+| **When Wobbegong has no usable copy** | | | | |  |
+| Site approved across chats, no approval in this chat | Auto | Tap | Tap | Tap | Auto, Tap or Never |
+| Site explicitly approved in this chat | Auto here | Auto here | Tap | Tap | Auto, Tap or Never |
+| Supported site with no prior approval | Tap | Tap | Tap | Tap | Tap or Never |
+| Contact another site after a redirect | Check that site’s grant | Check this chat’s grant | Separate tap | Separate tap | Check grant, Tap or Never |
+| Save permission for future previews | **Always allow this site** | **Always allow here** | Load once only | Load once only | Once, this chat, across chats or never |
+| Use a relay to bypass a site restriction | Blocked | Blocked | Blocked | Blocked | Always blocked |
+| Load a blocked provider | Blocked | Blocked | Blocked | Blocked | Always blocked |
+| **Actions that stay under your control** | | | | |  |
+| Load the official YouTube player | Tap | Tap | Tap | Tap | Tap or Never |
+| Start audio or video, or join synchronized playback | Tap | Tap | Tap | Tap | Tap or Never |
+| Open an ordinary link in the default browser | Tap | Tap | Tap | Tap | Tap or Never |
+| Download a large file or keep a copy offline | Tap | Tap | Tap | Tap | Tap or Never |
+| Fetch previews for hidden chats or notifications | Blocked | Blocked | Blocked | Blocked | Always blocked |
+| Let another viewer authorize a provider for you | Blocked | Blocked | Blocked | Blocked | Always blocked |
 
 For a hidden preview, show a compact placeholder with the destination or
 filename already in the message. **Load from Wobbegong** checks the device
@@ -5096,9 +5100,10 @@ separate native v1 carrier still needs production integration and review.
 ### A simpler chat screen and updates
 
 **Proposed for EXT-08.** Start with the shared interface people use today.
-Run `./watch-coverage --list UI` for the four tasks. See the
-[responsive layout](#responsive-chat-and-settings) and
-[privacy levels](#four-embed-privacy-levels) for their acceptance checks.
+Run `./watch-coverage --list UI` for the five tasks. See the
+[responsive layout](#responsive-chat-and-settings),
+[privacy presets](#four-embed-privacy-levels) and
+[Custom settings](#custom-privacy-settings) for their acceptance checks.
 The first change should let someone open a conversation, add a friend and
 send a message without having to understand the vault, router or event log.
 Keep the current [Linux update instructions](../README.md#updates) until
@@ -5122,7 +5127,7 @@ the new updater ships. REL-21 records the original v0.1.6 button.
    | --- | --- |
    | Account and devices | Profile, linked devices, sessions, recovery and sign out |
    | Appearance and notifications | Layout, theme, text size, sounds and quiet hours |
-   | Privacy and safety | Embed privacy, provider permissions, automatic locking, verification preferences and blocked contacts |
+   | Privacy and safety | Presets, Edit Custom, provider permissions, automatic locking, verification preferences and blocked contacts |
    | Connections | Router setup, trusted routers and connection problems |
    | Storage and media | Downloads, retention, disk use and playback |
    | Updates | Installed version, available update, schedule and last result |
@@ -5235,6 +5240,49 @@ profiles, a wrong signer, expired metadata and a substituted package.
 Staging the Linux v0.1.4 archive with a disposable preview key installed
 only the preview profile. Neither channel index is published. Broader
 failed-upgrade recovery remains under PROD-04.
+
+- [ ] EXT-12 Add Custom beside the four privacy presets. Tune each setting independently, show the effective choice and keep the saved profile when switching presets.
+
+### Custom privacy settings
+
+**Proposed for this device.** Open **Settings → Privacy → Custom**.
+Start from Low, Medium, High or Paranoid. Use the current preset as the
+starting point on first use. Keep one saved Custom profile per account
+on this device. The built-in presets stay unchanged.
+
+1. Group controls by category. Show a compact summary and expand one
+   group at a time on a phone. Offer **Show changes only**. Label each
+   change with the starting value and the effective value.
+2. **Save and apply** activates the profile. **Cancel** discards the
+   draft. Switching to a preset keeps Custom saved. Switching back
+   restores the saved choices, subject to current permissions.
+3. Reset one setting, a category or the entire draft to the starting
+   preset. Preview changes before saving. Starting from a different preset
+   must leave the saved version intact until the user saves again.
+
+| Category | Separate controls |
+| --- | --- |
+| Embeds | For links, images, GIFs and video posters, choose **Auto**, **Tap** or **Never** separately for message previews, device copies and authorized Wobbegong copies. Control network lookups separately from transfers. |
+| Outside sites | Allow once, allow in this chat, allow across accepted chats or block each provider. Choose how to handle redirects and tracking parameters. Keep the original message unchanged. |
+| Activity | Choose audiences for online status and last seen separately. Toggle typing indicators and read receipts independently. Keep delivery confirmations and local unread counts working. |
+| Notifications | Choose the detail shown while unlocked and on the lock screen separately. Offer message text, sender only, a generic alert or no notification. |
+| Storage | Choose temporary cache lifetime, size limit and offline retention by media type. Show existing storage and data limits. Saving, hosting and sharing each require their own permission. |
+| Contacts and connections | Set who can send requests, whether verified contacts are required, nearby discovery and direct versus relay connections. Preserve trusted-router and private mesh restrictions. |
+| Device lock | Set the idle timeout and whether to lock when the app enters the background. Explain the effect on unsent work before applying. |
+
+Use the same controls and rules as the matching Settings sections. A
+preset changes only the settings it defines. Keep unsupported options
+clearly labeled. Never imply that an unavailable privacy control is active.
+If a stricter rule wins, show why. For example, disabling network lookups
+must prevent an automatic network preview from triggering a request.
+Switching profiles cannot grant access to a site, unblock a contact or
+disable encryption, identity-change warnings or required consent.
+
+**Check before closing EXT-12.** Start from High, allow device images,
+require a tap for Wobbegong GIFs, block outside previews and hide read
+receipts. Switch to Paranoid, switch back to Custom and restart. Confirm
+that the saved choices apply, an unrelated setting is unchanged and a
+revoked site grant stays revoked. Check cancel and reset on phone and desktop.
 
 **Exit** — Ship useful slices independently. The v0.8 integration target
 keeps native messaging usable without a specific third party or plugin.

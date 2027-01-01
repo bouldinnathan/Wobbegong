@@ -17,12 +17,14 @@ doesn't contact a remote, change task counts or establish release readiness.
 In a source archive or without a local `dev` branch, use `--once` instead.
 
 Use `./watch-coverage --list UI` for the [Settings redesign](PROJECT_PLAN.md#a-simpler-chat-screen-and-updates),
-[responsive phone layout](PROJECT_PLAN.md#responsive-chat-and-settings)
-and [four embed privacy levels](PROJECT_PLAN.md#four-embed-privacy-levels).
+[responsive phone layout](PROJECT_PLAN.md#responsive-chat-and-settings),
+[four embed privacy levels](PROJECT_PLAN.md#four-embed-privacy-levels)
+and [Custom settings](PROJECT_PLAN.md#custom-privacy-settings).
 DAY-13 covers the layout and on-screen keyboard check. MEDIA-18 covers
 the controls. MEDIA-19 covers the separate work to enforce those choices
-when loading content. These three open tasks share the existing EXT-08
-design work and add no new milestone.
+when loading content. EXT-12 covers editing and saving individual choices
+across categories, including which rule takes precedence when settings
+conflict. The work shares the existing EXT-08 design and adds no new milestone.
 
 Use `./watch-coverage --list V015` for Linux v0.1.5 publication and
 `./watch-coverage --list ROADMAP` for that release and subsequent work.
