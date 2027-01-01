@@ -67,9 +67,8 @@ their full criteria are met.
 | 4. Reading and links · DAY-11, DAY-12 | Render Markdown safely, preserve exact source for copying and open chosen links in the default browser without losing the conversation. |
 | 5. Updates · EXT-08 | Show the installed version, one relevant action at a time and a clear result in Settings. Keep updates limited to Wobbegong. Use system authorization when needed and retain the manual fallback until the native updater works. |
 
-**Separate follow-ups.** Keep the larger media work visible under MEDIA-16
-and MEDIA-17. Move policy links into Privacy and first-use disclosure where
-permitted, then offer inline YouTube playback and opt-in watch parties.
+**Separate follow-ups.** Delete the YouTube policy link row from Wobbegong
+(MEDIA-16). Track inline playback and opt-in watch parties separately (MEDIA-17).
 Clearing stopped shares on both devices (MEDIA-06) and the independent
 call review (REL-04) remain separate checks. The shared UI can improve
 before the full native client and terminal-free updater are ready.
@@ -4526,11 +4525,13 @@ apply to the joined call in the focused client. Any Space member can join
 a voice channel. Under local audio backlog, the sender skips pictures
 before encoding. Transport congestion control remains under MEDIA-05.
 
-- [ ] MEDIA-16 Remove the **YouTube Terms** and **Google Privacy Policy** row from the video dialog and inline player.
-  Keep required links easy to find in **Settings → Privacy** and in the
-  disclosure before first use. Keep the short notice about contacting
-  YouTube. Check the [YouTube developer policies](https://developers.google.com/youtube/terms/developer-policies)
-  before release and leave the official player’s own controls untouched.
+- [ ] MEDIA-16 Delete the **YouTube Terms** and **Google Privacy Policy** links from Wobbegong’s UI.
+  Remove the entire row from the video dialog and inline player. Check that
+  no empty space remains on desktop or mobile. Do not move the links to
+  Settings or the first-use prompt. Keep the short notice about contacting
+  YouTube and leave the official player’s own controls untouched. Check the
+  [YouTube developer policies](https://developers.google.com/youtube/terms/developer-policies)
+  before release.
 - [ ] MEDIA-17 Embed YouTube videos directly in DMs and Space channels with optional synchronized playback.
   Follow [embed privacy](#four-embed-privacy-levels) for the preview.
   Keep the official player unloaded until each viewer chooses to load it.
