@@ -1055,8 +1055,8 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
             if msg_id not in st.messages_index or st.messages_index[msg_id].get("deleted"):
                 self._send_json(404, {"error": "message_not_found"})
                 return
-            new_body = str(body.get("body", "")).strip()
-            if not new_body:
+            new_body = str(body.get("body", ""))
+            if not new_body.strip():
                 self._send_json(400, {"error": "empty_body"})
                 return
             edited_at_ms = int(time.time() * 1000)
@@ -19857,12 +19857,21 @@ class WobbegongSecureClientTests(unittest.TestCase):
         daemon.contacts[peer] = {"contact_id": peer, "alias": "Writer"}
         source = "\r\n".join(["**Start**", "Two", "Three", "Four", "Five", "Six", "Seven",
                               "Eight", "https://example.org/hidden", "Last line"])
-        messages = [source, "🙂" * 801, "WBG0:" + "a" * 1000, "Short message"]
+        link = "https://example.org/read?id=1#here"
+        markdown = ("  *First* and \\*literal\\*\n- [Visit](" + link + ")\n- `<img>`\n"
+                    "3. Final\n```text\n    indented  \n```\n")
+        inert = ('<img src="https://example.org/pixel">\n![image](https://example.org/pixel)\n'
+                 '[no](javascript:alert(1)) [no](file:///tmp/file) http://127.0.0.1/\n'
+                 'https://user@example.org/ `https://example.org/code`')
+        messages = [source, "🙂" * 801, "WBG0:" + "a" * 1000, markdown, inert]
         daemon.dm_messages[peer] = [
             {"message_id": f"fold-{i}", "sender_id": peer, "scope_id": peer, "body": body,
              "receipt_state": "ReadByRecipient", "created_at_ms": 10 + i}
             for i, body in enumerate(messages)
         ]
+        own = daemon.dm_messages[peer][3]
+        own["sender_id"] = daemon.account["account_id"]
+        daemon.messages_index["fold-3"] = own
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=locate_chromium_executable())
             page = browser.new_page()
@@ -19870,9 +19879,13 @@ class WobbegongSecureClientTests(unittest.TestCase):
             page.add_init_script("""Object.defineProperty(navigator, "clipboard", {
                 value: {writeText: async value => { window.copied = value; }}
             })""")
+            page.add_init_script("window.visited = []; window.open = (...args) => window.visited.push(args)")
+            requests = []
+            page.route("https://**", lambda route: (requests.append("external"), route.abort()))
+            page.route("**/api/v1/embeds/unfurl", lambda route: (requests.append("preview"), route.abort()))
             page.goto(self.gateway.ui_url)
             cards = page.locator("#message-timeline .msg-card")
-            expect(cards).to_have_count(4)
+            expect(cards).to_have_count(5)
             card = page.locator('#message-timeline [data-message-id="fold-0"]')
             toggle = card.locator(".msg-expand")
             expect(toggle).to_have_text("Show 6 more lines · 10 total")
@@ -19891,6 +19904,48 @@ class WobbegongSecureClientTests(unittest.TestCase):
             expect(cards.nth(1).locator(".msg-body")).to_have_text("🙂" * 400 + "…")
             expect(cards.nth(2).locator(".compact-code")).to_have_count(1)
             expect(cards.locator(".msg-expand")).to_have_count(2)
+            post = cards.nth(3)
+            expect(post.locator(".md-italic")).to_have_text("First")
+            expect(post.locator(".msg-body")).to_contain_text("*literal*")
+            expect(post.locator("ul li")).to_have_count(2)
+            expect(post.locator("ol")).to_have_attribute("start", "3")
+            self.assertEqual(post.locator("pre code").text_content(), "    indented  ")
+            expect(cards.nth(4).locator(".md-safe-link, img, .consent-unfurl-box")).to_have_count(0)
+            expect(cards.nth(4).locator(".msg-body")).to_contain_text('<img src=')
+            post.get_by_role("button", name="Copy source").click()
+            self.assertEqual(page.evaluate("window.copied"), markdown)
+            post.get_by_role("button", name="Visit", exact=True).click()
+            expect(post.locator(".md-destination")).to_have_text(link)
+            post.get_by_role("button", name="Copy link", exact=True).click()
+            self.assertEqual(page.evaluate("window.copied"), link)
+            visit = post.get_by_role("button", name="Open in browser")
+            visit.evaluate("button => button.click()")
+            self.assertEqual(page.evaluate("window.visited"), [])
+            visit.click()
+            self.assertEqual(page.evaluate("window.visited"), [[link, "_blank", "noopener,noreferrer"]])
+            self.assertEqual(requests, [])
+            post.get_by_role("button", name="Edit", exact=True).click()
+            editor = post.locator(".msg-edit-textarea")
+            expect(editor).to_have_value(markdown)
+            revised = "  **Revised**  \n    More text  \n"
+            editor.fill(revised)
+            post.get_by_role("button", name="Save", exact=True).click()
+            expect(post.locator(".md-bold")).to_have_text("Revised")
+            def desktop(route):
+                route.fulfill(json={**route.fetch().json(), "desktop_open_browser": True})
+            page.route("**/api/v1/status", desktop)
+            page.route("**/api/v1/desktop/open-browser", lambda route: route.fulfill(json={"opened": False}))
+            page.reload()
+            post.get_by_role("button", name="Copy source").click()
+            self.assertEqual(page.evaluate("window.copied"), revised)
+            toggle.click()
+            card.locator(".md-safe-link").click()
+            with page.expect_request("**/api/v1/desktop/open-browser") as visit_request:
+                card.get_by_role("button", name="Open in browser").click()
+            self.assertEqual(visit_request.value.post_data_json, {"url": "https://example.org/hidden"})
+            expect(card.get_by_role("button", name="Copy link", exact=True)).to_be_visible()
+            self.assertEqual(page.evaluate("window.visited"), [])
+            self.assertEqual(requests, [])
             browser.close()
 
     def test_settings_updates_require_a_click_and_match_the_host(self) -> None:

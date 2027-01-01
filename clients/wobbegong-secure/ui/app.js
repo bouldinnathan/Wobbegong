@@ -456,6 +456,7 @@
     browserSessionId: "",
     linuxUpdateInstallation: "",
     desktopUpdateTerminal: false,
+    desktopOpenBrowser: false,
     vaultLockGeneration: null,
     vaultViewRequiresUnlock: false,
     unlocked: false,
@@ -17295,6 +17296,7 @@
   }
 
   function purgeUnlockedClientState() {
+    state.desktopOpenBrowser = false;
     state.desktopUpdateTerminal = false;
     linuxUpdateReport = null;
     linuxUpdateError = "";
@@ -17568,6 +17570,7 @@
       if (!applyStatusFields(status)) {
         return;
       }
+      state.desktopOpenBrowser = state.unlocked && status.desktop_open_browser === true;
       // The authenticated desktop handoff is also a paired browser. Only
       // /status can identify the local session allowed to open a terminal.
       const terminal = state.unlocked && !androidWebView &&
@@ -20599,6 +20602,7 @@
   function clearYouTubeReview() {
     unloadYouTubePlayer(youtubeReview);
     youtubeReview = null;
+    el("youtube-destination").textContent = "";
     el("youtube-eligibility-status").textContent = "";
   }
 
@@ -20701,6 +20705,9 @@
     const watch = message?.scope_kind === "dm" && !message.deleted
       ? newWatchSession(message, { videoId }) : null;
     youtubeReview = { videoId, url: "https://www.youtube.com/watch?v=" + videoId, config, watch };
+    el("youtube-destination").textContent = youtubeReview.url;
+    el("youtube-leaving").classList.toggle("hidden", !androidWebView);
+    el("btn-open-youtube").disabled = !mayVisit(youtubeReview.url);
     el("youtube-player-preference").classList.toggle("hidden", !state.youtubeCheckConfigured);
     updateYouTubeButton(youtubeReview);
     openModal("modal-youtube");
@@ -26303,19 +26310,148 @@
     return button;
   }
 
-  function isUrlStopChar(ch) {
-    return (
-      ch === " " ||
-      ch === "\t" ||
-      ch === "\n" ||
-      ch === "\r" ||
-      ch === "<" ||
-      ch === ">" ||
-      ch === "\"" ||
-      ch === "'" ||
-      ch === "(" ||
-      ch === ")"
-    );
+  // Render text only. Do not install href/src, prefetch or query DNS while
+  // reading. A visit is a separate gesture after showing the actual URL.
+  function browserDestination(raw) {
+    if (typeof raw !== "string" || raw.length > 2048 || !/^https?:\/\/[^/?#@]+(?:[/?#]|$)/i.test(raw) ||
+        /[\s\\\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(raw)) return null;
+    try {
+      const url = new URL(raw);
+      const host = url.hostname;
+      if (url.username || url.password || url.port === "0" || url.href.length > 2048 ||
+          !host.includes(".") || !/[a-z]/.test(host.split(".").at(-1)) ||
+          host.split(".").some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) ||
+          /\.(?:localhost|internal|local|home\.arpa)$/.test(host)) return null;
+      return url;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  // One scanner for link actions and the message-level preview offer. Escapes,
+  // HTML tags, Markdown images, code and unsupported links stay inert.
+  function inlineMessageToken(text, pos) {
+    const ch = text[pos];
+    if (ch === "\\" && /[!-/:-@[-`{-~]/.test(text[pos + 1] || "")) {
+      return { length: 2, literal: text[pos + 1] };
+    }
+    if (ch === "`") {
+      const end = text.indexOf("`", pos + 1);
+      if (end > pos + 1) return { length: end - pos + 1, code: text.slice(pos + 1, end) };
+    }
+    if (ch === "<") {
+      const end = text.indexOf(">", pos + 1);
+      const literal = text.slice(pos, end < 0 ? text.length : end + 1);
+      return { length: literal.length, literal };
+    }
+    if (ch === "[" || (ch === "!" && text[pos + 1] === "[")) {
+      const match = /^(!?)\[([^\[\]]{0,256})\]\(((?:[^()\s]|\([^()\s]*\))+)\)/.exec(text.slice(pos, pos + 2352));
+      if (match) {
+        const [literal, image, label, raw] = match;
+        const url = !image && browserDestination(withoutLinkTracking(raw));
+        return { length: literal.length, literal, url, raw, label };
+      }
+    }
+    if ((ch === "h" || ch === "H") && /^https?:\/\//i.test(text.slice(pos, pos + 8))) {
+      const literal = /^[^\s<>()"']+/.exec(text.slice(pos))[0].replace(/[.,;:!]+$/, "");
+      const url = browserDestination(withoutLinkTracking(literal));
+      return { length: literal.length, literal, url, raw: literal };
+    }
+    return null;
+  }
+
+  function messagePreviewUrl(source) {
+    if (!source || !/https?:\/\//i.test(source)) return null;
+    let fence = false;
+    for (const line of source.split(/\r\n?|\n/)) {
+      if (line.trim().startsWith("```")) {
+        if (fence || !line.trim().slice(3).endsWith("```")) fence = !fence;
+        continue;
+      }
+      if (fence) continue;
+      for (let pos = 0; pos < line.length;) {
+        const part = inlineMessageToken(line, pos);
+        if (part?.url) return part.raw;
+        pos += part?.length || 1;
+      }
+    }
+    return null;
+  }
+
+  function mayVisit(url) {
+    return typeof externalLinksAllowed !== "function" || externalLinksAllowed(url);
+  }
+
+  async function visitMessageLink(event, href) {
+    if (!event.isTrusted || !event.currentTarget.isConnected || !state.unlocked ||
+        document.hidden || !document.hasFocus() || !browserDestination(href)) return;
+    if (!mayVisit(href)) {
+      showToast("Opening this link is disabled in Privacy. You can still copy it.", "info");
+      return;
+    }
+    const session = state.mediaSession;
+    try {
+      if (androidWebView) {
+        window.location.assign("/android/open-browser#" + encodeURIComponent(href));
+        return;
+      }
+      if (state.desktopOpenBrowser) {
+        const result = await apiRequest("POST", "/api/v1/desktop/open-browser", { url: href });
+        if (result.opened === true) return;
+      } else {
+        // This may be a browser on a different computer from the daemon.
+        window.open(href, "_blank", "noopener,noreferrer");
+        return;
+      }
+    } catch (_err) { /* Keep the reviewed link available for copying. */ }
+    if (state.unlocked && session === state.mediaSession) {
+      showToast("Could not open a browser. Use Copy link instead.", "info");
+    }
+  }
+
+  function appendMessageLink(parent, { label, url, raw }, messageId) {
+    const link = makeEl("button", "md-safe-link md-inline-link", label || withoutLinkTracking(raw));
+    link.type = "button";
+    link.title = "Review link to " + url.host;
+    link.setAttribute("aria-expanded", "false");
+    const tray = makeEl("span", "md-link-actions hidden");
+    link.addEventListener("click", () => {
+      const open = link.getAttribute("aria-expanded") !== "true";
+      link.setAttribute("aria-expanded", String(open));
+      tray.classList.toggle("hidden", !open);
+      tray.replaceChildren();
+      if (!open) return;
+      const destination = makeEl("bdi", "md-destination", url.href);
+      destination.dir = "ltr";
+      tray.appendChild(destination);
+      const add = (name, action) => {
+        const button = makeEl("button", "btn btn-xs btn-secondary", name);
+        button.type = "button";
+        button.addEventListener("click", action);
+        tray.appendChild(button);
+        return button;
+      };
+      if (mayVisit(url.href)) {
+        const notice = androidWebView
+          ? "Opening your browser locks Wobbegong and clears drafts. Save your work first."
+          : "If the browser does not open, copy the link.";
+        tray.appendChild(makeEl("span", "md-link-note", notice));
+        add("Open in browser", (event) => visitMessageLink(event, url.href));
+      } else {
+        tray.appendChild(makeEl("span", "md-link-note", "Opening this link is disabled in Privacy."));
+      }
+      const clean = withoutLinkTracking(raw);
+      add("Copy link", () => copyToClipboard(clean, "link"));
+      if (clean !== raw) add("Copy original", () => copyToClipboard(raw, "original link"));
+      const youtube = youtubeLink(clean);
+      if ((!youtube || youtube.videoId) &&
+          (typeof externalPreviewAllowed !== "function" || externalPreviewAllowed(clean))) {
+        const preview = add("", () => consentAndUnfurlUrl(raw, messageId || null));
+        setLinkPreviewAction(preview, clean, youtube);
+      }
+    });
+    parent.appendChild(link);
+    parent.appendChild(tray);
   }
 
   function appendInlineFormatted(parent, lineText, messageId) {
@@ -26343,98 +26479,21 @@
         }
       }
 
-      // 1. Inline code `...`
-      if (ch === "`") {
-        const closeTick = text.indexOf("`", pos + 1);
-        if (closeTick > pos + 1) {
+      const part = inlineMessageToken(text, pos);
+      if (part) {
+        if (part.code !== undefined) {
           flushPlain();
-          const content = text.slice(pos + 1, closeTick);
-          const token = content.trim();
+          const token = part.code.trim();
           parent.appendChild(WBG_CODE_START.exec(token)?.[0] === token
-            ? compactWbgCode(token) : makeEl("code", "md-inline-code", content));
-          pos = closeTick + 1;
-          continue;
-        }
-      }
-
-      // 2. Explicit http:// or https:// URL (consent-gated unfurl or safe copy; never auto-fetched)
-      if (text.startsWith("https://", pos) || text.startsWith("http://", pos)) {
-        let endIdx = pos;
-        while (endIdx < text.length && !isUrlStopChar(text.charAt(endIdx))) {
-          endIdx += 1;
-        }
-        let rawUrl = text.slice(pos, endIdx);
-        let trimmedSuffix = "";
-        while (
-          rawUrl.length > 8 &&
-          ".,;:!".indexOf(rawUrl.charAt(rawUrl.length - 1)) !== -1
-        ) {
-          trimmedSuffix = rawUrl.charAt(rawUrl.length - 1) + trimmedSuffix;
-          rawUrl = rawUrl.slice(0, rawUrl.length - 1);
-        }
-        if (rawUrl.length > 8) {
+            ? compactWbgCode(token) : makeEl("code", "md-inline-code", part.code));
+        } else if (part.url) {
           flushPlain();
-          const clean = withoutLinkTracking(rawUrl);
-          const youtube = youtubeLink(clean);
-          const linkSpan = makeEl("span", "md-safe-link", clean);
-          if (typeof linkSpan.setAttribute === "function") {
-            linkSpan.setAttribute("role", "button");
-          }
-          linkSpan.tabIndex = 0;
-          linkSpan.title = youtube ? "YouTube link options. Wobbegong has not contacted YouTube." :
-            "Click for consent-gated unfurl or safe copy (never auto-fetched)";
-          let actionTray = null;
-          linkSpan.addEventListener("click", () => {
-            if (actionTray && actionTray.parentNode) {
-              actionTray.parentNode.removeChild(actionTray);
-              actionTray = null;
-              return;
-            }
-            actionTray = makeEl("span", "inline-row");
-            actionTray.style.display = "inline-flex";
-            actionTray.style.marginLeft = "6px";
-            const unfurlBtn = makeEl("button", "btn btn-xs btn-primary");
-            setLinkPreviewAction(unfurlBtn, clean, youtube);
-            unfurlBtn.type = "button";
-            unfurlBtn.addEventListener("click", (ev) => {
-              ev.stopPropagation();
-              consentAndUnfurlUrl(rawUrl, messageId || null);
-            });
-            const copyBtn = makeEl("button", "btn btn-xs btn-secondary", clean === rawUrl ? "Copy URL" : "Copy clean link");
-            copyBtn.type = "button";
-            copyBtn.addEventListener("click", (ev) => {
-              ev.stopPropagation();
-              copyToClipboard(clean, "URL");
-            });
-            if (!youtube || youtube.videoId) {
-              actionTray.appendChild(unfurlBtn);
-            }
-            actionTray.appendChild(copyBtn);
-            if (clean !== rawUrl) {
-              const original = makeEl("button", "btn btn-xs btn-secondary", "Copy original");
-              original.type = "button";
-              original.addEventListener("click", () => copyToClipboard(rawUrl, "Original link"));
-              actionTray.appendChild(original);
-            }
-            if (linkSpan.nextSibling) {
-              parent.insertBefore(actionTray, linkSpan.nextSibling);
-            } else {
-              parent.appendChild(actionTray);
-            }
-          });
-          parent.appendChild(linkSpan);
-          linkSpan.addEventListener("keydown", (ev) => {
-            if (ev.key === "Enter" || ev.key === " ") {
-              ev.preventDefault();
-              linkSpan.click();
-            }
-          });
-          if (trimmedSuffix) {
-            plainBuf += trimmedSuffix;
-          }
-          pos = endIdx;
-          continue;
+          appendMessageLink(parent, part, messageId);
+        } else {
+          plainBuf += part.literal;
         }
+        pos += part.length;
+        continue;
       }
 
       // 3. Bold **...**
@@ -26487,21 +26546,42 @@
     return { text: first.slice(0, 400).join("") + "…", label };
   }
 
-  function renderMessageBody(card, msg) {
+  function renderMessageBody(card, msg, messageActions) {
     const body = makeEl("div", "msg-body");
     card.appendChild(body);
     const preview = longMessagePreview(msg.body);
+    const copy = makeEl("button", preview ? "btn btn-xs btn-secondary" : "msg-action-btn",
+      preview ? "Copy full text" : "Copy source");
+    copy.type = "button";
+    copy.title = "Copy source with Markdown and original spacing";
+    copy.addEventListener("click", () => {
+      if (!copy.isConnected || !state.unlocked || msg.deleted) return;
+      copyToClipboard(msg.body, "message source", () => {
+        if (!copy.isConnected || !state.unlocked || msg.deleted) return;
+        const field = makeEl("textarea", "field-textarea");
+        field.readOnly = true;
+        field.rows = 4;
+        field.setAttribute("aria-label", "Copy full message manually");
+        field.value = msg.body;
+        field.addEventListener("blur", () => field.remove(), { once: true });
+        body.insertAdjacentElement("afterend", field);
+        field.focus();
+        field.select();
+        showToast("Copy the selected message text manually.", "info");
+      });
+    });
     if (!preview) {
+      messageActions.appendChild(copy);
       renderFormattedBody(body, msg.body, msg.message_id);
       return;
     }
     const actions = makeEl("div", "msg-length-actions");
     const toggle = makeEl("button", "btn btn-xs btn-secondary msg-expand");
-    const copy = makeEl("button", "btn btn-xs btn-secondary", "Copy full text");
-    toggle.type = copy.type = "button";
+    toggle.type = "button";
     function paint() {
       const expanded = expandedMessages.has(msg);
       card.classList.toggle("msg-collapsed", !expanded);
+      copy.textContent = expanded ? "Copy source" : "Copy full text";
       toggle.setAttribute("aria-expanded", String(expanded));
       toggle.textContent = expanded ? "Show less" : preview.label;
       // A clipped URL or fenced block must never become an actionable link
@@ -26516,19 +26596,6 @@
       paint();
       if (wasExpanded) toggle.scrollIntoView({ block: "nearest" });
     });
-    copy.addEventListener("click", () => copyToClipboard(msg.body, "full message", () => {
-      if (!copy.isConnected || !state.unlocked) return;
-      const field = makeEl("textarea", "field-textarea");
-      field.readOnly = true;
-      field.rows = 4;
-      field.setAttribute("aria-label", "Copy full message manually");
-      field.value = msg.body;
-      field.addEventListener("blur", () => field.remove(), { once: true });
-      actions.insertAdjacentElement("afterend", field);
-      field.focus();
-      field.select();
-      showToast("Copy the selected message text manually.", "info");
-    }));
     actions.append(toggle, copy);
     card.appendChild(actions);
     paint();
@@ -26541,7 +26608,8 @@
       return;
     }
 
-    const lines = source.split("\n");
+    const lines = source.split(/\r\n?|\n/);
+    const listItem = /^ {0,3}(?:[-+*]|(\d{1,9})[.)])[ \t]+(.+)$/;
     let idx = 0;
 
     while (idx < lines.length) {
@@ -26553,7 +26621,7 @@
         const afterTicks = trimmed.slice(3).trim();
         // Single-line ```code``` fence check
         if (afterTicks.endsWith("```") && afterTicks.length > 3) {
-          const singleCode = afterTicks.slice(0, afterTicks.length - 3).trim();
+          const singleCode = trimmed.slice(3, -3);
           container.appendChild(buildCodeBlockElement("code", singleCode));
           idx += 1;
           continue;
@@ -26596,6 +26664,23 @@
         continue;
       }
 
+      const item = listItem.exec(line);
+      if (item) {
+        const ordered = item[1] !== undefined;
+        const list = makeEl(ordered ? "ol" : "ul", "md-list");
+        if (ordered) list.start = Number(item[1]);
+        while (idx < lines.length) {
+          const next = listItem.exec(lines[idx]);
+          if (!next || (next[1] !== undefined) !== ordered) break;
+          const entry = document.createElement("li");
+          appendInlineFormatted(entry, next[2], messageId);
+          list.appendChild(entry);
+          idx += 1;
+        }
+        container.appendChild(list);
+        continue;
+      }
+
       // Empty separator line
       if (!trimmed) {
         idx += 1;
@@ -26608,6 +26693,7 @@
       while (
         idx < lines.length &&
         lines[idx].trim() !== "" &&
+        !listItem.test(lines[idx]) &&
         !lines[idx].trim().startsWith("```") &&
         !lines[idx].startsWith("> ") &&
         lines[idx] !== ">"
@@ -27311,8 +27397,9 @@
     }
     header.appendChild(authorRow);
 
+    let actions;
     if (!msg.deleted) {
-      const actions = makeEl("div", "msg-actions");
+      actions = makeEl("div", "msg-actions");
       const more = makeEl("button", "message-more", "•••");
       more.type = "button";
       more.title = "Message options";
@@ -27449,14 +27536,14 @@
       editBox.appendChild(editActions);
       card.appendChild(editBox);
     } else if (msg.body) {
-      renderMessageBody(card, msg);
+      renderMessageBody(card, msg, actions);
     }
 
     const activeEmbed = msg.embed || state.consentedMessageEmbeds.get(msg.message_id);
     if (activeEmbed) {
       card.appendChild(renderEmbedElement(activeEmbed));
     } else {
-      const raw = extractFirstUrl(msg.body);
+      const raw = messagePreviewUrl(msg.body);
       const detectedUrl = raw && withoutLinkTracking(raw);
       if (detectedUrl) {
         const consentBar = makeEl("div", "consent-unfurl-box");
@@ -34185,8 +34272,8 @@
     if (!state.unlocked || state.messageEdit !== edit || edit.saving) return;
     const { messageId, text: rawBody } = edit;
     const session = state.mediaSession;
-    const body = String(rawBody || "").trim();
-    if (!body) {
+    const body = String(rawBody || "");
+    if (!body.trim()) {
       showToast("Enter a message or choose Delete.", "error");
       return;
     }
@@ -34389,7 +34476,7 @@
     }
     const bodyInput = el("compose-input");
     const text = bodyInput.value;
-    const body = text.trim();
+    const body = text.trim() ? text : "";
     const staged = stagedAttachmentsForScope(scope);
     if (draft.sending || (!body && staged.length === 0 && !draft.embed)) {
       return;
@@ -34550,7 +34637,7 @@
       const res = await apiRequest(
         "POST", "/api/v1/channels/" + encodeURIComponent(channelId) + "/send",
         {
-          body: text.trim(),
+          body: text,
           thread_root_id: rootId,
           reply_to_id: root && !root.deleted ? rootId : null,
           attachments: [],
@@ -36819,9 +36906,9 @@
       clearCallCameraView();
       unloadYouTubePlayer(youtubeReview);
     });
-    el("btn-open-youtube").addEventListener("click", () => {
+    el("btn-open-youtube").addEventListener("click", (event) => {
       if (state.unlocked && youtubeReview) {
-        window.open(youtubeReview.url, "_blank", "noopener,noreferrer");
+        void visitMessageLink(event, youtubeReview.url);
       }
     });
     el("btn-copy-youtube").addEventListener("click", () => {

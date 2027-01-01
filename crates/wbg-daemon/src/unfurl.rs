@@ -112,6 +112,29 @@ fn checked_preview_addresses(
     Ok(addresses)
 }
 
+// Do not resolve a link here. Only the chosen browser may contact its site.
+// Require the exact canonical destination reviewed by the user, including
+// its fragment. Preview processing normally drops the fragment.
+#[cfg(target_os = "linux")]
+pub(crate) fn browser_destination(raw: &str) -> bool {
+    raw.is_ascii()
+        && parse_and_validate_public_url(raw).is_ok_and(|parsed| {
+            parsed.host.contains('.')
+                && parsed.host.parse::<IpAddr>().is_err()
+                && !parsed.host.ends_with(".home.arpa")
+                && parsed.host.split('.').all(|part| {
+                    !part.is_empty()
+                        && part.len() <= 63
+                        && !part.starts_with('-')
+                        && !part.ends_with('-')
+                        && part
+                            .bytes()
+                            .all(|ch| ch.is_ascii_alphanumeric() || ch == b'-')
+                })
+                && Url::parse(raw).is_ok_and(|url| url.as_str() == raw)
+        })
+}
+
 fn parse_and_validate_public_url(raw: &str) -> Result<ValidatedPublicUrl> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_URL_LEN {
@@ -457,6 +480,22 @@ mod tests {
 
     #[test]
     fn preview_addresses_exclude_special_use_ranges() {
+        #[cfg(target_os = "linux")]
+        {
+            assert!(browser_destination("https://example.org/read?q=1#here"));
+            for raw in [
+                "https://bob@example.org/",
+                "https://localhost/",
+                "http://router.local/",
+                "http://127.1/",
+                "http://10.0.0.1/",
+                "file:///home/test/",
+                "javascript:alert(1)",
+                "https://example.org/\n--help",
+            ] {
+                assert!(!browser_destination(raw));
+            }
+        }
         for address in [
             "127.0.0.1",
             "192.0.2.1",

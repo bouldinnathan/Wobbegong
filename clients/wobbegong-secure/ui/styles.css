@@ -3604,6 +3604,13 @@ body.pairing {
 }
 
 /* Safe Rich Markdown & Code Blocks */
+.md-list {
+  margin: .25em 0;
+  padding-inline-start: 2em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .md-paragraph {
   white-space: pre-wrap;
   word-break: break-word;
@@ -3707,18 +3714,50 @@ body.pairing {
   font-size: inherit;
   text-decoration: underline;
   cursor: pointer;
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  white-space: normal;
+  text-align: start;
+  unicode-bidi: isolate;
 }
 .md-inline-link:hover {
   color: var(--text-info);
 }
 
 .md-link-actions {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
-  margin-left: 6px;
-  vertical-align: middle;
+  gap: .45rem;
+  padding: .65rem;
+  margin: .4rem 0;
+  border-inline-start: 3px solid var(--accent-signal);
+  background: var(--bg-input);
+}
+
+.md-destination, .md-link-note {
+  flex: 1 0 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.md-destination {
+  user-select: text;
+  font-family: var(--font-mono);
+}
+
+.md-link-note {
+  color: var(--text-secondary);
+  font-size: .92em;
+}
+
+@media (any-pointer: coarse), (max-width: 720px) {
+  .md-link-actions button, .md-copy-code-btn {
+    min-height: 44px;
+    min-width: 44px;
+    white-space: normal;
+  }
 }
 
 /* Expanded Emoji Picker */

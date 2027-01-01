@@ -36,7 +36,7 @@ impl Default for Display {
         Self {
             theme: "system".into(),
             accent: "default".into(),
-            layout: "advanced".into(),
+            layout: "simple".into(),
             quiet_hours: Hours {
                 enabled: false,
                 start: "22:00".into(),
