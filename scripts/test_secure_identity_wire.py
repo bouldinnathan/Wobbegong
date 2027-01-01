@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.cbor_fixtures import head
 from scripts.validate_secure_identity_wire import (
     ACTIVE_CDDL_RULES,
     SCHEMA_DECLARATIONS,
@@ -22,15 +27,7 @@ def cbor(value: object) -> bytes:
     if isinstance(value, int):
         if value < 0:
             raise ValueError(value)
-        if value < 24:
-            return bytes([value])
-        if value <= 0xFF:
-            return b"\x18" + value.to_bytes(1, "big")
-        if value <= 0xFFFF:
-            return b"\x19" + value.to_bytes(2, "big")
-        if value <= 0xFFFFFFFF:
-            return b"\x1a" + value.to_bytes(4, "big")
-        return b"\x1b" + value.to_bytes(8, "big")
+        return head(0, value)
     if isinstance(value, bytes):
         return head(2, len(value)) + value
     if isinstance(value, list):
@@ -38,18 +35,6 @@ def cbor(value: object) -> bytes:
     if isinstance(value, dict):
         return head(5, len(value)) + b"".join(cbor(key) + cbor(item) for key, item in sorted(value.items()))
     raise TypeError(type(value))
-
-
-def head(major: int, length: int) -> bytes:
-    if length < 24:
-        return bytes([(major << 5) | length])
-    if length <= 0xFF:
-        return bytes([(major << 5) | 24, length])
-    if length <= 0xFFFF:
-        return bytes([(major << 5) | 25]) + length.to_bytes(2, "big")
-    if length <= 0xFFFFFFFF:
-        return bytes([(major << 5) | 26]) + length.to_bytes(4, "big")
-    return bytes([(major << 5) | 27]) + length.to_bytes(8, "big")
 
 
 def role_credential(seed: int = 1) -> dict[int, object]:

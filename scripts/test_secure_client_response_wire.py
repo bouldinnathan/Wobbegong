@@ -5,24 +5,20 @@ import io
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from scripts import validate_secure_client_response_wire as wire
+from scripts.cbor_fixtures import head
 
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = b"\x51" * 16
-
-
-def head(major: int, value: int) -> bytes:
-    prefix = major << 5
-    if value < 24: return bytes((prefix | value,))
-    if value <= 0xff: return bytes((prefix | 24, value))
-    if value <= 0xffff: return bytes((prefix | 25,)) + value.to_bytes(2, "big")
-    if value <= 0xffffffff: return bytes((prefix | 26,)) + value.to_bytes(4, "big")
-    return bytes((prefix | 27,)) + value.to_bytes(8, "big")
 
 
 def uint(value: int) -> bytes: return head(0, value)

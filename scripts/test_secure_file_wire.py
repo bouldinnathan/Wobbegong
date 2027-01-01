@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from scripts import validate_secure_file_wire as wire
+from scripts.cbor_fixtures import head
 
 
 def registry_fields(schemas: list[dict]) -> dict:
@@ -15,18 +20,6 @@ def registry_fields(schemas: list[dict]) -> dict:
         "independent_security_review_complete": False,
         "wire_profiles": [{"id": 8, "name": "file-hpke-base-x25519-hkdf-sha256-aes128gcm", "status": "foundation"}],
     }
-
-
-def head(major: int, value: int) -> bytes:
-    if value < 24:
-        return bytes([(major << 5) | value])
-    if value <= 0xFF:
-        return bytes([(major << 5) | 24, value])
-    if value <= 0xFFFF:
-        return bytes([(major << 5) | 25]) + value.to_bytes(2, "big")
-    if value <= 0xFFFFFFFF:
-        return bytes([(major << 5) | 26]) + value.to_bytes(4, "big")
-    return bytes([(major << 5) | 27]) + value.to_bytes(8, "big")
 
 
 def cbor(value: object) -> bytes:

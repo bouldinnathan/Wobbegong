@@ -6,14 +6,19 @@ import contextlib
 import copy
 import io
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from scripts import validate_device_bound_identity_wire as oracle
 from scripts import validate_secure_identity_wire as legacy
-from scripts.test_secure_identity_wire import cbor, genesis, head, role_credential
+from scripts.cbor_fixtures import head
+from scripts.test_secure_identity_wire import cbor, genesis, role_credential
 
 
 def transition(predecessor: int = 1, *, enroll: bool = False) -> dict:

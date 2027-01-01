@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.cbor_fixtures import head
 from scripts.validate_secure_recovery_wire import (
     CHUNK_PLAINTEXT,
     EXPECTED_CDDL,
@@ -12,18 +17,6 @@ from scripts.validate_secure_recovery_wire import (
     validate,
     validate_bytes,
 )
-
-
-def head(major: int, length: int) -> bytes:
-    if length < 24:
-        return bytes([(major << 5) | length])
-    if length <= 0xFF:
-        return bytes([(major << 5) | 24, length])
-    if length <= 0xFFFF:
-        return bytes([(major << 5) | 25]) + length.to_bytes(2, "big")
-    if length <= 0xFFFFFFFF:
-        return bytes([(major << 5) | 26]) + length.to_bytes(4, "big")
-    return bytes([(major << 5) | 27]) + length.to_bytes(8, "big")
 
 
 def cbor(value: object) -> bytes:

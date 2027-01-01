@@ -1,24 +1,17 @@
 from __future__ import annotations
 
-import unittest
 import json
 import shutil
+import sys
 import tempfile
+import unittest
 from pathlib import Path
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.cbor_fixtures import head
 from scripts.validate_secure_endpoint_wire import FlatReader, validate, validate_bytes
-
-
-def head(major: int, length: int) -> bytes:
-    if length < 24:
-        return bytes([(major << 5) | length])
-    if length <= 255:
-        return bytes([(major << 5) | 24, length])
-    if length <= 65535:
-        return bytes([(major << 5) | 25]) + length.to_bytes(2, "big")
-    if length <= 4294967295:
-        return bytes([(major << 5) | 26]) + length.to_bytes(4, "big")
-    return bytes([(major << 5) | 27]) + length.to_bytes(8, "big")
 
 
 def cbor(value: object) -> bytes:

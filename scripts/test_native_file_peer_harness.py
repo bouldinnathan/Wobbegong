@@ -4,24 +4,17 @@ import contextlib
 import io
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from scripts import run_native_file_peer_tests as harness
-
-
-def head(major: int, value: int) -> bytes:
-    if value < 24:
-        return bytes([(major << 5) | value])
-    if value <= 0xff:
-        return bytes([(major << 5) | 24, value])
-    if value <= 0xffff:
-        return bytes([(major << 5) | 25]) + value.to_bytes(2, "big")
-    if value <= 0xffffffff:
-        return bytes([(major << 5) | 26]) + value.to_bytes(4, "big")
-    return bytes([(major << 5) | 27]) + value.to_bytes(8, "big")
+from scripts.cbor_fixtures import head
 
 
 def bstr(value: bytes) -> bytes:

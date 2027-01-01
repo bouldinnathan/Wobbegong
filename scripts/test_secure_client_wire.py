@@ -6,30 +6,22 @@ import io
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import tomllib
 from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from scripts import validate_secure_client_wire as wire
+from scripts.cbor_fixtures import head
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_ROOT = ROOT / "docs" / "schemas" / "secure-client-v1"
-
-
-def head(major: int, value: int) -> bytes:
-    prefix = major << 5
-    if value < 24:
-        return bytes((prefix | value,))
-    if value <= 0xFF:
-        return bytes((prefix | 24, value))
-    if value <= 0xFFFF:
-        return bytes((prefix | 25,)) + value.to_bytes(2, "big")
-    if value <= 0xFFFFFFFF:
-        return bytes((prefix | 26,)) + value.to_bytes(4, "big")
-    return bytes((prefix | 27,)) + value.to_bytes(8, "big")
 
 
 def uint(value: int) -> bytes:
