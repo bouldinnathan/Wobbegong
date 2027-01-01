@@ -33532,11 +33532,12 @@
       const hidden = el("vault-updates-review").classList.contains("hidden");
       if (button === el("vault-updates")) return setUpdateReview(hidden);
       if (hidden) return;
-      setUpdateReview(false);
       if (button === el("vault-updates-check")) {
+        showSettingsPage("account");
         const field = el("modal-unlock-passphrase");
         return (field.disabled ? el("vault-updates") : field).focus();
       }
+      setUpdateReview(false);
       el("vault-updates").focus();
       if (button !== el("vault-updates-continue")) return;
     }

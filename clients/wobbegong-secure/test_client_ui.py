@@ -23054,11 +23054,18 @@ if (process.argv.includes("--android-wifi")) {
   if (!hidden("vault-updates-review") || document.activeElement !== byId.get("vault-updates") || urls.length) {
     throw new Error("Cancel must return to the open vault without launching updates");
   }
+  await byId.get("modal-backdrop").click();
+  phoneMediaQuery.matches = true;
+  await byId.get("btn-footer-vault").click();
+  const settings = byId.get("modal-vault");
+  if (!settings.classList.contains("settings-home")) throw new Error("The phone gear must open Settings home");
   await updateTap("vault-updates");
   await updateTap("vault-updates-check");
-  if (!hidden("vault-updates-review") || document.activeElement !== field || urls.length) {
-    throw new Error("Check passphrase must stay in the open vault");
+  if (settings.classList.contains("settings-home") || hidden("settings-account") ||
+      !hidden("vault-updates-review") || document.activeElement !== field || urls.length) {
+    throw new Error("Check passphrase must reveal Account and focus the field without leaving the vault");
   }
+  phoneMediaQuery.matches = false;
   for (const [guess, expected] of [["wrong", "still open"], ["fixture", "verified"]]) {
     field.value = guess;
     await byId.get("vault-passphrase-form").dispatch("submit");
