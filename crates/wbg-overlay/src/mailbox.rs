@@ -585,7 +585,7 @@ impl TunnelMailboxStore {
                 .map_err(|_| OverlayError::Transport("mailbox file read failed"))?;
             // Count each incomplete file once, before compaction. Fully parsed
             // frames still count as validated if they later expire or are evicted.
-            if validated_bytes < file_bytes {
+            if frames.is_empty() || validated_bytes != file_bytes {
                 self.incomplete_queues_at_startup += 1;
             }
             for env in frames {
@@ -955,6 +955,13 @@ fn mailbox_activity_never_collects_or_refreshes_queued_frames() {
     let mut recovered = open();
     assert_eq!(recovered.activity_waiting(&target), Some(true));
     assert_eq!(recovered.acknowledge_through(&target, u64::MAX), 1);
+    assert_eq!(recovered.activity_waiting(&target), None);
+    drop(recovered);
+
+    // An empty queue file can be the only evidence of a truncated restore.
+    fs::write(&file, []).unwrap();
+    let recovered = open();
+    assert_eq!(recovered.incomplete_queues_at_startup, 1);
     assert_eq!(recovered.activity_waiting(&target), None);
 }
 
