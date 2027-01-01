@@ -25,6 +25,32 @@ and `./watch_coverage --plan` for this file. Mark a verified
 result with `./watch_coverage --check DAY-01`. See the
 [tracker guide](PROJECT_TRACKER.md) for implementation, publication and blockers.
 
+### Proposed v0.1.7 UI update
+
+**Make everyday chat easier on a phone and desktop.** A new user should
+be able to find a friend, read and send messages, and return to a draft
+without opening technical panels. Start with the shared interface in
+v0.1.6. Keep its folded long messages, full-text copy and package-only updates.
+
+Run `./watch-coverage --list V017` for the related roadmap items in this
+order. Some items also cover longer-term work. Keep those open until
+their full criteria are met.
+
+| Priority | What users should see |
+| --- | --- |
+| 1. Chat and Settings · EXT-08 | [Simple by default](#a-simpler-chat-screen-and-updates), one Settings gear, one Add contact action and an optional Advanced view. Put diagnostics away. Keep identity changes, failed sends and Stop sharing visible. |
+| 2. Phone layout · DAY-13 | [One pane on phones](#responsive-chat-and-settings), grouped messages, readable text and a composer above the keyboard. Preserve drafts and reading position on rotation, resize and Back. |
+| 3. Privacy · MEDIA-18, MEDIA-19, EXT-12 | Switch [Low, Medium, High or Paranoid](#four-embed-privacy-levels) independently of the layout. Offer [Custom](#custom-privacy-settings) for individual choices. High, the proposed default, automatically shows only authorized previews already on the device or Wobbegong. Paranoid waits for a tap even for cached previews. Only offer choices the app enforces. |
+| 4. Reading and links · DAY-11, DAY-12 | Render Markdown safely, preserve exact source for copying and open chosen links in the default browser without losing the conversation. |
+| 5. Updates · EXT-08 | Show the installed version, one relevant action at a time and a clear result in Settings. Keep updates limited to Wobbegong. Use system authorization when needed and retain the manual fallback until the native updater works. |
+
+**Separate follow-ups.** Keep the larger media work visible under MEDIA-16
+and MEDIA-17. Move policy links into Privacy and first-use disclosure where
+permitted, then offer inline YouTube playback and opt-in watch parties.
+Clearing stopped shares on both devices (MEDIA-06) and the independent
+call review (REL-04) remain separate checks. The shared UI can improve
+before the full native client and terminal-free updater are ready.
+
 ### Active blockers
 
 Run `./watch-coverage --blockers` to see each request and what it enables.
@@ -220,6 +246,7 @@ verified work in this plan, never elapsed effort or security assurance.
 | LINUX | Linux install and update | REL-21 REL-13 REL-14 REL-15 REL-16 REL-18 REL-20 |
 | DAILY | Daily usability | REL-21 DAY-01 DAY-09 DAY-13 DAY-02 DAY-03 REL-05 DAY-04 DAY-11 DAY-12 REL-06 NET-11 DAY-05 MOB-02 MOB-07 DAY-06 REL-03 |
 | UI | Layout and privacy | EXT-08 DAY-13 MEDIA-18 MEDIA-19 EXT-12 |
+| V017 | v0.1.7 UI priorities | UI DAY-11 DAY-12 |
 | RELEASE | Linux release v0.1.2 | DAY-01 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 REL-01 REL-02 REL-04 REL-09 REL-17 NET-02 NET-08 DAY-07 DAY-08 MEDIA-06 REL-16 REL-19 |
 | NETWORK | Networking | ROUTING NET |
 | MOBILE | Android app and GrapheneOS testing | MOB-07 MOB-02 DAY-13 MOB |
