@@ -176,7 +176,7 @@ def check_login_page(process, log_path, description, issue_code=None, *, expecte
             headers = {"Cookie": cookie.split(";", 1)[0], "X-Wbg-Ui-Session": proof[1].decode("ascii")}
             connection.request("GET", "/", headers=headers)
             response = connection.getresponse()
-        if response.status != 200 or b"Wobbegong Secure" not in response.read(4096):
+        if response.status != 200 or b'id="security-ribbon"' not in response.read(4096):
             raise RuntimeError(f"{description} did not serve its login page")
         if expected_build:
             response.read()
