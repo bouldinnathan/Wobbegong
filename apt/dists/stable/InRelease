@@ -8,15 +8,15 @@ Codename: stable
 Architectures: amd64
 Components: main
 Acquire-By-Hash: yes
-Date: Mon, 28 Dec 2026 20:49:21 GMT
+Date: Fri, 01 Jan 2027 07:18:08 GMT
 SHA256:
- 589543b7f3ad908742c279bef050c118af8e4138e5b1461d723aa9624a34927e 496 main/binary-amd64/Packages
- 81aaf8baf3c51bb532ec85e784eacf91b873a69a13586b7df5017a6e919e7d2e 356 main/binary-amd64/Packages.gz
+ 573f9cd391c4fe64c62c9483da9e27cb55155b43f07bc61c5abbdaeb3f475c1b 496 main/binary-amd64/Packages
+ 2951a878d5952e7091f5f203505c66e4e12375b4512fcf52942fb3846ad24293 356 main/binary-amd64/Packages.gz
 
 -----BEGIN PGP SIGNATURE-----
 
-iHUEARYIAB0WIQRvutLH1X77f0ftzAhmztmH60HSUgUCazLLUQAKCRBmztmH60HS
-Uq/1AQC/5K8vI7SMDJ0RBbLNVuolhw/4In/zZt4mlc6BPdMX5gD/a2ZEk4mZ+hsd
-HBSpDusFw6xnuWe1mfAchw2gF4ilOAQ=
-=WRjg
+iHUEARYIAB0WIQRvutLH1X77f0ftzAhmztmH60HSUgUCazdTMAAKCRBmztmH60HS
+UuD/AP0QlD8aWes7mqGcZ+8mOvlv97SQSB9mDRk8o/aZn1hsHAD9He8JYQWhuivN
+iFHP1IJts5tIA4OdfHRaD5aqQCWFkgg=
+=ui4U
 -----END PGP SIGNATURE-----
