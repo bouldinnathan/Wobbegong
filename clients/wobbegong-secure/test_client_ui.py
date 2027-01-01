@@ -19908,9 +19908,11 @@ class WobbegongSecureClientTests(unittest.TestCase):
         checks = []
         launches = []
         pending_checks = []
+        outcome = "withdrawn"
 
         def status(route):
             payload = route.fetch().json()
+            payload["build_version"] = "0.1.9"
             if installation:
                 payload["linux_update_installation"] = installation
             payload["paired_browser"] = True
@@ -19923,8 +19925,13 @@ class WobbegongSecureClientTests(unittest.TestCase):
             if len(checks) == 1:
                 pending_checks.append(route)
                 return
-            result = "withdrawn" if len(checks) == 2 else "available"
-            route.fulfill(json={"state": result, "message": "Test " + result})
+            installed = "0.1.9-1"
+            offer = {"withdrawn": None, "current": installed}.get(outcome, "0.1.10-1")
+            route.fulfill(json={
+                "state": outcome, "message": "Test " + outcome,
+                "installed": installed, "offered": offer,
+                "checked_at": 1800000000, "valid_until": 1800000300,
+            })
 
         def open_terminal(route):
             launches.append((route.request.method, route.request.post_data_json))
@@ -19951,11 +19958,18 @@ class WobbegongSecureClientTests(unittest.TestCase):
             }"""))
             update.click()
             copy = page.locator("#vault-update-copy")
-            now = page.get_by_role("button", name="Update Wobbegong only", exact=True)
-            expect(now).to_be_visible()
-            expect(page.locator("#vault-update-steps")).to_contain_text("Other packages and your update schedule stay unchanged")
-            expect(page.locator("#vault-update-steps")).to_contain_text("administrator password")
-            now.evaluate("button => button.click()")
+            primary_copy = page.locator("#vault-update-primary-copy")
+            manual = page.locator("#vault-update-details summary")
+            check_button = page.locator("#vault-update-check")
+            now = page.locator("#vault-update-now")
+            result = page.locator("#vault-update-result")
+            feedback = page.locator("#vault-update-terminal-status")
+            expect(page.locator("#vault-update-running")).to_have_text("Running 0.1.9")
+            expect(check_button).to_have_text("Check for updates")
+            expect(now).to_be_hidden()
+            expect(copy).to_be_hidden()
+            check_button.evaluate("button => button.click()")
+            manual.click()
             copy.click()
             command = page.evaluate("window.copied")
             self.assertTrue(command.endswith('&& sh "$wbg_install" --update-only)'))
@@ -19964,47 +19978,74 @@ class WobbegongSecureClientTests(unittest.TestCase):
             self.assertEqual(page.locator("#vault-update-command").input_value(), command)
             self.assertEqual(checks, [])
             self.assertEqual(launches, [])
-            check_button = page.locator("#vault-update-check")
             with page.expect_request("**/api/v1/updates/check"):
                 check_button.click()
             expect(now).to_be_hidden()
-            pending_checks.pop().fulfill(json={"state": "unavailable", "message": "Test unavailable"})
-            expect(page.locator("#vault-update-result")).to_have_text("Test unavailable")
-            expect(copy).to_be_visible()
-            now.click()
-            feedback = page.locator("#vault-update-terminal-status")
-            expect(feedback).to_contain_text("copy the update command")
+            expect(copy).to_be_hidden()
+            pending_checks.pop().fulfill(json={"state": "unavailable"})
+            expect(check_button).to_have_text("Retry")
+            manual.click()
             expect(copy).to_be_visible()
             check_button.click()
-            expect(page.locator("#vault-update-result")).to_have_text("Test withdrawn")
-            expect(copy).to_be_hidden()
+            expect(result).to_contain_text("Updates paused")
+            expect(manual).to_be_hidden()
             expect(now).to_be_hidden()
             update.click()
             update.click()
-            expect(copy).to_be_hidden()
+            expect(manual).to_be_hidden()
+            self.assertEqual(len(checks), 2)
+            outcome = "unverified"
             check_button.click()
-            expect(page.locator("#vault-update-result")).to_have_text("Test available")
+            expect(result).to_contain_text("Could not verify")
+            expect(manual).to_be_hidden()
+            outcome = "current"
+            check_button.click()
+            expect(result).to_have_text("Wobbegong is up to date.")
+            expect(now).to_be_hidden()
+            outcome = "available"
+            check_button.click()
+            expect(now).to_be_visible()
+            expect(page.locator("#vault-update-installed")).to_have_text("0.1.9-1")
+            expect(page.locator("#vault-update-offered")).to_have_text("0.1.10-1")
+            expect(page.locator("#vault-update-steps")).to_contain_text("Other packages and your update schedule stay unchanged")
+            expect(page.locator("#vault-update-steps")).to_contain_text("administrator password")
+            now.evaluate("button => button.click()")
+            self.assertEqual(launches, [])
+            # A stale review cannot open a terminal. Reopening does not fetch anything.
+            update.click()
+            page.evaluate("() => { const now = Date.now; Date.now = () => now() + 301000; }")
+            update.click()
+            expect(now).to_be_hidden()
+            expect(check_button).to_have_text("Check for updates")
+            self.assertEqual(len(checks), 5)
+            check_button.click()
+            now.click()
+            expect(feedback).to_contain_text("copy the update command")
             expect(copy).to_be_visible()
-            self.assertEqual(checks, [("POST", {})] * 3)
+            check_button.click()
             now.click()
             expect(feedback).to_contain_text("Follow the prompts in the terminal")
-            expect(now).to_be_disabled()
-            expect(copy).to_be_visible()
+            expect(now).to_be_hidden()
             self.assertEqual(launches, [("POST", {})] * 2)
+            self.assertEqual(checks, [("POST", {})] * 7)
 
             desktop_terminal = False
             page.reload()
             page.locator("#btn-footer-vault").click()
             update.click()
+            check_button.click()
+            expect(primary_copy).to_be_visible()
             expect(now).to_be_hidden()
-            expect(copy).to_be_visible()
+            primary_copy.click()
+            self.assertEqual(page.evaluate("window.copied"), command)
             desktop_terminal = True
             installation = "portable"
             page.reload()
             page.locator("#btn-footer-vault").click()
             update.click()
             expect(now).to_be_hidden()
-            copy.click()
+            check_button.click()
+            primary_copy.click()
             self.assertEqual(page.evaluate("window.copied"), command.replace("--update-only", "--portable stable"))
             installation = "unknown"
             page.reload()
@@ -20013,7 +20054,7 @@ class WobbegongSecureClientTests(unittest.TestCase):
             expect(copy).to_be_hidden()
             expect(check_button).to_be_hidden()
             page.locator("#vault-update-installation").select_option("package")
-            expect(copy).to_be_visible()
+            expect(primary_copy).to_be_visible()
             expect(now).to_be_hidden()
             self.assertEqual(launches, [("POST", {})] * 2)
             installation = None

@@ -7,7 +7,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustix::process::{Pid, Signal, kill_process_group};
 use serde_json::{Value, json};
@@ -16,6 +17,22 @@ use tokio::sync::{Semaphore, oneshot};
 const INSTALLER: &str =
     include_str!("../../../packaging/wobbegong-secure-linux/install-release.sh");
 static CHECK_SLOT: Semaphore = Semaphore::const_new(1);
+const FRESH_SECONDS: u64 = 300;
+
+// Only the fixed local terminal can consume this hint. No revision, path or
+// command comes from a browser. A later check invalidates the previous offer.
+static REVIEW: Mutex<Option<Review>> = Mutex::new(None);
+
+struct Review {
+    installed: String,
+    offered: String,
+    until: u64,
+    checked: Instant,
+}
+
+fn now() -> Option<u64> {
+    Some(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs())
+}
 
 pub(crate) fn desktop_terminal() -> Option<(&'static str, &'static str)> {
     if std::env::current_exe().ok()?.as_path() != Path::new("/usr/bin/wobbegong")
@@ -55,9 +72,26 @@ pub(crate) fn open_terminal() -> bool {
     if previous.is_some_and(|last| last.elapsed() < Duration::from_secs(5)) {
         return false;
     }
+    let Ok(mut pending) = REVIEW.try_lock() else {
+        return false;
+    };
+    let Some(review) = pending.as_ref().filter(|r| {
+        r.checked.elapsed().as_secs() < FRESH_SECONDS && now().is_some_and(|t| t < r.until)
+    }) else {
+        return false;
+    };
     let mut command = Command::new(terminal);
     command
-        .args([separator, "/usr/bin/wbg", "updates", "install"])
+        .args([
+            separator,
+            "/usr/bin/wbg",
+            "updates",
+            "install",
+            "--reviewed",
+        ])
+        .arg(&review.installed)
+        .arg(&review.offered)
+        .arg(review.until.to_string())
         .env_clear()
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
         .current_dir("/")
@@ -85,6 +119,7 @@ pub(crate) fn open_terminal() -> bool {
     let Ok(mut terminal) = command.spawn() else {
         return false;
     };
+    *pending = None;
     *previous = Some(Instant::now());
     std::thread::spawn(move || {
         let _ = terminal.wait();
@@ -132,48 +167,79 @@ fn identify(exe: &Path, home: Option<&Path>) -> &'static str {
 }
 
 fn stable_release(name: &str) -> bool {
-    let Some((version, revision)) = name
-        .strip_prefix("release-")
-        .and_then(|v| v.split_once('-'))
-    else {
-        return false;
-    };
-    let number = |v: &str| {
-        (1..=6).contains(&v.len())
-            && v.bytes().all(|b| b.is_ascii_digit())
-            && (v == "0" || !v.starts_with('0'))
-    };
-    revision != "0"
-        && number(revision)
-        && version.split('.').count() == 3
-        && version.split('.').all(number)
+    name.strip_prefix("release-").and_then(revision).is_some()
+}
+
+fn revision(text: &str) -> Option<[u32; 4]> {
+    let (version, release) = text.split_once('-')?;
+    let mut numbers = version.split('.').chain([release]);
+    let mut parsed = [0; 4];
+    for value in &mut parsed {
+        let number = numbers.next()?;
+        if !(1..=6).contains(&number.len())
+            || !number.bytes().all(|b| b.is_ascii_digit())
+            || (number.starts_with('0') && number.len() > 1)
+        {
+            return None;
+        }
+        *value = number.parse().ok()?;
+    }
+    (numbers.next().is_none() && parsed[3] != 0).then_some(parsed)
 }
 
 fn report(code: Option<i32>, output: &[u8]) -> Value {
-    let (state, message) = match (code, output) {
-        (Some(0), b"current\n") => (
+    let Some(body) = output.strip_prefix(b"checking\n") else {
+        return json!({"state":"unavailable","message":"Could not reach the update service. Check your connection and try again."});
+    };
+    checked_report(code, body, now()).unwrap_or_else(|| {
+        json!({"state":"unverified","message":"Could not verify the signed update notice. Check the clock and try again."})
+    })
+}
+
+fn checked_report(code: Option<i32>, output: &[u8], time: Option<u64>) -> Option<Value> {
+    let checked_at = time?;
+    let line = std::str::from_utf8(output).ok()?.strip_suffix('\n')?;
+    let mut parts = line.split(' ');
+    let outcome = parts.next()?;
+    let installed = parts.next()?;
+    let local = revision(installed)?;
+    let offer = parts.next()?;
+    let expiry = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() || expiry <= checked_at {
+        return None;
+    }
+    let offered = if offer == "-" {
+        None
+    } else {
+        Some(revision(offer)?)
+    };
+    let (state, message) = match (code?, outcome) {
+        (0, "current") if offered == Some(local) => (
             "current",
             "Your installed version matches the signed release.",
         ),
-        (Some(0), b"newer\n") => (
+        (0, "newer") if offered.is_some_and(|r| r < local) => (
             "newer",
             "Your installed version is newer than the signed release. Keep your newer version.",
         ),
-        (Some(2), b"available\n") => ("available", "A newer signed release is available."),
-        (Some(3), b"withdrawn-update\n") => (
+        (2, "available") if offered.is_some_and(|r| r > local) => {
+            ("available", "A newer signed release is available.")
+        }
+        (3, "withdrawn-update") if offered.is_some_and(|r| r > local) => (
             "available",
             "The publisher withdrew your installed version. Keep your data and update to the newer signed release before restarting.",
         ),
-        (Some(3), b"withdrawn\n") => (
+        (3, "withdrawn") if offered.is_none() => (
             "withdrawn",
             "The publisher paused updates or withdrew your installed version. Keep your data and read the publisher’s notice before restarting.",
         ),
-        _ => (
-            "unavailable",
-            "Could not verify the update notice. Check your connection and installation, then try again.",
-        ),
+        _ => return None,
     };
-    json!({ "state": state, "message": message })
+    Some(json!({
+        "state": state, "message": message, "installed": installed,
+        "offered": offered.map(|_| offer), "checked_at": checked_at,
+        "valid_until": expiry.min(checked_at.saturating_add(FRESH_SECONDS))
+    }))
 }
 
 pub(crate) async fn check() -> crate::Result<Value> {
@@ -182,14 +248,29 @@ pub(crate) async fn check() -> crate::Result<Value> {
             json!({"state":"unavailable", "message":"An update check is already running. Try again shortly."}),
         );
     };
+    if let Ok(mut pending) = REVIEW.lock() {
+        *pending = None;
+    }
     let (tx, rx) = oneshot::channel();
     tokio::task::spawn_blocking(move || {
-        let _permit = permit;
         let result = run_check(|| tx.is_closed());
-        let _ = tx.send(result);
+        let _ = tx.send((result, permit));
     });
     match tokio::time::timeout(Duration::from_secs(44), rx).await {
-        Ok(Ok(Some(result))) => Ok(result),
+        Ok(Ok((Some(result), _permit))) => {
+            if result["state"] == "available"
+                && installation() == "package"
+                && let Ok(mut pending) = REVIEW.lock()
+            {
+                *pending = Some(Review {
+                    installed: result["installed"].as_str().unwrap_or_default().to_owned(),
+                    offered: result["offered"].as_str().unwrap_or_default().to_owned(),
+                    until: result["valid_until"].as_u64().unwrap_or_default(),
+                    checked: Instant::now(),
+                });
+            }
+            Ok(result)
+        }
         _ => Ok(report(None, &[])),
     }
 }
@@ -212,7 +293,7 @@ fn run_check(cancelled: impl Fn() -> bool) -> Option<Value> {
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
         .env("LC_ALL", "C")
         .env("HOME", home)
-        .env("WBG_UPDATE_CHECK_FORMAT", "state")
+        .env("WBG_UPDATE_CHECK_FORMAT", "state-v2")
         .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -236,7 +317,7 @@ fn run_check(cancelled: impl Fn() -> bool) -> Option<Value> {
                 let pipe = child.stdout.take()?;
                 rustix::fs::fcntl_setfl(&pipe, rustix::fs::OFlags::NONBLOCK).ok()?;
                 let mut output = Vec::new();
-                pipe.take(32).read_to_end(&mut output).ok()?;
+                pipe.take(129).read_to_end(&mut output).ok()?;
                 return Some(report(status.code(), &output));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(80)),
@@ -286,21 +367,38 @@ mod tests {
         assert!(empty_request(b"{}"));
         assert!(!empty_request(br#"{"command":"--desktop"}"#));
         assert!(!empty_request(b"[]"));
-        for (code, name) in [
-            (0, "current"),
-            (0, "newer"),
-            (2, "available"),
-            (3, "withdrawn"),
+        for (code, name, offer) in [
+            (0, "current", "0.1.9-1"),
+            (0, "newer", "0.1.8-2"),
+            (2, "available", "0.1.10-1"),
+            (3, "withdrawn", "-"),
         ] {
-            assert_eq!(
-                report(Some(code), format!("{name}\n").as_bytes())["state"],
-                name
-            );
+            let body = format!("{name} 0.1.9-1 {offer} 500\n");
+            let result = checked_report(Some(code), body.as_bytes(), Some(100)).unwrap();
+            assert_eq!(result["state"], name);
+            assert_eq!(result["installed"], "0.1.9-1");
+            assert_eq!(result["offered"].as_str(), (offer != "-").then_some(offer));
+            assert_eq!(result["valid_until"], 400);
         }
-        let correction = report(Some(3), b"withdrawn-update\n");
+        let correction = checked_report(
+            Some(3),
+            b"withdrawn-update 0.1.9-1 0.1.10-1 125\n",
+            Some(100),
+        )
+        .unwrap();
         assert_eq!(correction["state"], "available");
         assert!(correction["message"].as_str().unwrap().contains("withdrew"));
+        assert_eq!(correction["valid_until"], 125);
+        for body in [
+            "available 0.1.9-1 0.1.10-1 100\n",
+            "available 0.1.9-1 0.1.8-1 500\n",
+            "current 0.1.9-1 0.1.9-1 500\n",
+            "available 0.1.9-1 0.01.10-1 500\n",
+            "available 0.1.9-1 0.1.10-1 500\nextra\n",
+        ] {
+            assert!(checked_report(Some(2), body.as_bytes(), Some(100)).is_none());
+        }
         assert_eq!(report(Some(1), b"current\n")["state"], "unavailable");
-        assert_eq!(report(Some(0), b"current\nother\n"), report(None, &[]));
+        assert_eq!(report(Some(1), b"checking\n")["state"], "unverified");
     }
 }

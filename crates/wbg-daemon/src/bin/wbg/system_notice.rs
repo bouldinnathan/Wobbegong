@@ -11,7 +11,7 @@ const RECORD: &str = "native-stable-x86_64-6FBAD2C7D57EFB7F47EDCC0866CED987EB41D
 pub(super) const WITHDRAWN: &str = "The publisher has withdrawn this system package revision. Keep your data, check the security advisory and install a newer signed revision before restarting.";
 pub(super) const UNAVAILABLE: &str = "Cannot check saved system withdrawals. Wait for any installer or notice check to finish, then check the private installer state and package revision before retrying.";
 
-fn version(text: &str) -> Result<[u32; 4], &'static str> {
+pub(super) fn version(text: &str) -> Result<[u32; 4], &'static str> {
     let (build, release) = text.split_once('-').ok_or(UNAVAILABLE)?;
     let mut parts = build.split('.').chain([release]);
     let mut values = [0; 4];

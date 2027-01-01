@@ -1339,7 +1339,10 @@
         <div class="modal-body">
           <button type="button" class="settings-return" id="settings-back">‹ All settings</button>
         <section id="vault-linux-update" class="stack-form hidden" aria-labelledby="vault-update-title">
-          <h4 id="vault-update-title">Update Wobbegong</h4>
+          <div class="update-heading">
+            <h4 id="vault-update-title">Wobbegong</h4>
+            <span id="vault-update-running"></span>
+          </div>
           <div id="vault-update-choose" class="stack-form hidden">
             <label class="field-label" for="vault-update-installation">How was Wobbegong installed on the Linux host?</label>
             <select id="vault-update-installation" class="field-input">
@@ -1350,22 +1353,27 @@
             </select>
           </div>
           <div id="vault-update-checks" class="stack-form hidden">
-            <div class="inline-row">
-              <button type="button" id="vault-update-check" class="btn btn-sm btn-secondary" aria-describedby="vault-update-privacy">Check for updates</button>
-              <span id="vault-update-privacy" class="muted-note">This contacts GitHub from the computer running Wobbegong.</span>
+            <div id="vault-update-versions" class="hidden">
+              <div>Installed <strong id="vault-update-installed"></strong></div>
+              <div>Signed release <strong id="vault-update-offered"></strong></div>
             </div>
-            <p id="vault-update-result" role="status" class="muted-note"></p>
+            <p id="vault-update-result" role="status"></p>
+            <p id="vault-update-date" class="muted-note"></p>
           </div>
           <p id="vault-update-steps" class="muted-note"></p>
+          <p id="vault-update-terminal-status" role="status"></p>
+          <div id="vault-update-buttons" class="inline-row">
+            <button type="button" id="vault-update-now" class="btn btn-primary hidden" aria-describedby="vault-update-steps" disabled>Update Wobbegong</button>
+            <button type="button" id="vault-update-primary-copy" class="btn btn-primary hidden" aria-describedby="vault-update-steps">Copy update command</button>
+            <button type="button" id="vault-update-check" class="btn btn-primary" aria-describedby="vault-update-privacy">Check for updates</button>
+          </div>
+          <p id="vault-update-privacy" class="muted-note">Checking contacts GitHub from the computer running Wobbegong.</p>
           <div id="vault-update-action" class="stack-form hidden">
-            <div id="vault-update-buttons" class="inline-row">
-              <button type="button" id="vault-update-copy" class="btn btn-primary btn-sm">Copy update command</button>
-              <button type="button" id="vault-update-now" class="btn btn-primary btn-sm hidden" aria-describedby="vault-update-steps" disabled>Update Wobbegong only</button>
-            </div>
-            <p id="vault-update-terminal-status" class="muted-note" role="status"></p>
             <details id="vault-update-details">
-              <summary>Show command</summary>
+              <summary>Manual update</summary>
+              <p id="vault-update-manual-help" class="muted-note"></p>
               <textarea id="vault-update-command" class="field-textarea mono-sm" aria-label="Linux update command" readonly rows="4" spellcheck="false"></textarea>
+              <button type="button" id="vault-update-copy" class="btn btn-secondary btn-sm">Copy update command</button>
             </details>
           </div>
         </section>
