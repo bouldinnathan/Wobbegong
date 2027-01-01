@@ -4467,7 +4467,7 @@ before encoding. Transport congestion control remains under MEDIA-05.
   without interrupting anyone else. Each viewer loads their own official
   player. Verify with two devices and show **Open in browser** (DAY-12)
   and **Copy link** if embedding is unavailable.
-- [ ] MEDIA-18 Offer Low, Standard, High and Paranoid in Settings. Apply the selected level to previews in DMs, Spaces, threads and search without changing the layout.
+- [ ] MEDIA-18 Offer Low, Medium, High and Paranoid in Settings. Apply the selected level to previews in DMs, Spaces, threads and search without changing the layout.
 - [ ] MEDIA-19 Enforce High with authorized Wobbegong copies only and Paranoid with a per-item tap. Confirm that a cache miss, retry or watch party cannot bypass those choices.
 
 ### Four embed privacy levels
@@ -4478,12 +4478,47 @@ These levels govern previews of links, images, GIFs and videos. All four
 retain the same encryption, verification and access checks. A preview
 does not grant permission to save offline, redistribute or autoplay media.
 
-| Level | What may load automatically | When a tap is needed |
-| --- | --- | --- |
-| Low | Small, verified local or Wobbegong previews first. If absent, supported providers explicitly allowed across accepted chats | An unapproved provider or a provider that requires individual consent |
-| Standard | The same local and Wobbegong previews. External previews only for a provider explicitly allowed in that particular chat | Other external content. Offer **Load once** or **Always allow here** |
-| High | Verified previews already on this device or available to this conversation on Wobbegong | If absent, show **Load once from [site]**. Never contact the site automatically, even through another node |
-| Paranoid | Plain message text and a destination or filename already in the message. No embed, thumbnail, media decoding or availability check, even for a local copy | **Load from Wobbegong** for this item, or a separate **Load once from [site]** before any outside request |
+**Auto** applies only to small, verified previews in view. **Tap** means
+permission for this item only. **Blocked** means a tap cannot override the
+rule. Use the device copy first, then an authorized Wobbegong copy. Only
+consider an outside provider if neither has the preview and access is allowed.
+
+| What happens when you see a message | Low | Medium | High · default | Paranoid |
+| --- | --- | --- | --- | --- |
+| **Who can provide a preview automatically?** | Wobbegong and sites you approve across accepted chats | Wobbegong and sites you approve in this chat | This device and Wobbegong only | No source |
+| **Where does an outside approval apply?** | Selected site across accepted chats | Selected site in one chat | One item | One item |
+| **On this device** | | | | |
+| Read message text, filenames and displayed URLs | Visible | Visible | Visible | Visible |
+| Show a preview included in the encrypted message | Auto | Auto | Auto | Tap |
+| Look up or decode a cached image or GIF preview | Auto | Auto | Auto | Tap |
+| Display a saved video thumbnail | Auto | Auto | Auto | Tap |
+| **On the Wobbegong network** | | | | |
+| Ask an authorized node whether it has a copy | Auto | Auto | Auto | Tap |
+| Retrieve a verified preview from an authorized node | Auto | Auto | Auto | Tap |
+| Reuse a GIF already shared with this conversation | Auto | Auto | Auto | Tap |
+| Read a private copy without permission | Blocked | Blocked | Blocked | Blocked |
+| **When Wobbegong has no usable copy** | | | | |
+| Site approved across chats, no approval in this chat | Auto | Tap | Tap | Tap |
+| Site explicitly approved in this chat | Auto here | Auto here | Tap | Tap |
+| Supported site with no prior approval | Tap | Tap | Tap | Tap |
+| Contact another site after a redirect | Check that site’s grant | Check this chat’s grant | Separate tap | Separate tap |
+| Save permission for future previews | **Always allow this site** | **Always allow here** | Load once only | Load once only |
+| Use a relay to bypass a site restriction | Blocked | Blocked | Blocked | Blocked |
+| Load a blocked provider | Blocked | Blocked | Blocked | Blocked |
+| **Actions that stay under your control** | | | | |
+| Load the official YouTube player | Tap | Tap | Tap | Tap |
+| Start audio or video, or join synchronized playback | Tap | Tap | Tap | Tap |
+| Open an ordinary link in the default browser | Tap | Tap | Tap | Tap |
+| Download a large file or keep a copy offline | Tap | Tap | Tap | Tap |
+| Fetch previews for hidden chats or notifications | Blocked | Blocked | Blocked | Blocked |
+| Let another viewer authorize a provider for you | Blocked | Blocked | Blocked | Blocked |
+
+For a hidden preview, show a compact placeholder with the destination or
+filename already in the message. **Load from Wobbegong** checks the device
+and permitted nodes for that item. If no copy is available, leave the
+placeholder in place. **Load once from example.com** is a separate choice
+that names the actual destination. Never treat the first tap as permission
+to contact an outside site.
 
 1. Show the effective level in the gear menu. Explain which site would
    receive a request before granting access. Let users review or revoke
@@ -4510,7 +4545,9 @@ does not grant permission to save offline, redistribute or autoplay media.
 5. Check a local hit, an authorized network hit, a miss and a denied copy
    with a request log. High must make zero automatic requests to outside
    providers. Paranoid must make zero preview requests to any source before
-   a tap. Check that Standard grants stay in one chat and Low respects revocation.
+   a tap. Check that Medium grants stay in one chat and Low respects revocation.
+   Switch from Low to Medium and confirm a site approved across chats now
+   needs permission in each chat. Never widen a chat-only grant when switching back.
 
 **Exit** — Interrupted sessions recover, sharing ends visibly and recipients
 can see whether content is temporary, saved or provider-hosted.
