@@ -1,1 +1,1 @@
-{"architecture":"x86_64","channel":"stable","expires_at":1801398568,"issued_at":1798806568,"schema":"wobbegong-portable-v1","sha256":"4ce0ca74b48457e717628ca264bf8db733e49325a7a44d2ada621516f4174186","size":29232088,"version":"0.1.7-1"}
+{"architecture":"x86_64","channel":"stable","expires_at":1801408607,"issued_at":1798816607,"schema":"wobbegong-portable-v1","sha256":"ee791c87f69f9f51b3a8afa6b37b2bb5028a3c93155658671ae8377d609aa12b","size":29313004,"version":"0.1.8-1"}
