@@ -1887,6 +1887,32 @@ fn outbox_journal_retry_backoff_and_ack_lifecycle() {
 }
 
 #[test]
+fn outbox_block_holds_only_dm_delivery_until_unblocked() {
+    let vault = VaultDb::open_in_memory(b"blocked-outbox").unwrap();
+    populate_canary_vault(&vault);
+    let mut dm = vault.get_outbox_entry("outbox-1").unwrap().unwrap();
+    dm.next_retry_ms = 1;
+    dm.entry_id = "dm:one".into();
+    let deletion = OutboxEntry {
+        entry_id: "del:old:WBG0:bob_id".into(),
+        ..dm.clone()
+    };
+    let other = OutboxEntry {
+        entry_id: "dm:two".into(),
+        target_id: "WBG0:carol".into(),
+        ..dm.clone()
+    };
+    let entries = [dm, deletion, other];
+    for entry in &entries {
+        vault.enqueue_outbox(entry).unwrap();
+    }
+    vault.set_dm_blocked("WBG0:bob_id", true).unwrap();
+    assert_eq!(vault.due_outbox_entries(1).unwrap(), entries[1..]);
+    vault.set_dm_blocked("WBG0:bob_id", false).unwrap();
+    assert_eq!(vault.due_outbox_entries(1).unwrap(), entries);
+}
+
+#[test]
 fn dht_records_cache_survives_restart_and_enforces_monotonic_seq() {
     let dir = TempDir::new().expect("tempdir");
     let rec_hex = "ab".repeat(32);

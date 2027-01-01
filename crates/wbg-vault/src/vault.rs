@@ -6310,8 +6310,8 @@ impl VaultDb {
         Ok(())
     }
 
-    /// Returns all outbox entries whose `next_retry_ms <= now_ms`, ordered by
-    /// creation time and insertion order, even when retries had different delays.
+    /// Returns due entries in creation and insertion order. Blocking a contact
+    /// suspends DM delivery but leaves retractions and other traffic eligible.
     ///
     /// # Errors
     ///
@@ -6323,6 +6323,8 @@ impl VaultDb {
             "SELECT entry_id, target_id, packet_bytes, attempts, next_retry_ms, created_at_ms
              FROM outbox_journal
              WHERE next_retry_ms <= ?1
+               AND (entry_id NOT GLOB 'dm:*'
+                    OR target_id NOT IN (SELECT contact_id FROM blocked_dm_contacts))
              ORDER BY created_at_ms ASC, rowid ASC",
         )?;
         let rows = stmt.query_map(params![now_sql], read_outbox_tuple)?;
