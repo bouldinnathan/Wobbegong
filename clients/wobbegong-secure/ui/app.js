@@ -19515,6 +19515,7 @@
     state.activeChannelId = channelId;
     state.activeThreadRootId = null;
     renderComposeStaging();
+    renderTimeline(false, "Loading saved messages…");
     if (viewedScope()) {
       clearUnreadForScope(scopeKey("channel", channelId));
     }
@@ -19545,6 +19546,8 @@
     }
 
     await refreshChannelHistory(channelId).catch((err) => {
+      if (state.navMode !== "space" || state.activeChannelId !== channelId) return;
+      renderTimeline(false, "Could not open saved messages.");
       showToast("Failed loading channel messages: " + err.message, "error");
     });
   }
@@ -28325,7 +28328,7 @@
     replaceAround(card, replacement, cards);
   }
 
-  function renderTimeline(prepending = false) {
+  function renderTimeline(prepending = false, emptyText = "No messages yet.") {
     syncPreviewChat();
     if (state.videoExport && !state.videoExport.current()) cancelVideoExport();
     if (dmReport && !currentReportMessage(dmReport)) closeModals();
@@ -28342,10 +28345,10 @@
       history.deferredReceipts = null;
     }
     const view = scope ? JSON.stringify([scope.kind, scope.id, history?.anchor ?? null]) : "";
-    const sameView = scope?.kind === "dm" && timeline.dataset.view === view;
-    if (!sameView) clearDmSeedHints();
+    const sameView = timeline.dataset.view === view;
+    if (!sameView || scope?.kind !== "dm") clearDmSeedHints();
     dmSeedNotes.clear();
-    if (timeline.dataset.view !== view) {
+    if (!sameView) {
       cancelVideoExport();
       // Invalidate pending results too, even if the user later returns to this chat.
       state.relayRecoveryNotes = new Map();
@@ -28386,7 +28389,7 @@
 
     if (visibleMsgs.length === 0) {
       const empty = history?.loading ? "Loading saved messages…" :
-        history?.failed ? "Could not open saved messages." : "No messages yet.";
+        history?.failed ? "Could not open saved messages." : emptyText;
       timeline.replaceChildren(makeEl("div", "empty-timeline-card", empty));
       return;
     }

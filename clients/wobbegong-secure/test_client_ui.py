@@ -21511,6 +21511,7 @@ const savedDmSearches = [];
 const savedAttachmentSearches = [];
 let finishAttachmentSearch = null;
 let peerChannelMessage = null;
+let nextNotesHistory = null;
 let messageWriteAttempts = 0;
 let localDeleteAttempts = 0;
 const searchableFile = { filename: "ferry-route.pdf", mime: "application/pdf", total_bytes: 1024 };
@@ -22630,6 +22631,9 @@ globalThis.window = {
     if (path === "/api/v1/spaces" && init.method === "GET" && response.ok) {
       const snapshot = await response.json();
       return Response.json({ ...snapshot, invitations: pendingSpaces });
+    }
+    if (nextNotesHistory && path === "/api/v1/channels/joined-space-code-notes/messages") {
+      return nextNotesHistory;
     }
     if (peerChannelMessage && path.startsWith("/api/v1/channels/") && path.endsWith("/messages") && response.ok) {
       const history = await response.json();
@@ -30423,7 +30427,16 @@ if (!findNodes(channelTimeline, (node) => node.classList?.contains("msg-highligh
 }
 const joinedChannel = (name) => findNodes(byId.get("channels-list"), (node) =>
   node.tagName === "BUTTON" && collectText(node).includes(name))[0];
+let failNotes;
+nextNotesHistory = new Promise(resolve => { failNotes = resolve; });
 await joinedChannel("notes").click();
+if (!collectText(channelTimeline).includes("Loading saved messages") || messageCardById("member-moderation-sample")) {
+  throw new Error("Switching channels must remove the previous messages before history arrives");
+}
+failNotes(Response.json({ error: "history_unavailable" }, { status: 503 }));
+await waitForUi(() => collectText(channelTimeline).includes("Could not open saved messages"),
+  "Failed channel history must leave the new channel visible without the previous messages");
+nextNotesHistory = null;
 mainComposer.value = "Notes from fixture channel";
 await mainComposer.dispatch("input");
 await mainForm.dispatch("submit");
@@ -30432,6 +30445,14 @@ await joinedChannel("general").click();
 await waitForUi(() => !peerChannelMessage && messageCardById("member-moderation-sample") &&
   collectText(messageCardById("member-moderation-sample")).includes("New member text"),
   "Unconfirmed history must not replace the current signed text");
+channelTimeline.scrollTop = 20;
+fixtureEventStream.channelPost("joined-space-code-general", null, { message_id: "while-reading" });
+await waitForUi(() => messageCardById("while-reading"), "Expected a post while reading older messages");
+if (channelTimeline.scrollTop !== 20) throw new Error("A new channel post must preserve the reading position");
+channelTimeline.scrollTop = channelTimeline.scrollHeight - 1;
+fixtureEventStream.channelPost("joined-space-code-general", null, { message_id: "while-following" });
+await waitForUi(() => messageCardById("while-following"), "Expected a post at the bottom of the channel");
+if (channelTimeline.scrollTop !== channelTimeline.scrollHeight) throw new Error("At the bottom, follow new posts");
 await byId.get("btn-open-search").click();
 timelineSearch.value = "fixture channel";
 await timelineSearch.dispatch("input");
