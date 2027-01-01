@@ -27,6 +27,9 @@ result with `./watch_coverage --check DAY-01`. See the
 
 ### v0.1.7 UI update
 
+See the [platform build results](RELEASE_017.md) for signed Linux packages,
+private builds, the Windows fix and the two independent Apple deferrals.
+
 **Make everyday chat easier on a phone and desktop.** A new user should
 be able to find a friend, read and send messages, and return to a draft
 without opening technical panels. The [development preview](../DEVELOPMENT.md#try-the-development-build)
@@ -73,6 +76,8 @@ requests when resolved. Keep device addresses, codes and keys out of this table.
 
 | Task or release | Who | Blocker | What would unblock it |
 | --- | --- | --- | --- |
+| v0.1.7 | Owner | Select a Windows publisher and confirm distribution terms | The Windows x64 ZIP now builds. Confirm the signing environment and distribution terms, then check installation, update and recovery on Windows. This does not delay Linux. |
+| v0.1.7 | Engineering | Check the router image and Linux ARM64 archive on target hosts | On Docker or Podman, import the image and confirm the router keeps its identity across replacement. On ARM64 Linux with glibc 2.39 or later, check startup and upgrade with saved data. See [platform results](RELEASE_017.md). |
 | DAY-12 DAY-13 MOB-02 MOB-04 MOB-05 MOB-07 MOB-08 MEDIA-03 | Owner | Connect a physical Android test phone | A spare ARM64 Android phone can run the app checks now. Connect it by USB or wireless debugging and approve ADB on the phone for installation. Check the keyboard, rotation, Back, Settings, default browser handoff and returning to a draft. Other checks include linked messaging, reboot, Wi-Fi to cellular handoff, discovery, battery and thermal limits, video formats and hardware decoding. MOB-02 also needs a physical GrapheneOS phone. |
 | MOB-01 | Owner | Select the Android trial signer | Identify the authorized signing environment and the previous signed APK if one exists. Keep the keystore and passwords there. A test device alone cannot authorize a signed release. |
 | DAY-01 MEDIA-06 | Owner | Two Linux desktops with real screens | Make two Linux test computers available for menu launch, vault reopening and screen capture permission loss. A graphical Ubuntu VM can separately help with Firefox Snap pairing. |

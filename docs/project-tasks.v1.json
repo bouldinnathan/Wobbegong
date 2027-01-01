@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2027-01-01T11:15:39Z",
+  "updated_at": "2027-01-01T12:35:26Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "V017 · The 0.1.7 preview has Simple chat, responsive Settings, vault privacy profiles, Markdown, browser links and guided package updates. Stable Linux remains 0.1.6-1. Linked DMs worked in loopback with the original closed. Android Lab 131484b2687d recovered two private inboxes after expiry and restarts on stock Android 15 and passed on separate emulator hosts. Shared-host approval, physical ARM64, independent 24-hour delivery, Android signing and recovery remain open."
+      "note": "V017 · See docs/RELEASE_017.md. Signed Linux 0.1.7-1 staged. Windows x64 fixed and built. ARM64, router image, Home Assistant and unsigned Android builds remain private. Linked DMs worked with the original closed. Android Lab 131484b2687d recovered two private inboxes after expiry and restarts on Android 15 across emulator hosts. Shared-host approval, physical ARM64, independent 24-hour delivery, signing and recovery remain open."
     },
     {
       "id": "B-02",
