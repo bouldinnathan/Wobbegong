@@ -82,6 +82,7 @@ requests when resolved. Keep device addresses, codes and keys out of this table.
 
 | Task or release | Who | Blocker | What would unblock it |
 | --- | --- | --- | --- |
+| FIX-09 | Owner | Make the disposable Windows VM reachable | The guest was unreachable before SSH login. Start it and check its network connection, or authorize a check of the VM host and startup of the Windows guest. The installer check needs no signing credentials. |
 | FIX-09 | Engineering | Run the Windows installer fixture on a Windows runner | Select Windows in the test package workflow on a branch containing the change. The disposable fixture needs no signing credentials. |
 | FIX-10 | Engineering | Check mobile and Home Assistant startup on their target systems | Verify Check passphrase on a phone and interrupt a fresh local installation on a disposable Home Assistant Supervisor host. Retain the existing device and identity checks. |
 | v0.1.7 | Owner | Select a Windows publisher and confirm distribution terms | The Windows x64 ZIP now builds. Confirm the signing environment and distribution terms, then check installation, update and recovery on Windows. This does not delay Linux. |
