@@ -16,10 +16,18 @@ filter. Keep sensitive information out of commit messages. The command
 doesn't contact a remote, change task counts or establish release readiness.
 In a source archive or without a local `dev` branch, use `--once` instead.
 
-Use `./watch-coverage --list V015` for Linux publication and
-`./watch-coverage --list ROADMAP` for that release and the 54 outstanding
-items identified on December 28. The five SHIP steps cover different
-release outcomes. Update them in a separate command from other tasks
+Use `./watch-coverage --list UI` for the [Settings redesign](PROJECT_PLAN.md#a-simpler-chat-screen-and-updates),
+[responsive phone layout](PROJECT_PLAN.md#responsive-chat-and-settings)
+and [four embed privacy levels](PROJECT_PLAN.md#four-embed-privacy-levels).
+DAY-13 covers the layout and on-screen keyboard check. MEDIA-18 covers
+the controls. MEDIA-19 covers the separate work to enforce those choices
+when loading content. These three open tasks share the existing EXT-08
+design work and add no new milestone.
+
+Use `./watch-coverage --list V015` for Linux v0.1.5 publication and
+`./watch-coverage --list ROADMAP` for that release and subsequent work.
+The five SHIP steps cover different release outcomes. Update them
+in a separate command from other tasks
 so each edit changes one file atomically. Use `./watch_coverage --list ROUTING`
 for the three routing rounds.
 NET-19 through NET-23 cover two-router delivery. NET-28 checks the installed

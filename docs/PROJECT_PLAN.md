@@ -218,10 +218,11 @@ verified work in this plan, never elapsed effort or security assurance.
 | ROUTING | DM routing updates | NET-19 NET-20 NET-21 NET-22 NET-23 NET-28 NET-24 NET-25 NET-13 NET-14 NET-26 NET-27 NET-16 NET-17 NET-18 NET-10 NET-07 NET-12 |
 | PATCH | Linux v0.1.3 trial | NET-19 NET-20 NET-21 NET-22 NET-23 NET-28 NET-25 DAY-09 NET-01 NET-06 REL-07 REL-08 REL-10 REL-11 REL-12 REL-20 |
 | LINUX | Linux install and update | REL-21 REL-13 REL-14 REL-15 REL-16 REL-18 REL-20 |
-| DAILY | Daily usability | REL-21 DAY-01 DAY-09 DAY-02 DAY-03 REL-05 DAY-04 DAY-11 DAY-12 REL-06 NET-11 DAY-05 MOB-02 MOB-07 DAY-06 REL-03 |
+| DAILY | Daily usability | REL-21 DAY-01 DAY-09 DAY-13 DAY-02 DAY-03 REL-05 DAY-04 DAY-11 DAY-12 REL-06 NET-11 DAY-05 MOB-02 MOB-07 DAY-06 REL-03 |
+| UI | Layout and embed privacy | EXT-08 DAY-13 MEDIA-18 MEDIA-19 |
 | RELEASE | Linux release v0.1.2 | DAY-01 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 REL-01 REL-02 REL-04 REL-09 REL-17 NET-02 NET-08 DAY-07 DAY-08 MEDIA-06 REL-16 REL-19 |
 | NETWORK | Networking | ROUTING NET |
-| MOBILE | Android app and GrapheneOS testing | MOB-07 MOB-02 MOB |
+| MOBILE | Android app and GrapheneOS testing | MOB-07 MOB-02 DAY-13 MOB |
 | INFRA | Infrastructure | NODE STORE |
 | FULL | Full project | ALL |
 | READY | Production readiness | BETA PROD |
@@ -298,6 +299,46 @@ records the recovery and publication history.
   available. Displaying a message must not contact the linked site.
   Check desktop and phone links with different default browsers and show
   a copyable URL if no browser opens. Leave app startup and pairing alone.
+- [ ] DAY-13 Make Simple the default and adapt chat to phones, tablets and desktops. Keep the composer, Settings and active sharing controls reachable through rotation and keyboard changes.
+
+### Responsive chat and Settings
+
+**Proposed.** Start in Simple when no layout has been saved. Preserve an
+explicit Advanced choice. Use one **Settings** gear with two independent
+controls at the top. **View** switches between Simple and Advanced.
+**Embed privacy** shows the [four levels](#four-embed-privacy-levels)
+with one short explanation each. Open the gear and tap a choice to apply
+it immediately. Remember each choice on this device. Changing the view
+never changes permissions or privacy. Keep Settings in reach from chat.
+Stack the four named choices on narrow screens and mark the active one
+with a check. Support touch, keyboard and screen readers without relying on color.
+
+| Available space | What stays on screen | What opens on demand |
+| --- | --- | --- |
+| Phone, up to 720 px or short landscape | One pane. Back, chat name, trust indicator, gear, messages and a bottom composer with **+** and **Send** | Chat list, attachment tray, thread, chat actions and full-screen Settings |
+| Tablet or split window, 721–1100 px | Chat list and conversation when both fit, otherwise one pane | Details and Settings slide over the chat and close with Back |
+| Wide window, above 1100 px | Navigation, chat list and conversation | Simple keeps details closed. Advanced can keep the Inspector and technical details open |
+
+1. Give the conversation the most space. Use one slim header, readable
+   body text starting at 16 CSS pixels and consistent spacing. Group
+   consecutive messages from one sender. Show their name and avatar once
+   per group, with timestamps and delivery states visually secondary.
+   Keep failed sends visible. Reserve space for media to prevent jumps.
+2. Size the layout to the usable window. Reflow on resize, rotation,
+   keyboard open and text scaling. Do not squeeze a sidebar into a short
+   landscape screen. Use the same thresholds for navigation and styling.
+3. Respect cutouts and bottom gestures. Keep the composer above the
+   keyboard. Use at least 44 × 44 CSS pixel tap targets, clear focus,
+   legible contrast and the saved light or dark theme from the first frame.
+   Wrap long names and links, constrain media to the message width and
+   keep code scrolling inside its block. Never scroll the whole page sideways.
+4. Back closes the top sheet first. Preserve the draft, reading position,
+   selection and focus. Keep covered messages unread. Keep **Stop sharing**
+   visible above sheets while sharing and release push-to-talk on exit.
+5. Check one flow at 320 and 390 px, across 720/721 and 1100/1101 px,
+   in landscape and with enlarged text. Type, open Settings, switch levels,
+   rotate, return and send. Confirm keyboard and Back on a physical phone
+   during the existing Android trial. Reuse EXT-09 for accessibility checks.
 
 **Exit** — The DAILY view covers a working two-person text conversation,
 an outage, safe restart and recovery. Share feedback from real use before
@@ -4418,13 +4459,58 @@ before encoding. Transport congestion control remains under MEDIA-05.
   YouTube. Check the [YouTube developer policies](https://developers.google.com/youtube/terms/developer-policies)
   before release and leave the official player’s own controls untouched.
 - [ ] MEDIA-17 Embed YouTube videos directly in DMs and Space channels with optional synchronized playback.
-  Show a local preview without contacting YouTube until the viewer opts in.
+  Follow [embed privacy](#four-embed-privacy-levels) for the preview.
+  Keep the official player unloaded until each viewer chooses to load it.
   Offer **Play here** and **Watch together** in the conversation. Reuse
   [MEDIA-04’s playback controls](MEDIA.md#watch-parties) so viewers can
   follow play, pause and seek, join late, reconnect, resync or stop following
   without interrupting anyone else. Each viewer loads their own official
   player. Verify with two devices and show **Open in browser** (DAY-12)
   and **Copy link** if embedding is unavailable.
+- [ ] MEDIA-18 Offer Low, Standard, High and Paranoid in Settings. Apply the selected level to previews in DMs, Spaces, threads and search without changing the layout.
+- [ ] MEDIA-19 Enforce High with authorized Wobbegong copies only and Paranoid with a per-item tap. Confirm that a cache miss, retry or watch party cannot bypass those choices.
+
+### Four embed privacy levels
+
+**Proposed default for new setups — High.** Keep stricter existing
+preferences, blocked providers, data limits and private mesh rules.
+These levels govern previews of links, images, GIFs and videos. All four
+retain the same encryption, verification and access checks. A preview
+does not grant permission to save offline, redistribute or autoplay media.
+
+| Level | What may load automatically | When a tap is needed |
+| --- | --- | --- |
+| Low | Small, verified local or Wobbegong previews first. If absent, supported providers explicitly allowed across accepted chats | An unapproved provider or a provider that requires individual consent |
+| Standard | The same local and Wobbegong previews. External previews only for a provider explicitly allowed in that particular chat | Other external content. Offer **Load once** or **Always allow here** |
+| High | Verified previews already on this device or available to this conversation on Wobbegong | If absent, show **Load once from [site]**. Never contact the site automatically, even through another node |
+| Paranoid | Plain message text and a destination or filename already in the message. No embed, thumbnail, media decoding or availability check, even for a local copy | **Load from Wobbegong** for this item, or a separate **Load once from [site]** before any outside request |
+
+1. Show the effective level in the gear menu. Explain which site would
+   receive a request before granting access. Let users review or revoke
+   permissions under **Privacy and safety**. Do not transfer grants with
+   appearance settings. A lower level never silently adds provider access.
+2. Use an authorized media reference, first locally, then with permitted
+   Wobbegong nodes. Never broadcast a private URL to find a match. A
+   relay can observe a request and its timing. A missing, expired, denied
+   or corrupt copy stays unavailable unless another permitted source
+   succeeds. Reuse the existing sharing and retention rules in STORE-10
+   and STORE-11. A cached poster does not authorize the external player.
+   For example, if Bob shares a GIF that Alice can already retrieve from
+   Wobbegong, High shows it without contacting the GIF site. Paranoid
+   shows a placeholder until Alice taps. Bob being offline never gives
+   a relay permission to fetch a missing copy on Alice's behalf.
+3. Apply the choice before creating a media element or making any request,
+   including DNS prefetch, redirects, metadata and thumbnails. Keep plain
+   links, Markdown and notifications passive. Never let another viewer's
+   play command grant permission. Apply the same rules in background tabs.
+4. Tightening privacy cancels pending loads, hides disallowed previews and
+   discards late results. Clear one-time grants on lock or leaving the chat.
+   Relaxing privacy must not fetch an entire history. Only visible items
+   are eligible. Keep videos, large transfers and provider sign-ins manual.
+5. Check a local hit, an authorized network hit, a miss and a denied copy
+   with a request log. High must make zero automatic requests to outside
+   providers. Paranoid must make zero preview requests to any source before
+   a tap. Check that Standard grants stay in one chat and Low respects revocation.
 
 **Exit** — Interrupted sessions recover, sharing ends visibly and recipients
 can see whether content is temporary, saved or provider-hosted.
@@ -4973,6 +5059,9 @@ separate native v1 carrier still needs production integration and review.
 ### A simpler chat screen and updates
 
 **Proposed for EXT-08.** Start with the shared interface people use today.
+Run `./watch-coverage --list UI` for the four tasks. See the
+[responsive layout](#responsive-chat-and-settings) and
+[privacy levels](#four-embed-privacy-levels) for their acceptance checks.
 The first change should let someone open a conversation, add a friend and
 send a message without having to understand the vault, router or event log.
 Keep the current [Linux update instructions](../README.md#updates) until
@@ -4996,7 +5085,7 @@ the new updater ships. REL-21 records the original v0.1.6 button.
    | --- | --- |
    | Account and devices | Profile, linked devices, sessions, recovery and sign out |
    | Appearance and notifications | Layout, theme, text size, sounds and quiet hours |
-   | Privacy and safety | Automatic locking, verification preferences, blocked contacts and external media |
+   | Privacy and safety | Embed privacy, provider permissions, automatic locking, verification preferences and blocked contacts |
    | Connections | Router setup, trusted routers and connection problems |
    | Storage and media | Downloads, retention, disk use and playback |
    | Updates | Installed version, available update, schedule and last result |
