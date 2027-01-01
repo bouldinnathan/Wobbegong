@@ -4871,7 +4871,7 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
   The refreshed v0.1.5 installer uses a limited transaction when you decline
   a full system upgrade. The application package remains at 0.1.5-1.
   Development builds add [Update in Account and Vault](../clients/wobbegong-secure/README.md#update-from-account-and-vault)
-  to check signed notices on request. **Update now** opens a confirmation
+  to check signed notices on request. **Update Wobbegong only** opens a confirmation
   in a local terminal on supported Linux desktops. Paired browsers and
   headless installations can copy a package-only update command.
 

@@ -32484,10 +32484,10 @@
     const guidance = el("vault-update-steps");
     guidance.textContent = "";
     if (terminal) {
-      guidance.textContent = "Update now opens a terminal on this computer. Confirm the Wobbegong-only update there and enter your administrator password if prompted. After it succeeds, finish calls and transfers, then reopen Wobbegong.";
+      guidance.textContent = "Only Wobbegong will update. Other packages and your update schedule stay unchanged. Confirm in the terminal and enter your administrator password if prompted. Reopen Wobbegong after the update.";
     } else if (command) {
       guidance.textContent = installation === "package"
-        ? "Run this in a terminal on the Linux computer running Wobbegong. It updates only Wobbegong. After it succeeds, finish calls and transfers, then reopen the app or restart the service."
+        ? "Run this on the Linux computer running Wobbegong. Only Wobbegong will update. Other packages and your update schedule stay unchanged. Reopen the app or restart the service when ready."
         : "For the stable copy in ~/Wobbegong-portable, copy this command, quit Wobbegong and run it in a terminal on that computer. Reopen with ~/Wobbegong-portable/current/start.";
     } else if (installation === "other") {
       guidance.textContent = "For a custom folder, preview or source build, follow the update instructions for your original installation.";

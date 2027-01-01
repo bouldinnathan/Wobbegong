@@ -130,7 +130,9 @@ installations, **Check for updates** asks that computer to fetch a signed
 notice from GitHub. Opening the panel alone makes no update request.
 
 When you open a supported Linux system package from the desktop launcher,
-**Update now** opens a local terminal. Confirm the Wobbegong-only update
+**Update Wobbegong only** opens a local terminal. Other packages and your
+update schedule stay unchanged. If a system dependency needs an upgrade,
+the updater stops and reports the problem. Confirm the Wobbegong update
 there and enter your administrator password if prompted. Wait for the
 terminal to report success before restarting Wobbegong. Manually paired
 browsers and portable installations do not offer this action.
