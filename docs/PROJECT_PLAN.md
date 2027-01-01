@@ -4388,6 +4388,20 @@ apply to the joined call in the focused client. Any Space member can join
 a voice channel. Under local audio backlog, the sender skips pictures
 before encoding. Transport congestion control remains under MEDIA-05.
 
+- [ ] MEDIA-16 Remove the **YouTube Terms** and **Google Privacy Policy** row from the video dialog and inline player.
+  Keep required links easy to find in **Settings → Privacy** and in the
+  disclosure before first use. Keep the short notice about contacting
+  YouTube. Check the [YouTube developer policies](https://developers.google.com/youtube/terms/developer-policies)
+  before release and leave the official player’s own controls untouched.
+- [ ] MEDIA-17 Embed YouTube videos directly in DMs and Space channels with optional synchronized playback.
+  Show a local preview without contacting YouTube until the viewer opts in.
+  Offer **Play here** and **Watch together** in the conversation. Reuse
+  [MEDIA-04’s playback controls](MEDIA.md#watch-parties) so viewers can
+  follow play, pause and seek, join late, reconnect, resync or stop following
+  without interrupting anyone else. Each viewer loads their own official
+  player. Verify with two devices and show **Open in browser** (DAY-12)
+  and **Copy link** if embedding is unavailable.
+
 **Exit** — Interrupted sessions recover, sharing ends visibly and recipients
 can see whether content is temporary, saved or provider-hosted.
 
