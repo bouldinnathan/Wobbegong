@@ -17,6 +17,17 @@ or account passphrase. It has no web interface.
 3. Open **Log** and record the public fingerprint. Use it to verify this
    router before trusting a connection. Startup is manual by default.
 
+### Interrupted setup
+
+If the first start failed, leave **Private network** and **Background mail**
+off. Check free space and the app settings, then select **Start** again.
+The app can retry a marked first setup that contains only empty folders
+and initial limits. A complete profile reopens with its existing identity.
+
+If setup still stops, keep the app stopped and back up its data before
+seeking help. Do not delete the profile or any keys. If this router
+previously ran, follow [the restore steps](#back-up-update-and-restore).
+
 ## Connect trusted devices
 
 Only continue on a trusted LAN or VPN. Restrict inbound TCP 19410 to that

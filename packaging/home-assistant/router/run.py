@@ -29,7 +29,10 @@ LIMITS = {
     "forward_kib_s": (128, 1024),
     "serve_kib_s": (128, 1024),
 }
-RESTORE = "Router storage is incomplete. Stop the app and restore the complete stopped backup."
+RESTORE = ("Router storage is incomplete. Stop the app. If setup never finished, see "
+           "Interrupted setup in Documentation. Otherwise restore the complete stopped backup.")
+INTERRUPTED = ("First setup was interrupted. Keep Private network off and see "
+               "Interrupted setup in Documentation. Do not remove router files.")
 
 
 def private_ipv4(value):
@@ -104,17 +107,43 @@ def enter_profile(networked):
     os.environ.update(HOME=str(HOME), XDG_STATE_HOME=str(HOME), XDG_CONFIG_HOME=str(CONFIG),
                       TOKIO_WORKER_THREADS="2", PATH="/usr/bin:/bin")
     os.chdir(HOME)
+    pending = HOME / ".first-start"
     if fresh:
-        STATE.mkdir(mode=0o700)
-        CONFIG.mkdir(mode=0o700)
-        return True
+        pending.touch(mode=0o600, exist_ok=False)
+    incomplete = RESTORE
+    if os.path.lexists(pending):
+        marker = pending.lstat()
+        if (not stat.S_ISREG(marker.st_mode) or marker.st_uid != USER
+                or marker.st_nlink != 1 or marker.st_size):
+            raise SystemExit(RESTORE)
+        if networked:
+            raise SystemExit(INTERRUPTED)
+        incomplete = INTERRUPTED
+        # Only retry the bare setup created here, never a partly restored identity.
+        if set(HOME.iterdir()) <= {pending, STATE, CONFIG}:
+            for directory in (STATE, CONFIG):
+                if os.path.lexists(directory):
+                    info = directory.lstat()
+                    if not stat.S_ISDIR(info.st_mode) or info.st_uid != USER or info.st_mode & 0o077:
+                        raise SystemExit(INTERRUPTED)
+            limits = STATE / "router-limits.json"
+            if ((not CONFIG.exists() or not any(CONFIG.iterdir()))
+                    and (not STATE.exists() or set(STATE.iterdir()) <= {limits})):
+                STATE.mkdir(mode=0o700, exist_ok=True)
+                CONFIG.mkdir(mode=0o700, exist_ok=True)
+                if os.path.lexists(limits):
+                    info = limits.lstat()
+                    if not stat.S_ISREG(info.st_mode) or info.st_uid != USER or info.st_nlink != 1:
+                        raise SystemExit(INTERRUPTED)
+                    limits.unlink()
+                return True
     # Keep both sets of witnesses. The managed daemon checks their contents
     # under its lease and rejects a different key, block store or mailbox.
     try:
         for directory in (STATE, CONFIG, CONFIG / "wobbegong", STATE / "blocks",
                           STATE / "mailboxes", STATE / "relay-dht"):
             if not stat.S_ISDIR(directory.lstat().st_mode):
-                raise SystemExit(RESTORE)
+                raise SystemExit(incomplete)
         witnesses = ("router-identity.pub", "router-blockstore.id", "router-mailbox.id")
         required = [base / name for base in (STATE, CONFIG / "wobbegong") for name in witnesses]
         required += [STATE / name for name in ("hop.key", "profile-role", "router-limits.json",
@@ -124,9 +153,9 @@ def enter_profile(networked):
             info = path.lstat()
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != USER
                     or info.st_nlink != 1 or not info.st_size):
-                raise SystemExit(RESTORE)
+                raise SystemExit(incomplete)
     except OSError:
-        raise SystemExit(RESTORE) from None
+        raise SystemExit(incomplete) from None
     return False
 
 
@@ -148,9 +177,12 @@ def serve(command):
                 fields = result.stdout.split()
                 if (result.returncode == 0 and len(fields) == 2
                         and re.fullmatch(rb"SHA256:[A-Za-z0-9+/]{43}", fields[1])):
+                    (HOME / ".first-start").unlink(missing_ok=True)
                     print("Router ready. Public fingerprint", fields[1].decode("ascii"), flush=True)
                     return child.wait()
             time.sleep(0.15)
+        if os.path.lexists(HOME / ".first-start"):
+            raise SystemExit(INTERRUPTED)
         raise SystemExit("Router did not start. Check the app settings and restore any missing router data.")
     finally:
         if child.poll() is None:
