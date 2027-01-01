@@ -200,6 +200,10 @@ impl TunnelMailboxStore {
         Ok(store)
     }
 
+    pub(crate) fn disk_backed(&self) -> bool {
+        self.mailbox_dir.is_some()
+    }
+
     pub(crate) fn directory_detached(&self) -> bool {
         self.mailbox_dir
             .as_ref()

@@ -3056,7 +3056,7 @@ where
 }
 
 async fn flush_tunnel_mailbox<W: AsyncWrite + Unpin>(
-    state: &NodeState,
+    state: &Arc<NodeState>,
     writer: &Arc<Mutex<W>>,
     target: [u8; 32],
     conn_id: u64,
@@ -3141,18 +3141,34 @@ async fn flush_tunnel_mailbox<W: AsyncWrite + Unpin>(
             return Err(OverlayError::Transport("tunnel mailbox receipt missing"));
         }
     }
-    let mut store = state.tunnel_mailboxes.lock().await;
-    let senders = state.tunnel_senders.lock().await;
-    if senders
+    let store = Arc::clone(&state.tunnel_mailboxes).lock_owned().await;
+    let current = state
+        .tunnel_senders
+        .lock()
+        .await
         .get(&target)
-        .is_some_and(|writer| writer.id == conn_id)
-    {
+        .is_some_and(|writer| writer.id == conn_id);
+    if !current {
+        return Ok(());
+    }
+    // A replacement writer waits on the mailbox. Other live tunnels remain free during compaction.
+    let disk_backed = store.disk_backed();
+    let state = Arc::clone(state);
+    let acknowledge = move || {
+        let mut store = store;
         let removed = store.acknowledge_through(&target, after);
         // Legacy clients reclaim mail on write without confirming collection.
         if requires_receipt {
             let mut traffic = state.traffic();
             traffic.mailbox_collected = traffic.mailbox_collected.saturating_add(removed);
         }
+    };
+    if disk_backed {
+        tokio::task::spawn_blocking(acknowledge)
+            .await
+            .map_err(|_| OverlayError::Transport("mailbox cleanup failed"))?;
+    } else {
+        acknowledge();
     }
     Ok(())
 }
