@@ -2260,6 +2260,11 @@ mod tests {
         };
         let entry = format!("dm:{id}");
         let attempts = || vault.get_outbox_entry(&entry).unwrap().unwrap().attempts;
+        let message_id = id.to_string();
+        assert!(matches!(
+            alice.core.request_dm_retry(&message_id).await,
+            Err(DaemonError::DmSendInProgress)
+        ));
         for pass in [OutboxPass::Due, OutboxPass::FirstTunnel, OutboxPass::Rebind] {
             alice.core.flush_outbox(pass).await.unwrap();
             assert_eq!(attempts(), 0);
@@ -2267,6 +2272,7 @@ mod tests {
         drop(id);
         alice.core.flush_outbox(OutboxPass::Due).await.unwrap();
         assert!(attempts() > 0);
+        assert!(alice.core.request_dm_retry(&message_id).await.unwrap());
         drop(vault);
         alice.shutdown().await;
     }

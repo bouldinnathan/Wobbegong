@@ -205,7 +205,7 @@ in URLs, discovery records, or logs.
   - `GET  /api/v1/dms/{contact_id}/messages` -> `{ messages: Vec<MessageView> }`
   - `POST /api/v1/dms/{contact_id}/send` `{ body, reply_to_id, attachments, embed }` -> `{ message: MessageView }`
   - `POST /api/v1/dms/{contact_id}/read` `{ message_id }` -> `{ updated: true }`
-  - `POST /api/v1/messages/{message_id}/retry` `{}` -> `{ retry_scheduled: bool }`. Makes an existing encrypted packet for an outgoing, unconfirmed DM eligible for the delivery worker. The daemon accepts up to one manual scheduling request per second.
+  - `POST /api/v1/messages/{message_id}/retry` `{}` -> `{ retry_scheduled: bool }`. Makes an existing encrypted packet for an outgoing, unconfirmed DM eligible for the delivery worker. The daemon accepts up to one manual scheduling request per second. A first send still in progress returns `409 dm_send_in_progress` without using that allowance.
   - `GET /api/v1/spaces` -> `{ spaces: Vec<SpaceView>, invitations: [{ space_id, space_name, owner_id }] }`. An invitation grants no local channel or history access.
   - `POST /api/v1/spaces` `{ name }` -> `{ space: SpaceView }` (replicates `SpaceEpochKey`-encrypted `SpaceHistorySnapshot` blobs via `SPACE_HISTORY_SUBKEY = 2` for late joiners)
   - `POST /api/v1/spaces/{space_id}/channels` `{ name }` -> `{ channel: ChannelView }`

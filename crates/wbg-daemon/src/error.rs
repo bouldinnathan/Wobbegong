@@ -36,6 +36,10 @@ pub enum DaemonError {
     #[error("This version cannot read the saved retry packet.")]
     UnreadableRetry,
 
+    /// The initial send still owns the queued message.
+    #[error("This message is already being sent.")]
+    DmSendInProgress,
+
     /// This vault's owner blocked direct communication with an existing contact.
     #[error("Unblock DMs for this contact before sending or calling.")]
     DmContactBlocked,
@@ -311,6 +315,7 @@ impl DaemonError {
             Self::InviteRouteIncompatible => (409, "Conflict", "invite_route_incompatible"),
             Self::RouterOnlyHold => (409, "Conflict", "router_only_hold"),
             Self::UnreadableRetry => (409, "Conflict", "unreadable_retry"),
+            Self::DmSendInProgress => (409, "Conflict", "dm_send_in_progress"),
             Self::DmContactBlocked => (403, "Forbidden", "dm_contact_blocked"),
             Self::AttachmentAudienceMismatch => (403, "Forbidden", "attachment_audience_mismatch"),
             Self::SpaceMembershipUnavailable => (409, "Conflict", "space_membership_unavailable"),

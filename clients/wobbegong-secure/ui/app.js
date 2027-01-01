@@ -27578,6 +27578,7 @@
     } catch (err) {
       if (isCurrent()) {
         if (["relay_tunnel_required", "router_only_hold", "unreadable_retry", "dm_contact_blocked"].includes(err.code)) showToast(err.message, "error");
+        else if (err.code === "dm_send_in_progress") showToast("This message is already being sent.", "info");
         else showToast(err.status === 409 ? "A delivery retry was just requested." : "Could not request a delivery retry.", "info");
       }
     } finally {

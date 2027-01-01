@@ -5548,6 +5548,13 @@ impl DaemonCore {
         if let Some(hold) = self.retry_hold(&rt.vault, &entry_id)? {
             return Err(hold);
         }
+        if rt
+            .initial_dm_sends
+            .get(&entry_id)
+            .is_some_and(|id| id.strong_count() != 0)
+        {
+            return Err(DaemonError::DmSendInProgress);
+        }
         let mut last_retry = self.last_manual_dm_retry.lock().await;
         if last_retry.is_some_and(|last| last.elapsed() < MANUAL_DM_RETRY_INTERVAL) {
             return Err(DaemonError::Conflict(
