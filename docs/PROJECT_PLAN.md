@@ -25,9 +25,16 @@ and `./watch_coverage --plan` for this file. Mark a verified
 result with `./watch_coverage --check DAY-01`. See the
 [tracker guide](PROJECT_TRACKER.md) for implementation, publication and blockers.
 
-### v0.1.8 reliability work
+### v0.1.8 next build
 
-Run `./watch-coverage --list V018` for the [audit fixes](#fix--v018-reliability).
+Run `./watch-coverage --list PRIORITY` for the two features targeting this build.
+
+1. **Watch Together (MEDIA-17).** Start or join synchronized YouTube playback
+   directly from a shared link in a DM or Space channel.
+2. **Startup update prompt (REL-22).** Check automatically when the UI starts.
+   If a newer version is available, ask whether to update Wobbegong.
+
+Run `./watch-coverage --list V018` for both features and the [audit fixes](#fix--v018-reliability).
 Linux v0.1.7 remains the public release. The changes below are in development.
 The daily notice expiry check runs once the workflow reaches the default branch.
 The current native and portable notices expire on 31 January 2027 at 12:29 UTC.
@@ -68,7 +75,7 @@ their full criteria are met.
 | 5. Updates · EXT-08 | Show the installed version, one relevant action at a time and a clear result in Settings. Keep updates limited to Wobbegong. Use system authorization when needed and retain the manual fallback until the native updater works. |
 
 **Separate follow-ups.** Delete the YouTube policy link row from Wobbegong
-(MEDIA-16). Track inline playback and opt-in watch parties separately (MEDIA-17).
+(MEDIA-16). Watch Together is the [next build’s first priority](#v018-next-build).
 Clearing stopped shares on both devices (MEDIA-06) and the independent
 call review (REL-04) remain separate checks. The shared UI can improve
 before the full native client and terminal-free updater are ready.
@@ -274,7 +281,8 @@ verified work in this plan, never elapsed effort or security assurance.
 | DAILY | Daily usability | REL-21 DAY-01 DAY-09 DAY-13 DAY-02 DAY-03 REL-05 DAY-04 DAY-11 DAY-12 REL-06 NET-11 DAY-05 MOB-02 MOB-07 DAY-06 REL-03 |
 | UI | Layout and privacy | EXT-08 DAY-13 MEDIA-18 MEDIA-19 EXT-12 |
 | V017 | v0.1.7 UI priorities | UI DAY-11 DAY-12 |
-| V018 | v0.1.8 reliability | FIX |
+| PRIORITY | Next build priorities | MEDIA-17 REL-22 |
+| V018 | v0.1.8 next build | PRIORITY FIX |
 | RELEASE | Linux release v0.1.2 | DAY-01 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 REL-01 REL-02 REL-04 REL-09 REL-17 NET-02 NET-08 DAY-07 DAY-08 MEDIA-06 REL-16 REL-19 |
 | NETWORK | Networking | ROUTING NET |
 | MOBILE | Android app and GrapheneOS testing | MOB-07 MOB-02 DAY-13 MOB |
@@ -454,6 +462,16 @@ browser access behind SSH. Review protocol changes independently.
      Preserve the update schedule, vault, role and running services.
   3. Publish the signed packages. Confirm that a user upgrading from
      `0.1.5-1` can reopen Settings, find the button and cancel safely.
+- [ ] REL-22 Check for updates automatically when the UI starts and offer Yes or No.
+  Check once in the background without delaying chat. Use the existing signed
+  update check. Only prompt for a verified version newer than the installed
+  one. Show both versions and ask **Update Wobbegong now?**
+  **Yes** starts the Wobbegong-only update with system authorization when
+  needed. **No** or dismissing the prompt skips this launch. Keep manual
+  updates available in Settings. Preserve drafts, calls and update schedules.
+  Stay quiet when current, offline or unable to verify the offer. Show the
+  result in Settings. Keep remote sessions outside local install permissions.
+  Update the privacy notice to describe the startup check before release.
 
 ### Router setup examples for REL-20
 
@@ -4532,10 +4550,13 @@ before encoding. Transport congestion control remains under MEDIA-05.
   YouTube and leave the official player’s own controls untouched. Check the
   [YouTube developer policies](https://developers.google.com/youtube/terms/developer-policies)
   before release.
-- [ ] MEDIA-17 Embed YouTube videos directly in DMs and Space channels with optional synchronized playback.
+- [ ] MEDIA-17 Watch Together on shared YouTube videos in DMs and Space channels.
+  Put **Watch Together** beside the shared link. Let the sender start a
+  session and others join it inline without finding separate player menus.
+  Limit participation to the conversation’s members.
   Follow [embed privacy](#four-embed-privacy-levels) for the preview.
   Keep the official player unloaded until each viewer chooses to load it.
-  Offer **Play here** and **Watch together** in the conversation. Reuse
+  Keep **Play here** available for solo viewing. Reuse
   [MEDIA-04’s playback controls](MEDIA.md#watch-parties) so viewers can
   follow play, pause and seek, join late, reconnect, resync or stop following
   without interrupting anyone else. Each viewer loads their own official
@@ -5216,7 +5237,7 @@ the new updater ships. REL-21 records the original v0.1.6 button.
    with full-value copy. Never hide active sharing or a destructive action.
 5. **Give Updates one primary action at a time.** Use the last verified
    result and its date. When unknown or stale, show **Check for updates**.
-   Keep network checks on request unless the user opted into a schedule.
+   Reuse the startup result from REL-22. Opening Settings should not start a second check.
    A verified offer can add a small dot to the gear and a direct shortcut.
    Show **Update Wobbegong** with the old and new versions, progress, then
    **Restart now** or **Later**. If current, say so. If offline, offer

@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2027-01-01T13:52:50Z",
+  "updated_at": "2027-01-01T14:29:09Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "V018 · See ./watch-coverage --list V018. Twenty reliability fixes on dev cover messaging, storage, chat, imports, setup, updates and platform checks. Linux 0.1.7-1 remains public. Native Windows, physical Android and Supervisor checks are open. Linked DMs worked with the original closed. Android Lab recovered two inboxes on separate emulator hosts. Shared-host approval, independent 24-hour delivery, signing and recovery remain open."
+      "note": "V018 · Watch Together on shared YouTube links comes first, followed by a startup update check with Yes or No. See ./watch-coverage --list V018. Twenty reliability fixes are on dev. Linux 0.1.7-1 remains public. Windows, physical Android and Supervisor checks are open. Linked DMs worked with the original closed. Android Lab recovered two inboxes on separate emulator hosts. Shared-host approval, independent 24-hour delivery, signing and recovery remain open."
     },
     {
       "id": "B-02",
