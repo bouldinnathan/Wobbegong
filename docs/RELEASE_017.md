@@ -1,22 +1,22 @@
 # Wobbegong v0.1.7 build results
 
-On 1 January 2027, Linux x86-64 was staged for an **experimental release**.
-The Linux assets were uploaded to an unpublished GitHub draft. At staging,
-the published package and update feeds still offered `0.1.6-1`. Check
-[GitHub Releases](https://github.com/bouldinnathan/Wobbegong/releases)
-for current availability. An independent security review remains open.
+On 1 January 2027, [Wobbegong v0.1.7](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.7)
+was published for Linux x86-64. The signed APT and pacman feeds and the
+native and portable update notices now offer `0.1.7-1`.
+[Install or update Wobbegong](https://github.com/bouldinnathan/Wobbegong#updates).
+This release is experimental. An independent security review remains open.
 
 The Linux and Android builds used
 [`48c9cbbfa04f`](https://github.com/bouldinnathan/Wobbegong/commit/48c9cbbfa04fd84128fa88fcf244d8ad31f5ff3f).
 The Windows build used the [platform fix](https://github.com/bouldinnathan/Wobbegong/commit/758e8e4596d093af0ade650f265f4ae05394fc48).
 The [UI checklist](PROJECT_PLAN.md#v017-ui-update) tracks feature verification separately.
 
-| Platform | What was built | What remains |
+| Platform | What was built | Availability and remaining work |
 | --- | --- | --- |
-| Ubuntu 24.04 and 26.04, Debian 13, x86-64 | `wobbegong_0.1.7-1_amd64.deb`, signed APT metadata and release record | Publish the release and promote the feed together. |
-| Arch Linux and Manjaro, x86-64 | `wobbegong-0.1.7-1-x86_64.pkg.tar.zst`, detached signature and signed pacman databases | Same release and feed promotion. |
+| Ubuntu 24.04 and 26.04, Debian 13, x86-64 | `wobbegong_0.1.7-1_amd64.deb`, signed APT metadata and release record | Published on GitHub and the APT feed. |
+| Arch Linux and Manjaro, x86-64 | `wobbegong-0.1.7-1-x86_64.pkg.tar.zst`, detached signature and signed pacman databases | Published on GitHub and the pacman feed. |
 | Linux desktop, headless and router | Each native package contains the desktop, CLI and daemon. All three reported 0.1.7. | Select a role with the same Linux installer. Use a trusted LAN or VPN. |
-| Portable Linux desktop, x86-64 | The installer uses the signed Linux package. A signed portable update notice was staged. | Publish with the native feeds. Portable updates remain manual. |
+| Portable Linux desktop, x86-64 | The installer uses the signed Linux package. | The signed portable notice is live. Portable updates remain manual. |
 | Linux ARM64 | Cross-built archive with three AArch64 executables, inventory and unsigned manifest. Requires glibc 2.39 or newer. | Run on ARM64, check install and upgrade with preserved data, then sign and provide an ARM64 feed. |
 | Windows x64 | The first build failed because it referenced a Linux and Android queue function. Restricting that call to those platforms fixed compilation. The ZIP, inventory and manifest were built. | The ZIP is for private testing. Confirm Windows distribution terms and publisher, sign, then verify native installation, update and recovery. |
 | Android and GrapheneOS | A single internal APK contains both ARM64 and x86-64 engines. Packaging, alignment and local path checks passed. | The APK is unsigned and cannot be installed. Build the signed trial with the authorized identity and version history. Check install, update and recovery on physical devices. |
@@ -27,9 +27,9 @@ The [UI checklist](PROJECT_PLAN.md#v017-ui-update) tracks feature verification s
 | macOS | Deferred independently. No native release pipeline or Apple build and signing environment was available. | Build, sign and notarize on a Mac, then verify installation, update and recovery. |
 | iOS | Deferred independently. No iOS release target or provisioning environment was available. | Prepare an iOS target, signing and provisioning, then verify on a device. |
 
-**Neither Apple deferral blocks Linux.** Only the ten Linux release assets
-belong in the GitHub draft. Private archives, unsigned manifests and the
-Android test package must stay out of the public release.
+**Neither Apple deferral blocks Linux.** The GitHub release contains ten
+Linux assets. Private archives, unsigned manifests and the Android test
+package remain outside the public release.
 
 ## Release handoff
 
@@ -38,9 +38,9 @@ Android test package must stay out of the public release.
 2. The packaging tool flagged missing Cargo license declarations in seven
    first-party crates. The Linux binary terms and third-party notices are
    included. The Linux terms do not grant Windows distribution rights.
-3. Publish the release assets before promoting the signed feeds and updated
-   installation instructions. Preserve earlier packages and APT by-hash files.
-   If promotion is delayed, check the signed offer expiration dates first.
+3. Public downloads of the installer, package files, indexes and signed
+   notices matched the staged files. Both update notices expire on
+   31 January 2027 at 12:29:28 UTC. Renew or replace them before then.
 4. Follow the [Linux release instructions](../packaging/wobbegong-secure-linux/RELEASE.md)
    for publication and withdrawal. See [active blockers](PROJECT_PLAN.md#active-blockers)
    for specific machines and signing decisions still needed.
