@@ -1084,6 +1084,62 @@ fn expired_dm_media_loses_access_before_cleanup_but_keeps_independent_grants() {
 }
 
 #[test]
+fn private_dm_read_stays_local_after_restart_and_retry() {
+    let dir = TempDir::new().unwrap();
+    let password = b"local-read-test";
+    let peer = "WBG0:bob_id";
+    let vault = VaultDb::open(dir.path(), password).unwrap();
+    populate_canary_vault(&vault);
+    for id in ["private", "shared"] {
+        let mut msg = sample_message(id, MessageScopeKind::Dm, peer, "a received message");
+        msg.sender_id = peer.into();
+        msg.receipt_state = ReceiptState::DeliveredToRecipient;
+        vault.put_message(&msg).unwrap();
+    }
+    drop(vault);
+    // Older files have no private-read table. A normal unlock adds it
+    // without changing existing read state or requiring a new passphrase.
+    {
+        let salt = fs::read(dir.path().join(VAULT_SALT_FILENAME)).unwrap();
+        let key = derive_vault_key(password, &salt.try_into().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(dir.path().join(VAULT_DB_FILENAME)).unwrap();
+        let raw_key = crate::kdf::format_sqlcipher_raw_key(&key);
+        conn.pragma_update(None, "key", raw_key.as_str()).unwrap();
+        conn.execute_batch("DROP TABLE dm_private_reads;").unwrap();
+    }
+    let vault = VaultDb::open_existing(dir.path(), password).unwrap();
+    assert_eq!(vault.unread_dm_counts().unwrap().get(peer), Some(&2));
+    vault.commit_dm_read("private", None).unwrap();
+    assert_eq!(vault.unread_dm_counts().unwrap().get(peer), Some(&1));
+    drop(vault);
+
+    let vault = VaultDb::open_existing(dir.path(), password).unwrap();
+    assert!(vault.dm_read_is_private("private").unwrap());
+    assert!(!vault.dm_read_is_private("shared").unwrap());
+    assert_eq!(
+        vault.get_message("private").unwrap().unwrap().receipt_state,
+        ReceiptState::ReadByRecipient
+    );
+    for id in ["private", "shared"] {
+        let pending = OutboxEntry {
+            entry_id: format!("ack-3:{id}"),
+            target_id: peer.into(),
+            packet_bytes: vec![1],
+            attempts: 0,
+            next_retry_ms: 100,
+            created_at_ms: 100,
+        };
+        vault.commit_dm_read(id, Some(&pending)).unwrap();
+        assert_eq!(
+            vault.has_outbox_entry(&pending.entry_id).unwrap(),
+            id == "shared"
+        );
+    }
+    assert!(!vault.unread_dm_counts().unwrap().contains_key(peer));
+    assert!(vault.dm_read_is_private("private").unwrap());
+}
+
+#[test]
 fn honest_receipt_state_transitions_never_conflate_carrier_with_recipient() {
     let vault = VaultDb::open_in_memory(b"honest-receipts").expect("open");
     vault

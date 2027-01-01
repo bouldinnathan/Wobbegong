@@ -3393,9 +3393,23 @@ async fn dispatch_json_route(
             }
             to_val(core.send_dm(contact_id, req).await?)
         }
-        ("POST", ["api", "v1", "dms", contact_id, "read"]) => {
+        // A distinct route fails closed on older daemons. An unknown JSON
+        // field on /read could otherwise be ignored and disclose a read.
+        (
+            "POST",
+            [
+                "api",
+                "v1",
+                "dms",
+                contact_id,
+                action @ ("read" | "read-local"),
+            ],
+        ) => {
             let req: MarkReadRequest = parse_json_body(body)?;
-            to_val(core.mark_dm_read(contact_id, req).await?)
+            to_val(
+                core.mark_dm_read(contact_id, req, *action == "read")
+                    .await?,
+            )
         }
 
         ("POST", ["api", "v1", "spaces"] | ["api", "v1", "spaces", "create-with-rules"]) => {
