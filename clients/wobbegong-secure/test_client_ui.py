@@ -20022,6 +20022,124 @@ class WobbegongSecureClientTests(unittest.TestCase):
             expect(update).to_be_hidden()
             browser.close()
 
+    def test_preview_privacy_grants_and_cached_media(self) -> None:
+        """A cached image, receipt redraw or reload must never override the chosen level."""
+        try:
+            from playwright.sync_api import expect, sync_playwright
+        except ImportError:
+            self.skipTest("Python Playwright is unavailable")
+        from test_real_browser_e2e import locate_chromium_executable
+
+        daemon = self.mock_daemon.state
+        daemon.account = {"account_id": "WBG0:preview", "alias": "Reader", "media_preference_scope": "a" * 32}
+        daemon.unlocked = True
+        peer = "WBG0:viewer"
+        daemon.contacts[peer] = {"contact_id": peer, "alias": "Viewer"}
+        gif = (CLIENT_DIR / "ui" / "gif-coffee.gif").read_bytes()
+        attachment = {"blob_cid": "WBG0:gif", "media_key": "WBG0:fixture", "filename": "test.gif",
+                      "mime": "image/gif", "total_bytes": len(gif), "chunk_count": 1}
+        row = {"scope_id": peer, "scope_kind": "dm", "sender_id": peer, "receipt_state": "ReadByRecipient"}
+        daemon.dm_messages[peer] = [
+            dict(row, message_id="card", created_at_ms=1, body="Shared",
+                 embed={"url": "https://example.org/a", "title": "Included card"}),
+            dict(row, message_id="website", created_at_ms=2, body="https://example.org/link"),
+            dict(row, message_id="gif", created_at_ms=3, body="GIF", attachments=[attachment]),
+        ]
+        requests = []
+        def observe(route):
+            request = route.request
+            if request.url.endswith("/embeds/unfurl"):
+                requests.append("website")
+                route.fulfill(json={"embed": {"title": "Verified site", "url": request.post_data_json["url"]}})
+            elif request.url.endswith(("/media/local-preview", "/media/download")):
+                requests.append("device" if request.url.endswith("/local-preview") else "wobbegong")
+                route.fulfill(json={**attachment, "available_offline": True,
+                                    "data_b64": base64.b64encode(gif).decode("ascii")})
+            else:
+                route.continue_()
+
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(executable_path=locate_chromium_executable())
+            page = browser.new_page(viewport={"width": 1350, "height": 1100})
+            page.set_default_timeout(3500)
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.route("**/api/v1/**", observe)
+            page.goto(self.gateway.ui_url)
+            preview = page.locator("#message-timeline .attachment-media-img")
+            card = page.get_by_text("Included card", exact=True)
+            level = page.locator("#embed-privacy-level")
+
+            def privacy():
+                page.locator("#btn-footer-vault").click()
+                section = page.locator('[data-section="privacy"]')
+                if section.is_visible():
+                    section.click()
+                expect(level).to_be_visible()
+
+            def apply():
+                page.locator("#embed-privacy-save").click()
+                page.locator("#modal-vault .modal-close").click()
+
+            expect(preview).to_be_visible()
+            expect(card).to_be_visible()
+            self.assertEqual(requests, ["wobbegong"])
+            privacy()
+            expect(level).to_have_value("high")
+            level.select_option("paranoid")
+            apply()
+            expect(card).to_be_hidden()
+            expect(preview).to_be_hidden()
+            page.get_by_role("button", name="Show included preview").click()
+            expect(card).to_be_visible()
+            page.get_by_role("button", name="Load from Wobbegong", exact=True).click()
+            expect(preview).to_be_visible()
+            self.assertEqual(requests, ["wobbegong"])
+
+            page.reload()
+            expect(page.get_by_role("button", name="Load from Wobbegong", exact=True)).to_be_visible()
+            expect(preview).to_be_hidden()
+            expect(card).to_be_hidden()
+            privacy()
+            expect(level).to_have_value("paranoid")
+            level.select_option("custom")
+            page.locator("#embed-privacy-base").select_option("high")
+            page.locator("#embed-privacy-lookup").select_option("never")
+            page.locator("#embed-privacy-websites").select_option("never")
+            apply()
+            expect(preview).to_be_visible()
+            self.assertEqual(requests, ["wobbegong", "device"])
+            expect(page.get_by_text("example.org · Preview blocked by privacy settings")).to_be_visible()
+            privacy()
+            level.select_option("low")
+            page.locator("#embed-privacy-sites summary").click()
+            page.locator("#embed-privacy-site").fill("example.org")
+            page.locator("#embed-privacy-all").click()
+            apply()
+            expect(page.get_by_text("Verified site", exact=True)).to_be_visible()
+            self.assertEqual(requests.count("website"), 1)
+            privacy()
+            level.select_option("medium")
+            apply()
+            expect(page.get_by_text("Verified site", exact=True)).to_be_hidden()
+            privacy()
+            page.locator("#embed-privacy-sites summary").click()
+            page.locator("#embed-privacy-list button").click()
+            level.select_option("custom")
+            expect(page.locator("#embed-privacy-lookup")).to_have_value("never")
+            page.locator("#embed-privacy-reset").click()
+            expect(page.locator("#embed-privacy-lookup")).to_have_value("auto")
+            page.locator("#embed-privacy-cancel").click()
+            expect(level).to_have_value("medium")
+            page.locator("#embed-privacy-list button").click()
+            level.select_option("low")
+            apply()
+            page.reload()
+            expect(preview).to_be_visible()
+            self.assertEqual(requests.count("website"), 1)
+            self.assertEqual(errors, [])
+            browser.close()
+
     def test_04_full_rest_and_streaming_ndjson_workflow(self) -> None:
         cookie_hdr = self._obtain_ui_session_cookie()
 
@@ -30749,6 +30867,8 @@ process.exit(0);
             page.get_by_role("button", name="Unlock vault", exact=True).click()
             page.locator("#contacts-list").get_by_text("Motion peer", exact=True).click()
             shared = page.locator('[data-message-id="motion-message"]')
+            # Earlier messages only load previews when the reader scrolls to them.
+            shared.locator(".attachment-card").nth(1).scroll_into_view_if_needed()
             image_open = shared.get_by_role("button", name="Open image motion.png", exact=True)
             expect(image_open).to_be_visible()
             image_open.press("Enter")
@@ -30777,6 +30897,7 @@ process.exit(0);
             copy_code.press("Space")
             copy_code.tap()
             self.assertEqual(page.evaluate("window.fixtureCopies"), [long_code, long_code])
+            shared.locator(".attachment-card").first.scroll_into_view_if_needed()
             check_animation_controls(shared, "shared-coffee.gif", attachment["alt_text"])
             shared.get_by_role("button", name="Play animation for shared-coffee.gif").click()
             shared.get_by_role("img", name=attachment["alt_text"]).click()
