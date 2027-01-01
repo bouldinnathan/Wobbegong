@@ -203,7 +203,7 @@ verified work in this plan, never elapsed effort or security assurance.
 | ROUTING | DM routing updates | NET-19 NET-20 NET-21 NET-22 NET-23 NET-28 NET-24 NET-25 NET-13 NET-14 NET-26 NET-27 NET-16 NET-17 NET-18 NET-10 NET-07 NET-12 |
 | PATCH | Linux v0.1.3 trial | NET-19 NET-20 NET-21 NET-22 NET-23 NET-28 NET-25 DAY-09 NET-01 NET-06 REL-07 REL-08 REL-10 REL-11 REL-12 REL-20 |
 | LINUX | Linux install and update | REL-13 REL-14 REL-15 REL-16 REL-18 REL-20 |
-| DAILY | Daily usability | DAY-01 DAY-09 DAY-02 DAY-03 REL-05 DAY-04 DAY-11 REL-06 NET-11 DAY-05 MOB-02 MOB-07 DAY-06 REL-03 |
+| DAILY | Daily usability | DAY-01 DAY-09 DAY-02 DAY-03 REL-05 DAY-04 DAY-11 DAY-12 REL-06 NET-11 DAY-05 MOB-02 MOB-07 DAY-06 REL-03 |
 | RELEASE | Linux release v0.1.2 | DAY-01 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 REL-01 REL-02 REL-04 REL-09 REL-17 NET-02 NET-08 DAY-07 DAY-08 MEDIA-06 REL-16 REL-19 |
 | NETWORK | Networking | ROUTING NET |
 | MOBILE | Android app and GrapheneOS testing | MOB-07 MOB-02 MOB |
@@ -275,6 +275,12 @@ records the recovery and publication history.
   unsafe URL schemes. Rendering a message must never fetch remote images
   or link previews. Check that editing, reopening and copying preserve
   the exact Markdown, including whitespace and line breaks.
+- [ ] DAY-12 Open external links from messages in the device’s default browser. Keep Wobbegong open in the current conversation.
+  Show where the link goes and open only HTTP or HTTPS destinations after
+  the user chooses to visit them. Keep **Copy link** and optional previews
+  available. Displaying a message must not contact the linked site.
+  Check desktop and phone links with different default browsers and show
+  a copyable URL if no browser opens. Leave app startup and pairing alone.
 
 **Exit** — The DAILY view covers a working two-person text conversation,
 an outage, safe restart and recovery. Share feedback from real use before
