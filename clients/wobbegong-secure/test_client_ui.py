@@ -39,6 +39,7 @@ import time
 from urllib.parse import unquote
 import unittest
 from unittest.mock import patch
+import zipfile
 
 CLIENT_DIR = Path(__file__).resolve().parent
 if str(CLIENT_DIR) not in sys.path:
@@ -20940,6 +20941,12 @@ class WobbegongSecureClientTests(unittest.TestCase):
 
         self.mock_daemon.state.publish_event = _hooked_publish  # type: ignore[method-assign]
 
+        with zipfile.ZipFile(self.temp_dir / "discord-package.zip", "w") as package:
+            package.writestr("messages/c201/channel.json", "{")
+            package.writestr("messages/c201/messages.json", "[]")
+            package.writestr("messages/c202/channel.json", '{"id":"202","guild_id":"100","type":0}')
+            package.writestr("messages/c202/messages.json", "[]")
+
         harness_js = self.temp_dir / "dom_harness.mjs"
         harness_js.write_text(
             r"""
@@ -25309,6 +25316,13 @@ await contactButton(originalContact).click();
 await globalThis.document.dispatch("keydown", { key: "k", ctrlKey: true });
 await byId.get("btn-open-discord-archive").click();
 const archivePicker = byId.get("discord-archive-file");
+archivePicker.files = [Object.assign(new Blob([fs.readFileSync(new URL("./discord-package.zip", import.meta.url))]),
+  { name: "discord-package.zip" })];
+await archivePicker.dispatch("change");
+if (!byId.get("discord-package-channel").children.some(option => option.value === "202") ||
+    !byId.get("discord-package-help").textContent.includes("1 channel transcript was skipped")) {
+  throw new Error("A malformed channel descriptor must not hide the other Discord channels");
+}
 const archive = {
   guild: { id: "100" },
   channel: { id: "101", name: "General Archive", type: "GuildTextChat" },
@@ -25456,7 +25470,13 @@ const archiveConsent = byId.get("discord-archive-consent");
 archiveConsent.checked = true;
 await archiveConsent.dispatch("change");
 archiveStorageFull = true;
-await byId.get("btn-save-discord-archive").click();
+const failedArchiveSave = byId.get("btn-save-discord-archive").click();
+if (!byId.get("btn-search-saved-discord").disabled) throw new Error("Search must wait for the archive save");
+await byId.get("discord-archive-query").dispatch("keydown", { key: "Enter" });
+await failedArchiveSave;
+if (archiveSearchCalls.length || byId.get("btn-search-saved-discord").disabled) {
+  throw new Error("Enter must not interrupt a save and search should return after failure");
+}
 if (!collectText(byId.get("toast-container")).includes("Archive storage is full. Remove a saved channel and retry.") ||
     !archiveConsent.checked || byId.get("btn-save-discord-archive").disabled) {
   throw new Error("A full archive must explain how to free space and keep the save available for retry");

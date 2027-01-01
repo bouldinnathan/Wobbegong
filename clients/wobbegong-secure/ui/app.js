@@ -30842,7 +30842,14 @@
       if (!isCurrent()) {
         return null;
       }
-      const descriptor = parseDiscordExportJson(await readDiscordZipEntry(file, entry, MAX_CHANNEL_DESCRIPTOR_BYTES));
+      const raw = await readDiscordZipEntry(file, entry, MAX_CHANNEL_DESCRIPTOR_BYTES);
+      let descriptor;
+      try {
+        descriptor = parseDiscordExportJson(raw);
+      } catch (err) {
+        if (err instanceof SyntaxError) continue;
+        throw err;
+      }
       const id = discordSourceId(descriptor?.id);
       const guild = descriptor?.guild;
       const guildId = discordSourceId(guild?.id ?? (typeof guild === "string" ? guild : descriptor?.guild_id));
@@ -31264,9 +31271,10 @@
     };
   }
 
-  function hasDiscordSearchCriteria(criteria) {
-    return Boolean(criteria.query || criteria.exact_phrase || criteria.exclude_terms || criteria.author ||
-      criteria.channel || criteria.attachment_name || criteria.message_ref || criteria.sent_from || criteria.sent_through);
+  function canSearchSavedDiscord(criteria) {
+    return state.unlocked && !discordSavedSearch?.busy && discordArchiveSave?.load !== discordArchiveLoad &&
+      Boolean(criteria.query || criteria.exact_phrase || criteria.exclude_terms || criteria.author ||
+        criteria.channel || criteria.attachment_name || criteria.message_ref || criteria.sent_from || criteria.sent_through);
   }
 
   function setDiscordArchive(archive, source = null,
@@ -31537,8 +31545,7 @@
     results.replaceChildren();
     status.textContent = "";
     const criteria = discordSearchRequest();
-    el("btn-search-saved-discord").disabled = !state.unlocked || !hasDiscordSearchCriteria(criteria) ||
-      Boolean(discordSavedSearch?.busy);
+    el("btn-search-saved-discord").disabled = !canSearchSavedDiscord(criteria);
     const { before, next_cursor: next, busy } = discordSavedSearch || {};
     el("discord-search-pages").classList.toggle("hidden", !state.unlocked || !(before || next));
     el("btn-discord-newest-matches").disabled = !before || busy;
@@ -31733,7 +31740,7 @@
 
   async function searchSavedDiscordArchives(before = null) {
     const criteria = discordSearchRequest();
-    if (!state.unlocked || !hasDiscordSearchCriteria(criteria) || discordSavedSearch?.busy) {
+    if (!canSearchSavedDiscord(criteria)) {
       return;
     }
     if (criteria.sent_from && criteria.sent_through && criteria.sent_from > criteria.sent_through) {
@@ -32165,6 +32172,7 @@
     discordArchiveSave = saving;
     consent.disabled = true;
     button.disabled = true;
+    el("btn-search-saved-discord").disabled = true;
     let source;
     if (typeof discordArchiveSource === "string") {
       source = { source_json: discordArchiveSource };
@@ -32195,7 +32203,10 @@
           "Could not save this archive.", "error");
       }
     } finally {
-      if (discordArchiveSave === saving) discordArchiveSave = null;
+      if (discordArchiveSave === saving) {
+        discordArchiveSave = null;
+        el("btn-search-saved-discord").disabled = !canSearchSavedDiscord(discordSearchRequest());
+      }
     }
   }
 
