@@ -1053,6 +1053,71 @@ impl DaemonCore {
     }
 
     #[cfg(target_os = "linux")]
+    pub(crate) async fn open_browser_link(
+        &self,
+        generation: u64,
+        url: &str,
+    ) -> Result<serde_json::Value> {
+        use std::process::{Command, Stdio};
+        let vault = self.unlocked.lock().await;
+        if vault.is_none() || *self.vault_lock_generation.borrow() != generation {
+            return Err(DaemonError::VaultLocked);
+        }
+        if !crate::unfurl::browser_destination(url) {
+            return Err(DaemonError::InvalidInput("Invalid browser link.".into()));
+        }
+        // A stuck desktop handler must not accumulate unbounded child processes.
+        static OPENERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+        let Ok(permit) = OPENERS.try_acquire() else {
+            return Ok(json!({"opened": false}));
+        };
+        // The desktop is a dedicated app window, not necessarily the user's
+        // default browser. No shell, BROWSER override, inherited tokens or logs.
+        let mut command = Command::new("/usr/bin/xdg-open");
+        command
+            .arg(url)
+            .env_clear()
+            .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+            .current_dir("/")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        for name in [
+            "HOME",
+            "USER",
+            "LANG",
+            "DISPLAY",
+            "XAUTHORITY",
+            "WAYLAND_DISPLAY",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "XDG_RUNTIME_DIR",
+            "XDG_CURRENT_DESKTOP",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_DATA_DIRS",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        let Ok(mut opener) = command.spawn() else {
+            return Ok(json!({"opened": false}));
+        };
+        drop(vault);
+        // Some handlers stay open for the lifetime of the browser. Reap them
+        // independently. A successful handoff does not prove the page loaded.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let _permit = permit;
+            let _ = tx.send(opener.wait().is_ok_and(|status| status.success()));
+        });
+        let opened = tokio::time::timeout(std::time::Duration::from_millis(600), rx)
+            .await
+            .map_or(true, |value| value.unwrap_or(false));
+        Ok(json!({"opened": opened}))
+    }
+
+    #[cfg(target_os = "linux")]
     pub(crate) async fn open_update_terminal(&self, generation: u64) -> Result<serde_json::Value> {
         let vault = self.unlocked.lock().await;
         if vault.is_none() || *self.vault_lock_generation.borrow() != generation {

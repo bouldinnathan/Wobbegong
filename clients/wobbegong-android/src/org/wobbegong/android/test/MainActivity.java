@@ -487,6 +487,49 @@ public final class MainActivity extends Activity {
             Toast.LENGTH_SHORT).show();
     }
 
+    static final class BrowserLink {
+        static boolean allowed(boolean current, boolean mainFrame, boolean gesture, boolean redirect,
+                               String method, String query, String url) {
+            if (!current || !mainFrame || !gesture || redirect || !"GET".equals(method)
+                    || query != null || url == null || url.length() > 2048) return false;
+            try {
+                java.net.URI destination = java.net.URI.create(url);
+                String host = destination.getHost();
+                return ("http".equals(destination.getScheme()) || "https".equals(destination.getScheme()))
+                    && url.equals(destination.toASCIIString()) && destination.getRawUserInfo() == null
+                    && destination.getPort() != 0 && destination.getPort() <= 65535
+                    && host != null && host.matches("[a-z0-9.-]+\\.[a-z][a-z0-9-]*")
+                    && !host.endsWith(".localhost") && !host.endsWith(".local")
+                    && !host.endsWith(".internal") && !host.endsWith(".home.arpa");
+            } catch (IllegalArgumentException invalid) {
+                return false;
+            }
+        }
+    }
+
+    private void visitInBrowser(String url) {
+        try {
+            // Resolve a neutral URL locally, not the destination. A site-specific
+            // app claiming the chosen link must not receive it instead.
+            Intent visit = new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.invalid/"))
+                .addCategory(Intent.CATEGORY_BROWSABLE);
+            android.content.pm.ResolveInfo handler = getPackageManager().resolveActivity(visit,
+                android.content.pm.PackageManager.MATCH_DEFAULT_ONLY
+                | android.content.pm.PackageManager.GET_RESOLVED_FILTER);
+            if (handler != null && handler.filter != null && handler.filter.countDataAuthorities() == 0
+                    && handler.activityInfo != null
+                    && !"android".equals(handler.activityInfo.packageName)) {
+                visit.setClassName(handler.activityInfo.packageName, handler.activityInfo.name);
+                visit.setData(Uri.parse(url));
+                startActivity(visit);
+                return;
+            }
+        } catch (RuntimeException unavailable) {
+            // Do not log an intent or URL.
+        }
+        Toast.makeText(this, "Choose a default browser or use Copy link.", Toast.LENGTH_LONG).show();
+    }
+
     enum NativeRequest {
         PREPARE_CAMERA("/android/prepare-camera"),
         DEVICE_REQUEST("/android/scan-device-request"),
@@ -783,6 +826,18 @@ public final class MainActivity extends Activity {
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 if (!isEngineOrigin(uri, port)) return true;
+                if ("/android/open-browser".equals(uri.getEncodedPath())) {
+                    // The destination is a fragment so it never reaches the local gateway.
+                    String url = uri.getFragment();
+                    if (BrowserLink.allowed(currentPage(v, session), request.isForMainFrame(),
+                            request.hasGesture(), request.isRedirect(), request.getMethod(),
+                            uri.getEncodedQuery(), url)) {
+                        v.post(() -> {
+                            if (currentPage(v, session)) visitInBrowser(url);
+                        });
+                    }
+                    return true;
+                }
                 for (NativeRequest action : NativeRequest.values()) {
                     if (!action.path.equals(uri.getEncodedPath())) continue;
                     if (action.supportsSession(session.linkedMail, Build.VERSION.SDK_INT) &&

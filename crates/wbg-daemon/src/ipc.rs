@@ -1451,6 +1451,22 @@ async fn serve_ui_gateway_request(
         && state.has_session_cookie(&parsed.headers)
         && find_header(&parsed.headers, "x-wbg-ui-request") == Some("1");
     let mut response = match (mobile, parsed.method.as_str(), seg_refs.as_slice()) {
+        // A paired remote browser must never launch a program on the host.
+        #[cfg(target_os = "linux")]
+        (false, "POST", ["api", "v1", "desktop", "open-browser"]) => match desktop {
+            Some(generation) if body.bytes.len() <= 4096 => {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Visit {
+                    url: String,
+                }
+                match parse_json_body::<Visit>(&body.bytes) {
+                    Ok(visit) => core.open_browser_link(generation, &visit.url).await,
+                    Err(error) => Err(error),
+                }
+            }
+            _ => Err(DaemonError::NotFound("desktop browser".into())),
+        },
         // Only the native desktop's own paired session can offer a terminal.
         // A remote browser, phone or regular API client gets no launch route.
         #[cfg(target_os = "linux")]
@@ -1538,9 +1554,11 @@ async fn serve_ui_gateway_request(
         && seg_refs.as_slice() == ["api", "v1", "status"]
         && let Ok(status) = &mut response
         && status["unlocked"] == true
-        && crate::linux_updates::desktop_terminal().is_some()
     {
-        status["desktop_update_terminal"] = json!(true);
+        status["desktop_open_browser"] = json!(true);
+        if crate::linux_updates::desktop_terminal().is_some() {
+            status["desktop_update_terminal"] = json!(true);
+        }
     }
     #[cfg(target_os = "linux")]
     if parsed.method == "GET"

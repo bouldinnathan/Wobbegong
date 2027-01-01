@@ -1390,6 +1390,16 @@ public class Check {
         assert !NativeRequest.LINKED_ALERTS.supportsSession(true, 27);
         assert NativeRequest.LINKED_ALERTS.supportsSession(true, 28);
         assert NativeRequest.PREPARE_CAMERA.supportsSession(false, 26);
+        String browserUrl = "https://example.org/watch?id=12#time";
+        assert MainActivity.BrowserLink.allowed(true, true, true, false, "GET", null, browserUrl);
+        assert !MainActivity.BrowserLink.allowed(false, true, true, false, "GET", null, browserUrl);
+        assert !MainActivity.BrowserLink.allowed(true, false, true, false, "GET", null, browserUrl);
+        assert !MainActivity.BrowserLink.allowed(true, true, false, false, "GET", null, browserUrl);
+        assert !MainActivity.BrowserLink.allowed(true, true, true, true, "GET", null, browserUrl);
+        for (String bad : new String[]{"javascript:alert(1)", "https://user@example.org/",
+                "http://127.0.0.1/", "https://private.local/", "intent://example.org/"}) {
+            assert !MainActivity.BrowserLink.allowed(true, true, true, false, "GET", null, bad);
+        }
         assert NativeRequest.PREPARE_CAMERA.allowed(true, true, true, false, "GET", "/android/prepare-camera", null, null);
         assert !NativeRequest.PREPARE_CAMERA.allowed(true, true, true, false, "GET", NativeRequest.APPROVAL.path, null, null);
         assert !NativeRequest.APPROVAL.allowed(true, true, true, false, "GET", NativeRequest.PREPARE_CAMERA.path, null, null);
