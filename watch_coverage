@@ -289,7 +289,13 @@ def display(plan: Plan, listing: str | None, live: bool) -> str:
     lines = [f"{'Wobbegong':<{room}} Implemented {'Verified':>{score_width}}"]
     if not live:
         lines.append("")
+    priority = [s for s in plan.views.get("PRIORITY", []) if not s.done and s.state != "blocked"]
+    if priority:
+        first = priority[0]
+        lines.append(textwrap.shorten(f"Highest priority  {first.code}  {first.title}", width, placeholder="..."))
     for key in sorted(plan.views, key=lambda name: name not in ("V015", "ROADMAP")):
+        if key == "PRIORITY":
+            continue
         items = plan.views[key]
         score = meter(items, bar)
         label = plan.labels[key] if len(plan.labels[key]) <= room else key
@@ -331,6 +337,9 @@ def display(plan: Plan, listing: str | None, live: bool) -> str:
             heading = "Next for DM routing and parallel work"
         elif daily and parallel:
             heading = "Next for daily use and parallel work"
+    if priority:
+        queue = list(dict.fromkeys(priority + queue))
+        heading = "Next in priority order"
     if not queue:
         heading = "Remaining steps are blocked." if blocked else "All planned steps verified."
     if live and len(lines) + 5 >= rows:

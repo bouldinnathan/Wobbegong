@@ -1,5 +1,9 @@
 # Wobbegong delivery plan for everyday use
 
+**Highest priority — REL-21.** Ship the **Update Wobbegong only** button
+in the next Linux package. It is implemented on `dev`. The published
+`0.1.5-1` app predates the button, even with the refreshed installer.
+
 **First goal — two people using encrypted text on real devices.** Open the
 installed Linux client, invite one friend, talk in both directions, close
 the app and resume the same conversation. Send one message while the other
@@ -202,8 +206,8 @@ verified work in this plan, never elapsed effort or security assurance.
 | --- | --- | --- |
 | ROUTING | DM routing updates | NET-19 NET-20 NET-21 NET-22 NET-23 NET-28 NET-24 NET-25 NET-13 NET-14 NET-26 NET-27 NET-16 NET-17 NET-18 NET-10 NET-07 NET-12 |
 | PATCH | Linux v0.1.3 trial | NET-19 NET-20 NET-21 NET-22 NET-23 NET-28 NET-25 DAY-09 NET-01 NET-06 REL-07 REL-08 REL-10 REL-11 REL-12 REL-20 |
-| LINUX | Linux install and update | REL-13 REL-14 REL-15 REL-16 REL-18 REL-20 |
-| DAILY | Daily usability | DAY-01 DAY-09 DAY-02 DAY-03 REL-05 DAY-04 DAY-11 DAY-12 REL-06 NET-11 DAY-05 MOB-02 MOB-07 DAY-06 REL-03 |
+| LINUX | Linux install and update | REL-21 REL-13 REL-14 REL-15 REL-16 REL-18 REL-20 |
+| DAILY | Daily usability | REL-21 DAY-01 DAY-09 DAY-02 DAY-03 REL-05 DAY-04 DAY-11 DAY-12 REL-06 NET-11 DAY-05 MOB-02 MOB-07 DAY-06 REL-03 |
 | RELEASE | Linux release v0.1.2 | DAY-01 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 REL-01 REL-02 REL-04 REL-09 REL-17 NET-02 NET-08 DAY-07 DAY-08 MEDIA-06 REL-16 REL-19 |
 | NETWORK | Networking | ROUTING NET |
 | MOBILE | Android app and GrapheneOS testing | MOB-07 MOB-02 MOB |
@@ -317,6 +321,15 @@ browser access behind SSH. Review protocol changes independently.
 - [x] REL-18 [released] Check headless pairing on both package families with default and selected vaults. Restart locked, unlock over SSH and release the vault on stop.
 - [x] REL-19 [released] Update PRIVACY.md and SECURITY.md. Link shipped capabilities to the exact release, including discovery limits, repair, streaming and disk use.
 - [x] REL-20 [released] Make Enter accept a working default at every Wobbegong router prompt. Show plain-language examples and let users correct mistakes. On a fresh host with a usable LAN address, verify a second client can connect on TCP 19410 after setup and after reboot without an account or a manually entered address.
+
+- [ ] REL-21 [implemented] Ship the Wobbegong-only Update button at the top right of Account and Vault in the next Linux package.
+  1. Check the signed notice only on request. Keep the update command
+     available to paired and headless users without granting terminal access.
+  2. Confirm the desktop action targets only Wobbegong on APT and pacman.
+     If dependencies are missing, stop without starting a system upgrade.
+     Preserve the update schedule, vault, role and running services.
+  3. Publish the signed packages. Confirm that a user upgrading from
+     `0.1.5-1` can reopen Settings, find the button and cancel safely.
 
 ### Router setup examples for REL-20
 
