@@ -37,6 +37,11 @@ vault and start with a fresh profile on the second device.
 [What Wobbegong stores and shares](docs/PRIVACY.md) ·
 [Known limits by build](docs/LIMITATIONS.md#which-build-does-this-describe)
 
+**Trying v0.1.7 on `dev`?** [Start a separate preview](DEVELOPMENT.md#try-the-development-build).
+New profiles open in Simple view. Use the gear for Settings and **+** for
+attachments. [Choose when previews load](clients/wobbegong-secure/README.md#choose-what-loads-in-a-chat).
+The signed Linux installer above still installs v0.1.6.
+
 Long messages start folded. Select the line count to expand a message,
 or **Copy full text** to copy it with its original formatting.
 

@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2027-01-01T07:20:29Z",
+  "updated_at": "2027-01-01T11:15:39Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "REL-21 · Linux 0.1.6-1 ships the Wobbegong-only Update button in Account and Vault. Linux 0.1.5-1 supports an experimental linked profile. Two approved contacts delivered with the original closed on local loopback. Android Lab 131484b2687d recovered two private inboxes after expiry and restarts on stock Android 15. Separate emulator hosts passed. Shared-host approval, physical ARM64, independent 24-hour delivery, Android signing and recovery remain open."
+      "note": "V017 · The 0.1.7 preview has Simple chat, responsive Settings, vault privacy profiles, Markdown, browser links and guided package updates. Stable Linux remains 0.1.6-1. Linked DMs worked in loopback with the original closed. Android Lab 131484b2687d recovered two private inboxes after expiry and restarts on stock Android 15 and passed on separate emulator hosts. Shared-host approval, physical ARM64, independent 24-hour delivery, Android signing and recovery remain open."
     },
     {
       "id": "B-02",

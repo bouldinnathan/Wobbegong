@@ -37,6 +37,55 @@ See the [media guide](MEDIA.md) and [Linux instructions](../packaging/wobbegong-
 The Android trial is internal. There is no public APK. The longer-term
 [privacy principles](#privacy-principles) describe the project’s goals.
 
+## Preview privacy in development builds
+
+The development UI adds **Settings → Privacy → Preview privacy** after
+Linux v0.1.6. Choose a level and select **Save and apply**. The level
+controls message previews independently of the Simple or Advanced view.
+No website starts approved.
+
+| Level | What can load when you view a chat |
+| --- | --- |
+| **High** (default) | Included link cards, local previews and small images or GIFs from authorized Wobbegong copies. Each website request needs a click. |
+| **Medium** | The same previews as High. A missing website preview can also load automatically if you allowed that HTTPS site in this chat. |
+| **Low** | The same previews as Medium. You can also allow a site across accepted chats, including future chats. |
+| **Paranoid** | Text and filenames stay visible. Each preview needs a click, including cards sent with the message and images already on this device. |
+| **Custom** | Choose a starting level, then set individual rules for the device, Wobbegong, outside sites, activity and alerts. |
+
+Automatic requests to other Wobbegong nodes are limited to visible
+JPEG, PNG, WebP and GIF attachments up to 256 KiB each. The client checks
+this device first. A router may learn which encrypted object you request
+and when. An offline launch and the Android trial use only local copies
+for automatic attachment previews. Video playback and offline saving
+have separate controls.
+
+**Allow in this chat** and **Allow across accepted chats** let a sender
+trigger a request to the approved site by posting an eligible link.
+The site sees the requested path and query, the Wobbegong host's IP
+address and the time of the request. A unique URL can identify the
+viewer. The preview fetcher skips redirects. Opening a link in your
+browser is a separate action and the browser can follow redirects.
+YouTube checks and playback, Wikimedia and Openverse searches and
+imports still require a click.
+
+**Saved in the encrypted vault.** The level and Custom choices, including
+typing, read receipts and alert style, follow this vault across restarts
+and port changes. Browsers paired to the same local vault share them.
+A linked device with its own vault has its own settings.
+
+**Saved in this browser.** The website list belongs to one vault at one
+browser address and port. Anyone with access to the browser profile may
+see those site names. A stricter level can leave an approval inactive.
+Switching back to Low or Medium from any paired browser can reactivate
+eligible approvals in other browsers. Choose **Revoke** and save in each
+browser where you want to remove a permission.
+
+The usual Linux desktop tries `127.0.0.1:18420` and can switch ports if
+it is busy. The portable launcher, separate-account launcher and Android
+trial use an automatic port. A new port or browser profile can have a
+different list of approvals and blocks. Private windows may lose the
+list when closed. Browser settings codes omit these privacy choices.
+
 ## Linked-device preview
 
 Use disposable accounts. A paired browser uses the host's vault and
@@ -110,11 +159,25 @@ fragmented transfers and memory-only mailboxes may provide no confirmation.
 The sender keeps retrying until the recipient confirms delivery. Only an
 authenticated receipt from the recipient can mark a message delivered or read.
 
-A new DM stays unread while an app
-dialog covers the chat. Closing the dialog lets the visible conversation
-send a Read receipt. A hidden tab, a different chat or a closed phone
-conversation pane keeps that acknowledgment on hold. Read means the app
-displayed the conversation. It cannot tell whether someone read the words.
+A new DM stays unread while an app dialog covers the chat, the tab is
+hidden, a different chat is open or the phone's conversation pane is
+closed. By default, displaying the conversation marks messages read and
+sends a read receipt. This records what the app displayed. It cannot tell
+whether someone read the words.
+
+In the [development UI](#preview-privacy-in-development-builds), select
+**Custom → Activity and alerts** and set **Share DM read receipts** to
+**Never**. Choose **Save and apply** before opening the DM. Unread counts
+still clear and the sender still gets delivery confirmation. This vault
+remembers which messages it first marked read privately. Turning sharing
+back on leaves those reads private. A receipt already queued can still
+arrive. A separate device can still share its own read.
+
+Typing indicators and read receipts start enabled even in **Paranoid**.
+You can turn either off independently. Saved activity and alert choices
+stay in effect when you switch preview levels or change **Start from**.
+Resetting all Custom choices also resets activity and alerts, so review
+them before saving.
 
 ## Private router lists
 
@@ -201,20 +264,20 @@ router's approval in place. A backup may contain a copy of the key.
 
 ## Browser layout
 
-Open **Account and Vault → Browser
-layout**. **Simple** gives chats more room by starting with the desktop
-Inspector closed. Select **Inspector** to see threads, members or security.
-Expand **Account identity and public key** or **Technical connection
-details** when you need them. **Advanced** is the default and starts with
-those details expanded. Phones keep their single-pane navigation.
+In the v0.1.7 preview, open **Settings → View**. New profiles start in
+**Simple** with the desktop Inspector closed. An explicit choice of
+**Advanced** stays in place. Use **••• → Inspector** in a conversation
+to see threads, members or security. Advanced starts with technical details
+expanded. Phones show one pane at a time. In v0.1.6, use **Account and
+Vault → Browser layout**, where Advanced was the default.
 
 Changing the layout leaves permissions and security checks in place. The
 browser remembers the choice at this address and port for future tabs.
 Existing tabs keep their view. If browser storage is unavailable, only the
 current tab changes.
 
-Choose **Theme** and **Accent color** independently in **Account and
-Vault**. **System appearance** follows light and dark mode. Each accent
+Choose **Theme** and **Accent color** independently in **Settings →
+Appearance**. **System appearance** follows light and dark mode. Each accent
 adapts to both. Pairing uses the same choices before you unlock the vault.
 These settings are visible to other people who use this browser profile.
 The app accepts only built-in names. A settings code cannot load a style
@@ -259,7 +322,7 @@ player and manage existing copies separately. Manual saves still work.
 
 ## Quiet hours
 
-In **Account and Vault → Quiet hours**, enable the schedule, choose the
+In **Settings → Notifications → Quiet hours**, enable the schedule, choose the
 start and end times, then select **Save quiet hours**. The suggested
 schedule runs from 10 pm until 7 am in the device's local time. During
 that window Wobbegong suppresses message sounds and desktop notifications.
@@ -789,7 +852,7 @@ original messages, saved files, safety code, pending sends and keys in the
 vault. The unlocked owner can still access retained data, including through
 the local API. Removal does not erase data on either device.
 
-Open **Account and Vault → Removed contacts** and choose **Restore** to
+Open **Settings → Privacy → Removed contacts** and choose **Restore** to
 return the contact to the list. The block stays in place. If you want to
 resume contact, review any pending messages first, then choose **Unblock
 DMs** in **Inspector → Security**.

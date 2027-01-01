@@ -25,12 +25,26 @@ and `./watch_coverage --plan` for this file. Mark a verified
 result with `./watch_coverage --check DAY-01`. See the
 [tracker guide](PROJECT_TRACKER.md) for implementation, publication and blockers.
 
-### Proposed v0.1.7 UI update
+### v0.1.7 UI update
 
 **Make everyday chat easier on a phone and desktop.** A new user should
 be able to find a friend, read and send messages, and return to a draft
-without opening technical panels. Start with the shared interface in
-v0.1.6. Keep its folded long messages, full-text copy and package-only updates.
+without opening technical panels. The [development preview](../DEVELOPMENT.md#try-the-development-build)
+adds these changes to the shared v0.1.6 interface. The signed Linux
+packages remain at v0.1.6 until a separate release.
+
+**Working in the preview.** [Chat and Settings](../clients/wobbegong-secure/README.md#find-your-way-around-chat)
+use Simple by default. The gear, conversation menu and attachment menu
+work at phone widths. Markdown keeps the original text. The four levels
+and the saved Custom rules survive a port change. Website grants and
+blocks stay with their browser. A private read still clears the local
+unread count and stays private on retry and restart. The Linux package
+updater checks a signed offer on request and still uses a terminal.
+
+**Checks still needed.** Try Back, rotation, the keyboard and opening
+links on physical Android. Compare browser choices on Linux. Exercise
+permission changes and unavailable media across Spaces, threads, search
+and shared playback. EXT-08 and EXT-12 also cover longer-term work.
 
 Run `./watch-coverage --list V017` for the related roadmap items in this
 order. Some items also cover longer-term work. Keep those open until
@@ -40,7 +54,7 @@ their full criteria are met.
 | --- | --- |
 | 1. Chat and Settings · EXT-08 | [Simple by default](#a-simpler-chat-screen-and-updates), one Settings gear, one Add contact action and an optional Advanced view. Put diagnostics away. Keep identity changes, failed sends and Stop sharing visible. |
 | 2. Phone layout · DAY-13 | [One pane on phones](#responsive-chat-and-settings), grouped messages, readable text and a composer above the keyboard. Preserve drafts and reading position on rotation, resize and Back. |
-| 3. Privacy · MEDIA-18, MEDIA-19, EXT-12 | Switch [Low, Medium, High or Paranoid](#four-embed-privacy-levels) independently of the layout. Offer [Custom](#custom-privacy-settings) for individual choices. High, the proposed default, automatically shows only authorized previews already on the device or Wobbegong. Paranoid waits for a tap even for cached previews. Only offer choices the app enforces. |
+| 3. Privacy · MEDIA-18, MEDIA-19, EXT-12 | Switch [Low, Medium, High or Paranoid](#four-embed-privacy-levels) independently of the layout. Offer [Custom](#custom-privacy-settings) for individual choices. High, the default, automatically shows only authorized previews already on the device or Wobbegong. Paranoid waits for a tap even for cached previews. Only offer choices the app enforces. |
 | 4. Reading and links · DAY-11, DAY-12 | Render Markdown safely, preserve exact source for copying and open chosen links in the default browser without losing the conversation. |
 | 5. Updates · EXT-08 | Show the installed version, one relevant action at a time and a clear result in Settings. Keep updates limited to Wobbegong. Use system authorization when needed and retain the manual fallback until the native updater works. |
 
@@ -59,7 +73,7 @@ requests when resolved. Keep device addresses, codes and keys out of this table.
 
 | Task or release | Who | Blocker | What would unblock it |
 | --- | --- | --- | --- |
-| MOB-02 MOB-04 MOB-05 MOB-07 MOB-08 MEDIA-03 | Owner | Connect a physical Android test phone | A spare ARM64 Android phone can run the app checks now. Connect it by USB or wireless debugging and approve ADB on the phone for installation. Physical checks include linked messaging, reboot, Wi-Fi to cellular handoff, discovery, battery and thermal limits, video formats and hardware decoding. MOB-02 also needs a physical GrapheneOS phone. |
+| DAY-12 DAY-13 MOB-02 MOB-04 MOB-05 MOB-07 MOB-08 MEDIA-03 | Owner | Connect a physical Android test phone | A spare ARM64 Android phone can run the app checks now. Connect it by USB or wireless debugging and approve ADB on the phone for installation. Check the keyboard, rotation, Back, Settings, default browser handoff and returning to a draft. Other checks include linked messaging, reboot, Wi-Fi to cellular handoff, discovery, battery and thermal limits, video formats and hardware decoding. MOB-02 also needs a physical GrapheneOS phone. |
 | MOB-01 | Owner | Select the Android trial signer | Identify the authorized signing environment and the previous signed APK if one exists. Keep the keystore and passwords there. A test device alone cannot authorize a signed release. |
 | DAY-01 MEDIA-06 | Owner | Two Linux desktops with real screens | Make two Linux test computers available for menu launch, vault reopening and screen capture permission loss. A graphical Ubuntu VM can separately help with Firefox Snap pairing. |
 | NET-07 STORE-13 BETA-03 | Owner | Independent router operators | Arrange willing operators for a private trial across separate storage and power supplies. Include an independent host for setup, backup and upgrade checks. Public recommendations still require the exposure review and load results. |
@@ -312,7 +326,7 @@ records the recovery and publication history.
 - [x] DAY-07 [released] Send a picture, GIF and small file. Preview, reopen and download the original bytes. Show a clear error if a copy is unavailable.
 - [x] DAY-08 [released] Collapse long encoded values to one line. Copy the full value deliberately and keep private codes out of logs and notifications.
 - [x] DAY-09 [released] Match browser pairing to Wobbegong’s saved theme from the first frame. Fall back to the system light or dark setting. Use the app’s typography, spacing and controls. Check automatic and manual pairing in both modes, including the transition into the app, for any bright flash.
-- [ ] DAY-11 Render Markdown safely in DMs and Space channels. Support emphasis, lists, links, inline code and fenced code blocks. Keep the original message and offer **Copy source**.
+- [x] DAY-11 Render Markdown safely in DMs and Space channels. Support emphasis, lists, links, inline code and fenced code blocks. Keep the original message and offer **Copy source**.
   Linux v0.1.6 can [fold long messages](../clients/wobbegong-secure/README.md#read-long-messages)
   and copy the complete source even from a collapsed preview.
   Show escaped text, raw HTML and code literally. Preserve code indentation.
@@ -320,17 +334,17 @@ records the recovery and publication history.
   unsafe URL schemes. Rendering a message must never fetch remote images
   or link previews. Check that editing, reopening and copying preserve
   the exact Markdown, including whitespace and line breaks.
-- [ ] DAY-12 Open external links from messages in the device’s default browser. Keep Wobbegong open in the current conversation.
+- [ ] DAY-12 [implemented] Open external links from messages in the device’s default browser. Keep Wobbegong open in the current conversation.
   Show where the link goes and open only HTTP or HTTPS destinations after
   the user chooses to visit them. Keep **Copy link** and optional previews
   available. Displaying a message must not contact the linked site.
   Check desktop and phone links with different default browsers and show
   a copyable URL if no browser opens. Leave app startup and pairing alone.
-- [ ] DAY-13 Make Simple the default and adapt chat to phones, tablets and desktops. Keep the composer, Settings and active sharing controls reachable through rotation and keyboard changes.
+- [ ] DAY-13 [implemented] Make Simple the default and adapt chat to phones, tablets and desktops. Keep the composer, Settings and active sharing controls reachable through rotation and keyboard changes.
 
 ### Responsive chat and Settings
 
-**Proposed.** Start in Simple when no layout has been saved. Preserve an
+**Available in the preview.** Start in Simple when no layout has been saved. Preserve an
 explicit Advanced choice. Use one **Settings** gear with two independent
 controls at the top. **View** switches between Simple and Advanced.
 **Privacy** shows the [four presets](#four-embed-privacy-levels) and
@@ -4495,12 +4509,12 @@ before encoding. Transport congestion control remains under MEDIA-05.
   without interrupting anyone else. Each viewer loads their own official
   player. Verify with two devices and show **Open in browser** (DAY-12)
   and **Copy link** if embedding is unavailable.
-- [ ] MEDIA-18 Offer Low, Medium, High and Paranoid in Settings. Apply the selected level to previews in DMs, Spaces, threads and search without changing the layout.
-- [ ] MEDIA-19 Enforce High with authorized Wobbegong copies only and Paranoid with a per-item tap. Confirm that a cache miss, retry or watch party cannot bypass those choices.
+- [ ] MEDIA-18 [implemented] Offer Low, Medium, High and Paranoid in Settings. Apply the selected level to previews in DMs, Spaces, threads and search without changing the layout.
+- [ ] MEDIA-19 [implemented] Enforce High with authorized Wobbegong copies only and Paranoid with a per-item tap. Confirm that a cache miss, retry or watch party cannot bypass those choices.
 
 ### Four embed privacy levels
 
-**Proposed default for new setups — High.** Keep stricter existing
+**Default for new setups in the preview — High.** Keep stricter existing
 preferences, blocked providers, data limits and private mesh rules.
 Choose [Custom](#custom-privacy-settings) to adjust individual settings.
 The last column lists the available choices and fixed protections.
@@ -5035,7 +5049,7 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
   setup or repair. Daily package-only updates require a separate opt-in.
   The refreshed v0.1.5 installer uses a limited transaction when you decline
   a full system upgrade. That installer change left the app at 0.1.5-1.
-  Linux 0.1.6-1 adds [Update in Account and Vault](../clients/wobbegong-secure/README.md#update-from-account-and-vault)
+  Linux 0.1.6-1 adds [Update in Account and Vault](../clients/wobbegong-secure/README.md#update-wobbegong)
   to check signed notices on request. **Update Wobbegong only** opens a confirmation
   in a local terminal on supported Linux desktops. Paired browsers and
   headless installations can copy a package-only update command.
@@ -5117,7 +5131,7 @@ separate native v1 carrier still needs production integration and review.
 
   The shared UI has [Simple and Advanced layouts](PRIVACY.md#browser-layout)
   and [quiet hours](PRIVACY.md#development-build-after-v014--quiet-hours)
-  per browser address. **Account and Vault** accepts a theme and a separate
+  per browser address. **Settings → Appearance** accepts a theme and a separate
   named accent. The pairing page reads both before the app loads. Chromium
   checked Inspector access at desktop, tablet and phone widths, and the
   three accents across all four themes. The full native tools now include
@@ -5126,7 +5140,8 @@ separate native v1 carrier still needs production integration and review.
 
 ### A simpler chat screen and updates
 
-**Proposed for EXT-08.** Start with the shared interface people use today.
+**EXT-08 in progress.** The shared interface now has one Settings gear,
+an optional Advanced view and a guided Wobbegong-only update.
 Run `./watch-coverage --list UI` for the five tasks. See the
 [responsive layout](#responsive-chat-and-settings),
 [privacy presets](#four-embed-privacy-levels) and
@@ -5272,7 +5287,13 @@ failed-upgrade recovery remains under PROD-04.
 
 ### Custom privacy settings
 
-**Proposed for this device.** Open **Settings → Privacy → Custom**.
+**Available in the preview.** Open **Settings → Privacy → Custom**.
+The editor includes message and device previews, network lookups and
+transfers, supported site controls, browser links, typing indicators, DM
+read receipts and generic alerts. Other rows below are planned, including
+presence, separate lock-screen rules, per-type storage, connection rules
+and device lock. See [what carries over](PRIVACY.md#preview-privacy-in-development-builds).
+
 Start from Low, Medium, High or Paranoid. Use the current preset as the
 starting point on first use. Keep one saved Custom profile per account
 on this device. The built-in presets stay unchanged.

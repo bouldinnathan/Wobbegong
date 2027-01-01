@@ -16,7 +16,7 @@ filter. Keep sensitive information out of commit messages. The command
 doesn't contact a remote, change task counts or establish release readiness.
 In a source archive or without a local `dev` branch, use `--once` instead.
 
-Use `./watch-coverage --list V017` for the [proposed v0.1.7 UI update](PROJECT_PLAN.md#proposed-v017-ui-update).
+Use `./watch-coverage --list V017` for the [v0.1.7 UI update](PROJECT_PLAN.md#v017-ui-update).
 This view combines the UI work with Markdown and default-browser links.
 It reuses the existing tasks, so adding it does not change project totals.
 

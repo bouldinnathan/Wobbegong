@@ -8,6 +8,23 @@ Ordinary daemon builds also limit overlay binds and peer connections to
 `wbg-daemon` build with `--features experimental-remote`; that build is not
 admitted for human or production use.
 
+## Find your way around chat
+
+The [v0.1.7 preview](../../DEVELOPMENT.md#try-the-development-build) opens
+in **Simple** unless you already chose a view. The gear opens **Settings**.
+Change **View** to **Advanced** to see more technical information. Your
+preview privacy level stays the same.
+
+| I want to… | Where to go |
+| --- | --- |
+| Start a chat | Choose **Add contact**, then accept an invite, create one or look up a handle. |
+| Return to the chat list on a phone | Use the back arrow beside the conversation name. Your draft stays with the chat. |
+| Attach a file, GIF, image, video or voice note | Choose **+** beside the message field. Available actions depend on the conversation and device. |
+| Copy, reply, react or edit | Open **•••** on the message. Choose **Copy source** for the original text. |
+| Mute a chat or see its security details | Open **•••** beside the conversation name. Choose **Inspector** for details. |
+| Manage linked devices, check a passphrase or disconnect a browser | Open **Settings → Account**. Older instructions call this panel **Account and Vault**. |
+| Manage routers or review failed sends | Open **Settings → Connections** or **Settings → Advanced → Pending delivery**. |
+
 ## Architecture & Files
 
 - [`launch.py`](launch.py) — Pure Python 3.10+ stdlib turnkey launcher and
@@ -81,9 +98,9 @@ admitted for human or production use.
     in memory until lock. The vault setting can keep newly fetched ciphertext
     for offline use. An attachment already visible in a DM can be reused in
     that DM without a second upload. The original encrypted blocks still need
-    to be reachable. The client also supports strict consent-gated link
-    unfurling (`"Unfurl Link Preview (Consent Required)"` — never auto-fetched).
-  - **GIF** beside the compose box searches three bundled Open Doodles
+    to be reachable. Website previews require a click by default. Development
+    builds also support [site permissions](#choose-what-loads-in-a-chat).
+  - **+ → GIF** beside the compose box searches three bundled Open Doodles
     animations. Select one to stage it as an encrypted attachment. Searching
     and viewing the picker work offline. The source files total about 172 KiB.
     [Open Doodles license](https://www.opendoodles.com/about)
@@ -112,6 +129,52 @@ admitted for human or production use.
   reactions, tombstones, epoch revocation, and encrypted call frames with zero
   console/CSP/HTTP errors.
 
+## Choose what loads in a chat
+
+These controls are in the development UI after Linux v0.1.6.
+
+1. Open the **Settings** gear, choose **Privacy** and find **Preview privacy**.
+2. Leave **High** selected to use local previews and small authorized
+   Wobbegong images and GIFs without automatically contacting websites.
+   Choose **Paranoid** to reveal each item yourself, even a cached image.
+   In a chat, **Show included preview** reveals a card already in the
+   message. **Load once from example.org** contacts that website.
+3. To automate website previews, open the chat first. Choose **Medium**,
+   expand **Allowed and blocked websites**, enter a site such as
+   `example.org` and choose **Allow in this chat**. **Low** also offers
+   **Allow across accepted chats**. An approved site can see which URL
+   the Wobbegong host requests, its IP address and when you viewed a link.
+   Use **Block site** to stop contact with that HTTPS site through the
+   chat controls. Use **Revoke** to remove a saved approval.
+4. Choose **Save and apply**. Check the active level and save status.
+   **Cancel** discards edits. A site approval can become active again if
+   you return to a less restrictive level.
+
+For finer control, choose **Custom** and select **Start from** before
+editing the groups. **Tap** waits for you and **Never** disables that
+preview. The stricter rule wins. For example, setting **GIFs on this
+device** to **Never** also prevents GIF previews from Wobbegong. Website
+permissions never start the YouTube player or a provider search for you.
+
+In **Activity and alerts**, set **Share when I’m typing** or **Share DM
+read receipts** to **Never** and save before opening the conversation.
+Both start on, even with Paranoid previews. Private reads clear the
+unread count and leave delivery confirmation in place. This vault keeps
+those reads private if you later turn sharing on. Previously queued read
+receipts may still arrive. For enabled message alerts, choose a generic
+alert with or without sound, sound alone or **Never**. Quiet hours and
+muted chats still apply. Android mailbox alerts are separate. Changing
+**Start from** keeps your activity choices. Resetting all Custom choices
+restores the defaults, including typing and read sharing.
+
+**What carries over.** Your level and Custom choices stay in the vault
+across restarts and port changes. They apply to browsers paired to that
+same vault. A linked device with its own vault has separate settings.
+Check **Allowed and blocked websites** in each browser. This list stays
+with the browser profile, address and port. The portable and
+separate-account launchers can change ports on restart. See
+[privacy limits and storage](../../docs/PRIVACY.md#preview-privacy-in-development-builds).
+
 ## Read long messages
 
 DMs, Space messages and thread replies longer than eight lines or 800
@@ -121,9 +184,24 @@ again. **Copy full text** copies the original message, including Markdown
 and line breaks, even when the preview is collapsed. A single long
 Wobbegong code keeps its compact copy button.
 
-## Update from Account and Vault
+The preview renders emphasis, lists, inline code, fenced code and links
+in DMs and Spaces. Raw HTML stays text. Select a link to review its address.
+Choose **Copy link** or **Open in browser**. The Linux desktop launcher
+asks the system browser to open it. A paired browser opens a separate
+tab. The Android preview asks the system to handle the link and can lock
+on leaving the app. A blocked launch leaves the address available to copy.
 
-On Linux, unlock the vault and choose **Update** beside the close button in
+## Update Wobbegong
+
+On a supported system package with the v0.1.7 interface, go to
+**Settings → Update → Check for updates**. If a newer signed release is
+available, choose **Update Wobbegong**. Review the indicated versions and
+confirm in the terminal. Reopen the app after it reports success.
+An expired offer needs a new check. **Manual update** has the fallback
+command for supported packages. A development checkout uses the
+[source update instructions](../../DEVELOPMENT.md#try-the-development-build).
+
+On Linux v0.1.6, unlock the vault and choose **Update** beside the close button in
 the upper-right corner of **Account and Vault**. If prompted, select how
 Wobbegong was installed on the computer running it. On recognized
 installations, **Check for updates** asks that computer to fetch a signed
@@ -150,7 +228,7 @@ before leaving your vault. Save drafts and finish calls first.
 
 ## Transfer browser settings
 
-1. Unlock Wobbegong and open **Account and Vault → Transfer browser settings**.
+1. Unlock Wobbegong and open **Settings → Appearance → Transfer browser settings**.
    Only **Theme** is selected by default. Select **Accent color** to
    copy the accent independently. Select **Browser layout** to
    include **Simple** or **Advanced**. Select **Quiet hours** to include

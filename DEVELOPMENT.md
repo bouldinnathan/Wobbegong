@@ -12,6 +12,11 @@ archives. Use only the section that matches the build you have.
 
 ## Try the development build
 
+The v0.1.7 preview starts in **Simple**. Choose the gear and change **View**
+to **Advanced** to keep technical details visible. Choose **Privacy** to
+change how previews, read receipts and typing indicators work. See the
+[chat controls](clients/wobbegong-secure/README.md#find-your-way-around-chat).
+
 Use a trusted `dev` checkout on Linux with the
 [build prerequisites](#linux-source-build-requirements). Run the commands
 from the repository root. This builds the desktop, CLI and daemon without
@@ -296,7 +301,7 @@ that same vault option after stopping the launcher.
 The separate Python gateway is for local testing on a trusted workstation.
 [Secure client guide](clients/wobbegong-secure/README.md)
 
-Choose **Disconnect this browser** on the locked screen or in **Account and Vault**
+Choose **Disconnect this browser** on the locked screen or in **Settings → Account**
 to end that browser's session. In a terminal with the managed Linux install,
 paste this to use the short commands below.
 
@@ -439,7 +444,7 @@ keeps existing authenticated connections and pauses new outgoing connections
 while it cannot read and validate the saved keys.
 
 The default 256 MiB cap applies to the node's encrypted blocks. Open
-**Account and Vault** to see used bytes and the configured limit. Headless
+**Settings → Storage & media** to see used bytes and the configured limit. Headless
 operators can read `media_storage` in `wbg status`. Save a cap for the
 selected vault and apply it without a restart.
 
@@ -461,7 +466,7 @@ and SQLite overhead are separate from the block quota.
 Nodes started with `wbgd --relay` can accept opaque replicas from their
 connected peers, subject to the local block quota. A relay reserves room for
 the whole encrypted attachment and commits it once all chunks arrive. Pending
-reservations appear in **Account and Vault** and under `media_storage` in
+reservations appear in **Settings → Storage & media** and under `media_storage` in
 `wbg status`. Available bytes subtract both stored ciphertext and pending
 reservations. On a node that also runs a client, new local attachments must
 fit in that available space. At the limit, relays refuse new files that
@@ -557,7 +562,7 @@ toolchains.
 The packagers check that the desktop launcher or Android engine contains the
 UI assets from the current checkout.
 
-To identify an installed build, open **Account and Vault** and select the
+To identify a development build, open **Settings → Advanced** and select the
 build label to copy its full source commit. `wbg status` reports the running
 daemon's `build_version` and `build_source_commit`. The desktop commands
 also show their own build with `--version`. Test packages and managed installs
