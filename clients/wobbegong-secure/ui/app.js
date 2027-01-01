@@ -1269,6 +1269,10 @@
     return true;
   }
 
+  function nearTimelineBottom(timeline) {
+    return timeline.scrollHeight - timeline.scrollTop - (timeline.clientHeight || 0) < 32;
+  }
+
   async function markVisibleConversationRead() {
     const scope = viewedScope();
     if (!scope) {
@@ -1280,17 +1284,17 @@
     }
     const key = scopeKey(scope.kind, scope.id);
     if (scope.kind === "channel") {
-      const unread = state.unreadScopes.has(key);
-      if (unread) {
-        clearUnreadForScope(key);
-        renderSpaceRail();
-        renderSidebar();
-      }
-      if (unread || state.deferredChannel === scope.id ||
-          el("message-timeline").dataset.view !== JSON.stringify(["channel", scope.id, null])) {
+      const timeline = el("message-timeline");
+      if (state.deferredChannel === scope.id ||
+          timeline.dataset.view !== JSON.stringify(["channel", scope.id, null])) {
         state.deferredChannel = null;
         renderThreadDrawer();
         renderTimeline();
+      }
+      if (state.unreadScopes.has(key) && nearTimelineBottom(timeline)) {
+        clearUnreadForScope(key);
+        renderSpaceRail();
+        renderSidebar();
       }
     } else {
       if (history.deferredMessages) renderTimeline();
@@ -19547,7 +19551,7 @@
     state.activeThreadRootId = null;
     renderComposeStaging();
     renderTimeline(false, "Loading saved messages…");
-    if (viewedScope()) {
+    if (viewedScope() && nearTimelineBottom(el("message-timeline"))) {
       clearUnreadForScope(scopeKey("channel", channelId));
     }
 
@@ -19936,16 +19940,17 @@
         if (isActiveScope) {
           renderTimeline();
           renderThreadDrawer();
-        } else {
-          if (state.navMode === "space" && state.activeChannelId === msg.scope_id) state.deferredChannel = msg.scope_id;
-          if (isBrandNew && msg.sender_id !== state.account?.account_id) {
+        } else if (state.navMode === "space" && state.activeChannelId === msg.scope_id) {
+          state.deferredChannel = msg.scope_id;
+        }
+        if (isBrandNew) {
+          const following = isActiveScope && nearTimelineBottom(el("message-timeline"));
+          if (!following && msg.sender_id !== state.account?.account_id) {
             incrementUnreadForScope(scopeKey("channel", msg.scope_id));
             renderSpaceRail();
             renderSidebar();
           }
-        }
-        if (isBrandNew) {
-          maybeNotifyIncomingMessage(msg, isActiveScope);
+          maybeNotifyIncomingMessage(msg, following);
         }
       }
     } else if (eventName === "dm_seed_notice") {
@@ -28379,7 +28384,7 @@
     const timeline = el("message-timeline");
     const height = timeline.scrollHeight;
     const top = timeline.scrollTop;
-    const nearBottom = height - top - (timeline.clientHeight || 0) < 32;
+    const nearBottom = nearTimelineBottom(timeline);
     const scope = currentScope();
     const history = scope?.kind === "dm" ? state.dmHistory : null;
     if (history) {
@@ -35984,11 +35989,14 @@
       showPhonePane(pane === "list" ? "conversation" : "list");
     });
     phoneLayout?.addEventListener("change", markVisibleConversationRead);
-    if (!dmReadObserver) {
-      const checkDm = () => { if (currentScope()?.kind === "dm") void markVisibleConversationRead(); };
-      el("message-timeline").addEventListener("scroll", checkDm);
-      window.addEventListener("resize", checkDm);
-    }
+    const checkTimeline = () => {
+      const scope = currentScope();
+      if (scope?.kind === "channel" ? state.unreadScopes.has(scopeKey("channel", scope.id)) : !dmReadObserver) {
+        void markVisibleConversationRead();
+      }
+    };
+    el("message-timeline").addEventListener("scroll", checkTimeline);
+    window.addEventListener("resize", checkTimeline);
     phoneLayout?.addEventListener("change", syncPhoneHeader);
     reducedMotion?.addEventListener("change", pauseOpenGifs);
     phoneLayout?.addEventListener("change", syncInspectorButton);
