@@ -14,7 +14,7 @@ paid service, shared storage or automatic discovery is needed for this path.
 
 From the repository root, run `./watch_coverage` (also `./watch-coverage`)
 for progress, `./watch-coverage --list V015` for the [Linux release steps](RELEASE_015.md),
-`./watch-coverage --list ROADMAP` for the December backlog,
+`./watch-coverage --list ROADMAP` for the current roadmap,
 `./watch_coverage --list ROUTING` for the three routing rounds,
 `./watch_coverage --list PATCH` for the Linux v0.1.3 checklist,
 `./watch_coverage --list LINUX` for Linux installation and updates,
@@ -203,7 +203,7 @@ verified work in this plan, never elapsed effort or security assurance.
 | ROUTING | DM routing updates | NET-19 NET-20 NET-21 NET-22 NET-23 NET-28 NET-24 NET-25 NET-13 NET-14 NET-26 NET-27 NET-16 NET-17 NET-18 NET-10 NET-07 NET-12 |
 | PATCH | Linux v0.1.3 trial | NET-19 NET-20 NET-21 NET-22 NET-23 NET-28 NET-25 DAY-09 NET-01 NET-06 REL-07 REL-08 REL-10 REL-11 REL-12 REL-20 |
 | LINUX | Linux install and update | REL-13 REL-14 REL-15 REL-16 REL-18 REL-20 |
-| DAILY | Daily usability | DAY-01 DAY-09 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 MOB-02 MOB-07 DAY-06 REL-03 |
+| DAILY | Daily usability | DAY-01 DAY-09 DAY-02 DAY-03 REL-05 DAY-04 DAY-11 REL-06 NET-11 DAY-05 MOB-02 MOB-07 DAY-06 REL-03 |
 | RELEASE | Linux release v0.1.2 | DAY-01 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 REL-01 REL-02 REL-04 REL-09 REL-17 NET-02 NET-08 DAY-07 DAY-08 MEDIA-06 REL-16 REL-19 |
 | NETWORK | Networking | ROUTING NET |
 | MOBILE | Android app and GrapheneOS testing | MOB-07 MOB-02 MOB |
@@ -269,6 +269,12 @@ records the recovery and publication history.
 - [x] DAY-07 [released] Send a picture, GIF and small file. Preview, reopen and download the original bytes. Show a clear error if a copy is unavailable.
 - [x] DAY-08 [released] Collapse long encoded values to one line. Copy the full value deliberately and keep private codes out of logs and notifications.
 - [x] DAY-09 [released] Match browser pairing to Wobbegong’s saved theme from the first frame. Fall back to the system light or dark setting. Use the app’s typography, spacing and controls. Check automatic and manual pairing in both modes, including the transition into the app, for any bright flash.
+- [ ] DAY-11 Render Markdown safely in DMs and Space channels. Support emphasis, lists, links, inline code and fenced code blocks. Keep the original message and offer **Copy source**.
+  Show escaped text, raw HTML and code literally. Preserve code indentation.
+  Show the destination before opening an HTTP or HTTPS link and block
+  unsafe URL schemes. Rendering a message must never fetch remote images
+  or link previews. Check that editing, reopening and copying preserve
+  the exact Markdown, including whitespace and line breaks.
 
 **Exit** — The DAILY view covers a working two-person text conversation,
 an outage, safe restart and recovery. Share feedback from real use before
@@ -4823,6 +4829,12 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
 
 - [x] EXT-01 [released] Extend signed Linux installs to more distributions through one bootstrap. Add portable and unattended profiles. Linux v0.1.4 includes [read-only diagnostics](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-local-status) and [package repair](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#repair-an-installed-linux-package). Isolated pacman and APT transactions restored a missing CLI.
 - [x] EXT-02 [released] Provide signed release channels, restart scheduling and verified peer or offline updates. Require separate consent for whole-system upgrades and preserve compatible recovery state.
+
+  The [newer Linux installer](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#update-only-wobbegong)
+  adds `--update-only` for installed packages and `--wobbegong-only` for
+  setup or repair. Daily package-only updates require a separate opt-in.
+  The original v0.1.5 download stays unchanged.
+
 - [ ] EXT-03 Transfer selected settings and encrypted backups across devices without reviving deleted content, cloning node identities or exposing recovery secrets.
 
   [Browser settings transfer](../clients/wobbegong-secure/README.md#transfer-browser-settings)
