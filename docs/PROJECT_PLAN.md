@@ -5,9 +5,9 @@ installed Linux client, invite one friend, talk in both directions, close
 the app and resume the same conversation. Send one message while the other
 person is offline. It should arrive once and stay visible after restart.
 
-[Linux v0.1.6](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.6)
-adds **Update** at the top right of **Account and Vault**. To get the button
-on an earlier system package, [update Wobbegong once](../README.md#updates)
+[Linux v0.1.7](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.7)
+opens in Simple view. Choose the gear for **Settings → Update**.
+On an earlier system package, [update Wobbegong once](../README.md#updates)
 and reopen the desktop. Start on a trusted LAN
 or VPN. Keep the browser interface on loopback. Use a known relay and
 non-sensitive messages during the experimental trial. No public port,
@@ -32,11 +32,10 @@ private builds, the Windows fix and the two independent Apple deferrals.
 
 **Make everyday chat easier on a phone and desktop.** A new user should
 be able to find a friend, read and send messages, and return to a draft
-without opening technical panels. The [development preview](../DEVELOPMENT.md#try-the-development-build)
-adds these changes to the shared v0.1.6 interface. The signed Linux
-packages remain at v0.1.6 until a separate release.
+without opening technical panels. The signed Linux package `0.1.7-1`
+includes the new shared interface.
 
-**Working in the preview.** [Chat and Settings](../clients/wobbegong-secure/README.md#find-your-way-around-chat)
+**In v0.1.7.** [Chat and Settings](../clients/wobbegong-secure/README.md#find-your-way-around-chat)
 use Simple by default. The gear, conversation menu and attachment menu
 work at phone widths. Markdown keeps the original text. The four levels
 and the saved Custom rules survive a port change. Website grants and
@@ -5297,7 +5296,7 @@ The editor includes message and device previews, network lookups and
 transfers, supported site controls, browser links, typing indicators, DM
 read receipts and generic alerts. Other rows below are planned, including
 presence, separate lock-screen rules, per-type storage, connection rules
-and device lock. See [what carries over](PRIVACY.md#preview-privacy-in-development-builds).
+and device lock. See [what carries over](PRIVACY.md#preview-privacy).
 
 Start from Low, Medium, High or Paranoid. Use the current preset as the
 starting point on first use. Keep one saved Custom profile per account

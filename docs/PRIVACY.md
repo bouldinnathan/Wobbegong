@@ -10,11 +10,12 @@ size, service relationships, and endpoint behavior can still be identifying.
 <a id="what-linux-v014-ships"></a>
 
 <a id="what-linux-v015-ships"></a>
+<a id="what-linux-v016-ships"></a>
 
-## What Linux v0.1.6 ships
+## What Linux v0.1.7 ships
 
-The [experimental Linux release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.6)
-uses revision `0.1.6-1` from [`2827b6c86f3a`](https://github.com/bouldinnathan/Wobbegong/commit/2827b6c86f3ae8da3f9902d93664b23c9a2f0e35)
+The [experimental Linux release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.7)
+uses revision `0.1.7-1` from [`48c9cbbfa04f`](https://github.com/bouldinnathan/Wobbegong/commit/48c9cbbfa04fd84128fa88fcf244d8ad31f5ff3f)
 for signed native packages and the portable desktop. Use a trusted LAN or
 VPN and non-sensitive conversations. Independent review is still open.
 
@@ -31,16 +32,18 @@ VPN and non-sensitive conversations. Independent review is still open.
 | Queued saves | Choosing **Queue offline save** lets encrypted parts persist on this device through a lock or restart. The encrypted vault holds the message reference and progress. Unlocking resumes requests for missing parts. Cancelling removes unfinished parts for that job. Completed copies require separate removal. |
 | Local deletion | [DM timers](#local-dm-timers) start off. When enabled, they can delete unread and unsent messages from this vault across paired browsers. Copies on other devices, routers or backups may remain. |
 | Recovery | Restart locks the vault. Keep the original vault files and passphrase. A stopped-vault snapshot can be checked, but the app has no snapshot restore command or operator password reset. |
-| Updates | In **Account and Vault → Update**, only **Check for updates** requests a signed status check. Opening the panel makes no network request. Installing requires separate confirmation. Online update checks reveal the requesting IP and timing to the distribution service. Signed update restrictions can persist in the Linux user's installer state outside the chat vault. A portable installation can also leave browser data on the host. |
+| Updates | In **Settings → Update**, only **Check for updates** requests a signed status check. Opening the panel makes no network request. Installing requires separate confirmation. Online update checks reveal the requesting IP and timing to the distribution service. Signed update restrictions can persist in the Linux user's installer state outside the chat vault. A portable installation can also leave browser data on the host. |
 
 See the [media guide](MEDIA.md) and [Linux instructions](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md).
 The Android trial is internal. There is no public APK. The longer-term
 [privacy principles](#privacy-principles) describe the project’s goals.
 
-## Preview privacy in development builds
+<a id="preview-privacy-in-development-builds"></a>
 
-The development UI adds **Settings → Privacy → Preview privacy** after
-Linux v0.1.6. Choose a level and select **Save and apply**. The level
+## Preview privacy
+
+On Linux v0.1.7, open **Settings → Privacy → Preview privacy**.
+Choose a level and select **Save and apply**. The level
 controls message previews independently of the Simple or Advanced view.
 No website starts approved.
 
@@ -165,7 +168,7 @@ closed. By default, displaying the conversation marks messages read and
 sends a read receipt. This records what the app displayed. It cannot tell
 whether someone read the words.
 
-In the [development UI](#preview-privacy-in-development-builds), select
+In the [preview privacy settings](#preview-privacy), select
 **Custom → Activity and alerts** and set **Share DM read receipts** to
 **Never**. Choose **Save and apply** before opening the DM. Unread counts
 still clear and the sender still gets delivery confirmation. This vault
@@ -264,7 +267,7 @@ router's approval in place. A backup may contain a copy of the key.
 
 ## Browser layout
 
-In the v0.1.7 preview, open **Settings → View**. New profiles start in
+In v0.1.7, open **Settings → View**. New profiles start in
 **Simple** with the desktop Inspector closed. An explicit choice of
 **Advanced** stays in place. Use **••• → Inspector** in a conversation
 to see threads, members or security. Advanced starts with technical details

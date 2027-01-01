@@ -10,7 +10,7 @@ admitted for human or production use.
 
 ## Find your way around chat
 
-The [v0.1.7 preview](../../DEVELOPMENT.md#try-the-development-build) opens
+The [Linux v0.1.7 desktop](../../README.md) opens
 in **Simple** unless you already chose a view. The gear opens **Settings**.
 Change **View** to **Advanced** to see more technical information. Your
 preview privacy level stays the same.
@@ -131,7 +131,7 @@ preview privacy level stays the same.
 
 ## Choose what loads in a chat
 
-These controls are in the development UI after Linux v0.1.6.
+These controls are available in Linux v0.1.7.
 
 1. Open the **Settings** gear, choose **Privacy** and find **Preview privacy**.
 2. Leave **High** selected to use local previews and small authorized
@@ -173,7 +173,7 @@ same vault. A linked device with its own vault has separate settings.
 Check **Allowed and blocked websites** in each browser. This list stays
 with the browser profile, address and port. The portable and
 separate-account launchers can change ports on restart. See
-[privacy limits and storage](../../docs/PRIVACY.md#preview-privacy-in-development-builds).
+[privacy limits and storage](../../docs/PRIVACY.md#preview-privacy).
 
 ## Read long messages
 
@@ -336,7 +336,7 @@ Use a separate device request to try the link preview.
 
 ### Link a second device in the app preview
 
-Use Linux v0.1.6 or the private Android build with a disposable account.
+Use Linux v0.1.7 or the private Android build with a disposable account.
 An approval records a
 device key. The linked app still needs the original device for account
 recovery and regular chat. The [Linux inbox preview](#receive-ordinary-texts-while-the-desktop-is-off)
@@ -2802,7 +2802,7 @@ or [shared history router](#remember-a-shared-history-router) for the selected c
 #### Set up the linked inbox in the Linux app
 
 Launch each profile through the regular Linux desktop launcher. A manually
-paired browser cannot use the inbox. Public v0.1.6 linked inboxes require
+paired browser cannot use the inbox. Public v0.1.7 linked inboxes require
 a router pinned to `127.0.0.1`. Try this on one test machine with different
 profile directories and the same pinned router for all three profiles.
 Ordinary desktop DMs still support approved remote routers.

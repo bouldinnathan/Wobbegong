@@ -11,17 +11,18 @@ There is no supported production release or security-maintenance branch.
 | Version | Security support |
 | --- | --- |
 | Current source snapshot | Development fixes only |
-| [Linux v0.1.6](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.6) | Current experimental release for trusted networks. Use signed revision `0.1.6-1` from [`2827b6c86f3a`](https://github.com/bouldinnathan/Wobbegong/commit/2827b6c86f3ae8da3f9902d93664b23c9a2f0e35). |
-| Linux v0.1.0 through v0.1.5 | Superseded. Update and restart before pairing another browser or linking a device. |
+| [Linux v0.1.7](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.7) | Current experimental release for trusted networks. Use signed revision `0.1.7-1` from [`48c9cbbfa04f`](https://github.com/bouldinnathan/Wobbegong/commit/48c9cbbfa04fd84128fa88fcf244d8ad31f5ff3f). |
+| Linux v0.1.0 through v0.1.6 | Superseded. Update and restart before pairing another browser or linking a device. |
 
 <a id="linux-v014-boundaries"></a>
 
 <a id="linux-v015-boundaries"></a>
+<a id="linux-v016-boundaries"></a>
 
-### Linux v0.1.6 boundaries
+### Linux v0.1.7 boundaries
 
 Use the [signed APT or pacman feed](README.md#updates) for installed packages.
-On a packaged desktop, **Account and Vault → Update → Update Wobbegong only**
+On a packaged desktop, **Settings → Update → Update Wobbegong**
 asks for confirmation in a local terminal. Verify that it names only
 Wobbegong before approving. A paired browser can copy the update command.
 Update the [portable desktop](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#portable-desktop)
@@ -51,7 +52,7 @@ on the original device and notify the affected contacts through another
 trusted channel. Offline devices can retain data and miss the notice.
 This Linux release includes no public Android or GrapheneOS APK.
 
-See [v0.1.6 privacy and storage limits](docs/PRIVACY.md#what-linux-v016-ships)
+See [v0.1.7 privacy and storage limits](docs/PRIVACY.md#what-linux-v017-ships)
 for discovery, receipt semantics, storage limits, media repair and streaming.
 
 The repository may change formats and APIs without migration compatibility

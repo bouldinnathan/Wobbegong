@@ -17,12 +17,20 @@ At the separate scheduling prompt, **Enter** keeps your existing schedule,
 even a full-system one. After choosing Wobbegong only, type `y` there to
 switch to daily Wobbegong-only updates.
 
-Already have Wobbegong? Use the [one-time package update](#updates)
-to get the new button. Then open **Account and Vault → Update** in the
-upper-right corner. **Update Wobbegong only** opens a local terminal
-for confirmation on supported Linux desktops. Other packages and your
-update schedule stay unchanged. Paired browsers can copy the update
-command to run on the host.
+**Already installed?** Use the [one-time package update](#updates).
+On v0.1.6 you can also choose **Account and Vault → Update → Update
+Wobbegong only**. Confirm in the terminal and reopen after success.
+Other packages and your update schedule stay unchanged.
+
+**New in v0.1.7** — Simple view starts with a single Settings gear.
+Use **+** for attachments and **•••** for message actions. Markdown keeps
+the original text. Choose **Settings → Privacy** for Low, Medium, High,
+Paranoid or Custom. High uses local and permitted Wobbegong copies.
+Paranoid waits for a tap. To turn off typing and read receipts, choose
+**Custom → Activity and alerts**, then **Save and apply**. Website
+permissions stay in the browser. The level and Custom rules stay in
+the encrypted vault. **Settings → Update** shows the installed version
+and checks for a newer signed version on request.
 
 Keep or edit the suggested name and set your vault passphrase. The desktop
 launcher pairs its window automatically on supported browsers. If asked, run
@@ -33,7 +41,7 @@ Use `/usr/bin/wbg ui url` if the window does not open. Compare safety codes
 and choose **Require verified contacts** to restrict outgoing messages and
 files. Direct calls are disabled pending independent review.
 
-To connect, enter a relay hostname or IP at signup or in **Mesh**.
+To connect, enter a relay hostname or IP at signup or in **Settings → Connections**.
 Host-only setup uses **TCP 19410**. Use `host:port` for a different port.
 Compare the fingerprint with the operator before choosing **Trust and connect**.
 Wobbegong saves the key and reconnects after unlock. Verify changed keys
@@ -93,7 +101,7 @@ clients. Run `wbg router links` on both hosts. The operator who sees
 **incoming** checks the other router’s fingerprint over a trusted channel
 and runs `wbg router approve`. Check for **return forwarding available**
 on the outgoing side. Only the upstream needs to accept a connection.
-If messages are pending, check **Mesh → Network diagnostics**. A missing
+If messages are pending, check **Settings → Connections → Network diagnostics**. A missing
 receipt can mean that the return path is down.
 
 ## Updates
