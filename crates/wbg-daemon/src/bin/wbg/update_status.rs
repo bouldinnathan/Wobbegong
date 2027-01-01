@@ -629,10 +629,27 @@ pub(super) fn launch_desktop(
     ))
 }
 
-fn install_update() -> Result<(), &'static str> {
+fn install_update(args: &[String]) -> Result<(), &'static str> {
     use std::io::{self, IsTerminal, Write};
+    // A reviewed offer narrows the signed package transaction. It never
+    // replaces local confirmation, package authentication or the saved floor.
+    let usage = "Usage: wbg updates install";
+    let review = match args {
+        [] => None,
+        [flag, from, offer, until]
+            if flag == "--reviewed"
+                && system_notice::version(offer).map_err(|_| usage)?
+                    > system_notice::version(from).map_err(|_| usage)? =>
+        {
+            Some((from, offer, until.parse::<u64>().map_err(|_| usage)?))
+        }
+        _ => return Err(usage),
+    };
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("Run wbg updates install from an interactive terminal.");
+    }
+    if let Some((from, offer, _)) = review {
+        println!("Installed {from} → offered {offer}");
     }
     println!(
         "Update only Wobbegong from its signed repository. Your automatic update schedule stays unchanged."
@@ -649,7 +666,23 @@ fn install_update() -> Result<(), &'static str> {
         println!("Cancelled. No packages were changed.");
         return Ok(());
     }
-    let result = Command::new("/bin/sh")
+    let mut command = Command::new("/bin/sh");
+    command
+        .env_remove("WBG_REVIEWED_FROM")
+        .env_remove("WBG_REVIEWED_OFFER");
+    if let Some((from, offer, until)) = review {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| "Check the system clock and try again.")?
+            .as_secs();
+        if until <= now || until - now > 300 {
+            return Err("The update review expired. Check for updates again in Settings.");
+        }
+        command
+            .env("WBG_REVIEWED_FROM", from)
+            .env("WBG_REVIEWED_OFFER", offer);
+    }
+    let result = command
         .args([
             "-c",
             include_str!("../../../../../packaging/wobbegong-secure-linux/install-release.sh"),
@@ -670,10 +703,7 @@ fn install_update() -> Result<(), &'static str> {
 
 pub(super) fn manage_updates(action: &str, args: &[String]) -> Result<(), &'static str> {
     if action == "install" {
-        if !args.is_empty() {
-            return Err("Usage: wbg updates install");
-        }
-        return install_update();
+        return install_update(args);
     }
     // ExecCondition runs in the user service itself. Do not query systemd,
     // start another service or connect to the daemon here.

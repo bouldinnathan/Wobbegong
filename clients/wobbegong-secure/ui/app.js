@@ -126,6 +126,10 @@
   let vaultPassphraseCheck = null;
   let linuxUpdateRequest = null;
   let linuxUpdateHold = "";
+  let linuxUpdateReport = null;
+  let linuxUpdateError = "";
+  let linuxUpdateTimer = null;
+  let linuxRunningVersion = "";
   let desktopUpdateRequest = null;
   let publicHandleRequest = null;
   let requestLimitsView = null;
@@ -17208,6 +17212,9 @@
 
   function purgeUnlockedClientState() {
     state.desktopUpdateTerminal = false;
+    linuxUpdateReport = null;
+    linuxUpdateError = "";
+    window.clearTimeout(linuxUpdateTimer);
     coveredScope = null;
     clearUnreadInbox();
     resetSignupForm?.();
@@ -17367,10 +17374,13 @@
     copyBuild.dataset.commit = commit;
     copyBuild.textContent = commit ? "Build " + commit.slice(0, 12) : "";
     if (!androidWebView && Object.hasOwn(status, "linux_update_installation")) {
+      linuxRunningVersion = version;
       const kind = status.linux_update_installation;
       const installation = ["package", "portable", "unknown"].includes(kind) ? kind : "";
       if (installation !== state.linuxUpdateInstallation) {
         setLinuxUpdatePanel(false);
+        linuxUpdateReport = null;
+        linuxUpdateError = "";
         state.linuxUpdateInstallation = installation;
       }
     }
@@ -32465,36 +32475,113 @@
   // The copy fallback uses only these fixed instructions. Never interpolate
   // host paths, service responses or free-form user input into a shell command.
   function linuxUpdateCommand() {
-    if (linuxUpdateHold || linuxUpdateRequest) return "";
+    if (linuxUpdateHold || linuxUpdateRequest || desktopUpdateRequest ||
+        linuxUpdateReport?.state === "newer") return "";
     const installation = el("vault-update-installation").value;
     if (installation !== "package" && installation !== "portable") return "";
     const mode = installation === "package" ? "--update-only" : "--portable stable";
     return String.raw`(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.6/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" c06d712f5b123b3347f2179184f8a5897b7ccb3669a3833731ab28bba542979c "$wbg_install" | sha256sum -c - && sh "$wbg_install" ${mode})`;
   }
 
-  function renderLinuxUpdateAction() {
-    const installation = el("vault-update-installation").value;
-    const command = linuxUpdateCommand();
-    const terminal = Boolean(command) && desktopUpdateAllowed();
-    const now = el("vault-update-now");
-    now.classList.toggle("hidden", !terminal);
-    now.disabled = !terminal || Boolean(desktopUpdateRequest);
-    el("vault-update-copy").classList.toggle("btn-primary", !terminal);
-    el("vault-update-copy").classList.toggle("btn-secondary", terminal);
-    const guidance = el("vault-update-steps");
-    guidance.textContent = "";
-    if (terminal) {
-      guidance.textContent = "Only Wobbegong will update. Other packages and your update schedule stay unchanged. Confirm in the terminal and enter your administrator password if prompted. Reopen Wobbegong after the update.";
-    } else if (command) {
-      guidance.textContent = installation === "package"
-        ? "Run this on the Linux computer running Wobbegong. Only Wobbegong will update. Other packages and your update schedule stay unchanged. Reopen the app or restart the service when ready."
-        : "For the stable copy in ~/Wobbegong-portable, copy this command, quit Wobbegong and run it in a terminal on that computer. Reopen with ~/Wobbegong-portable/current/start.";
-    } else if (installation === "other") {
-      guidance.textContent = "For a custom folder, preview or source build, follow the update instructions for your original installation.";
+  // Keep notices in this unlocked session only. The host checks its own
+  // clock, including the publisher's expiry, again before opening a terminal.
+  function verifiedUpdateReport(result, started) {
+    const revision = /^(?:0|[1-9]\d{0,5})(?:\.(?:0|[1-9]\d{0,5})){2}-[1-9]\d{0,5}$/;
+    if (!["available", "current", "newer", "withdrawn"].includes(result?.state) ||
+        typeof result.installed !== "string" || !revision.test(result.installed) ||
+        !Number.isSafeInteger(result.checked_at) || !Number.isSafeInteger(result.valid_until) ||
+        result.checked_at < 1 || result.valid_until > 8640000000000 ||
+        result.valid_until <= result.checked_at || result.valid_until - result.checked_at > 300) return null;
+    if (result.state === "withdrawn") {
+      if (result.offered !== null) return null;
+    } else {
+      if (typeof result.offered !== "string" || !revision.test(result.offered)) return null;
+      const parts = text => text.split(/[.-]/).map(Number);
+      const local = parts(result.installed);
+      const offer = parts(result.offered);
+      const index = offer.findIndex((value, i) => value !== local[i]);
+      const expected = index < 0 ? "current" : offer[index] > local[index] ? "available" : "newer";
+      if (result.state !== expected) return null;
     }
+    return { ...result, started, duration: (result.valid_until - result.checked_at) * 1000 };
+  }
+
+  function freshUpdateOffer() {
+    const elapsed = Date.now() - linuxUpdateReport?.started;
+    return !linuxUpdateHold && !linuxUpdateError && linuxUpdateReport?.state === "available" &&
+      elapsed >= 0 && elapsed < linuxUpdateReport.duration;
+  }
+
+  function renderLinuxUpdateAction() {
+    window.clearTimeout(linuxUpdateTimer);
+    const open = linuxUpdateVisible();
+    const installation = el("vault-update-installation").value;
+    const known = open && state.linuxUpdateInstallation !== "unknown";
+    const report = known && linuxUpdateReport;
+    const checking = Boolean(linuxUpdateRequest);
+    const launching = Boolean(desktopUpdateRequest);
+    const command = open ? linuxUpdateCommand() : "";
+    const choose = open && !known;
+    const offer = known && freshUpdateOffer() && !checking;
+    const terminal = offer && desktopUpdateAllowed();
+    const copy = Boolean(command) && ((offer && !terminal) || choose);
+    const check = el("vault-update-check");
+    const now = el("vault-update-now");
+    const result = el("vault-update-result");
+    const elapsed = report && Date.now() - report.started;
+    const stale = report && (elapsed < 0 || elapsed >= report.duration);
+
+    el("vault-update-running").textContent = open && linuxRunningVersion ? "Running " + linuxRunningVersion : "";
+    el("vault-update-choose").classList.toggle("hidden", !choose);
+    el("vault-update-checks").classList.toggle("hidden", !known);
+    el("vault-update-versions").classList.toggle("hidden", !report);
+    el("vault-update-installed").textContent = report ? report.installed : "";
+    el("vault-update-offered").textContent = report ? report.offered || "Paused" : "";
+    el("vault-update-date").textContent = report
+      ? "Last verified " + new Date(report.checked_at * 1000).toLocaleString() : "";
+    result.classList.toggle("update-warning", Boolean(linuxUpdateHold || linuxUpdateError));
+    if (!known) result.textContent = "";
+    else if (checking) result.textContent = "Checking the signed notice…";
+    else if (linuxUpdateHold || linuxUpdateError) result.textContent = linuxUpdateHold || linuxUpdateError;
+    else if (stale) result.textContent = "Check again for the latest release.";
+    else if (!report) result.textContent = "";
+    else if (report.state === "current") {
+      result.textContent = linuxRunningVersion && linuxRunningVersion !== report.installed.split("-")[0]
+        ? "The latest release is installed. Finish calls and transfers, then reopen Wobbegong or restart the service."
+        : "Wobbegong is up to date.";
+    } else result.textContent = report.message;
+
+    if (report && !stale && !checking && !launching) {
+      linuxUpdateTimer = window.setTimeout(renderLinuxUpdateAction, report.duration - elapsed + 1);
+    }
+    check.classList.toggle("hidden", !known);
+    check.disabled = checking || launching;
+    check.classList.toggle("btn-primary", !offer);
+    check.classList.toggle("btn-secondary", Boolean(offer));
+    check.textContent = checking ? "Checking…" : linuxUpdateError ? "Retry"
+      : report && !stale ? "Check again" : "Check for updates";
+    el("vault-update-privacy").classList.toggle("hidden", !known);
+    now.classList.toggle("hidden", !terminal);
+    now.disabled = !terminal || launching;
+    now.textContent = launching ? "Opening…" : "Update Wobbegong";
+    el("vault-update-primary-copy").classList.toggle("hidden", !copy);
+    el("vault-update-copy").classList.toggle("hidden", copy);
+    const manual = installation === "portable"
+      ? "Copy the command, quit the stable app in ~/Wobbegong-portable and run it on that computer. Reopen with ~/Wobbegong-portable/current/start."
+      : "Run this on the Linux computer hosting Wobbegong. It updates only Wobbegong and keeps your schedule. Reopen the app or restart the service when ready.";
+    const guidance = el("vault-update-steps");
+    if (terminal) {
+      guidance.textContent = "Confirm in the terminal. Enter your administrator password there if asked. Other packages and your update schedule stay unchanged.";
+    } else if (copy) guidance.textContent = manual;
+    else if (choose && installation === "other") {
+      guidance.textContent = "For a custom folder, preview or source build, follow the instructions for your original installation.";
+    } else guidance.textContent = "";
     el("vault-update-command").value = command;
     el("vault-update-action").classList.toggle("hidden", !command);
-    el("vault-update-details").open = false;
+    const details = el("vault-update-details");
+    if (!command) details.open = false;
+    details.querySelector("summary").textContent = copy ? "Show command" : "Manual update";
+    el("vault-update-manual-help").textContent = !copy && command ? manual : "";
   }
 
   function setLinuxUpdatePanel(open) {
@@ -32506,16 +32593,13 @@
     const panel = el("vault-linux-update");
     panel.classList.toggle("hidden", !open);
     el("vault-updates").setAttribute("aria-expanded", String(open));
-    const choose = state.linuxUpdateInstallation === "unknown";
     const installation = el("vault-update-installation");
     installation.value = open ? state.linuxUpdateInstallation : "unknown";
-    el("vault-update-choose").classList.toggle("hidden", !choose);
-    el("vault-update-checks").classList.toggle("hidden", choose);
-    el("vault-update-result").textContent = open ? linuxUpdateHold : "";
-    el("vault-update-check").disabled = false;
     renderLinuxUpdateAction();
     if (open) {
-      (choose ? installation : el("vault-update-check")).focus();
+      const focus = state.linuxUpdateInstallation === "unknown" ? installation :
+        panel.querySelector("button.btn-primary:not(.hidden)") || el("vault-update-check");
+      focus.focus();
       panel.scrollIntoView({ block: "start" });
     }
   }
@@ -32527,22 +32611,24 @@
 
   function desktopUpdateAllowed() {
     return state.desktopUpdateTerminal && state.linuxUpdateInstallation === "package" &&
-      el("vault-update-installation").value === "package" && !linuxUpdateRequest && !linuxUpdateHold &&
-      linuxUpdateVisible();
+      el("vault-update-installation").value === "package" && !linuxUpdateRequest &&
+      freshUpdateOffer() && linuxUpdateVisible();
+  }
+
+  function updateTap(event) {
+    const button = event.currentTarget;
+    return event.isTrusted && linuxUpdateVisible() && !document.hidden && document.hasFocus() &&
+      !button.disabled && !button.closest(".hidden, [inert]") && button.getClientRects().length &&
+      getComputedStyle(button).visibility === "visible";
   }
 
   async function openDesktopUpdate(event) {
-    const button = event.currentTarget;
-    if (!event.isTrusted || !desktopUpdateAllowed() || desktopUpdateRequest ||
-        document.hidden || !document.hasFocus() || button.disabled ||
-        button.closest(".hidden, [inert]") || !button.getClientRects().length ||
-        getComputedStyle(button).visibility !== "visible") return;
+    if (!updateTap(event) || !desktopUpdateAllowed() || desktopUpdateRequest) return;
     const request = new AbortController();
     desktopUpdateRequest = request;
-    button.disabled = true;
-    el("vault-update-check").disabled = true;
     const feedback = el("vault-update-terminal-status");
     feedback.textContent = "Opening the update terminal…";
+    renderLinuxUpdateAction();
     let opened = false;
     try {
       const result = await apiRequest("POST", "/api/v1/desktop/update", {}, request.signal);
@@ -32552,40 +32638,48 @@
     }
     if (desktopUpdateRequest !== request) return;
     desktopUpdateRequest = null;
-    el("vault-update-check").disabled = false;
-    button.disabled = opened || !desktopUpdateAllowed();
+    // A successful launch is not an installation result. Recheck explicitly.
+    linuxUpdateReport = null;
     feedback.textContent = opened
-      ? "Follow the prompts in the terminal. Check the result there before restarting Wobbegong."
-      : "If no terminal opened, copy the update command and run it in a terminal on this computer.";
+      ? "Follow the prompts in the terminal. After it reports success, finish calls and transfers, then reopen Wobbegong."
+      : "If no terminal opened, check again or copy the update command under Manual update.";
+    renderLinuxUpdateAction();
+    if (!opened) el("vault-update-details").open = true;
   }
 
-  async function checkLinuxUpdate() {
-    if (!linuxUpdateVisible() || state.linuxUpdateInstallation === "unknown" ||
+  async function checkLinuxUpdate(event) {
+    if (!updateTap(event) || state.linuxUpdateInstallation === "unknown" ||
         linuxUpdateRequest || desktopUpdateRequest) return;
     el("vault-update-terminal-status").textContent = "";
     const request = new AbortController();
+    const started = Date.now();
     linuxUpdateRequest = request;
-    el("vault-update-check").disabled = true;
-    const status = el("vault-update-result");
-    status.textContent = "Checking the signed update notice…";
+    // Returning from a failed or cancelled check never restores an old grant.
+    if (linuxUpdateReport) linuxUpdateReport.duration = 0;
     renderLinuxUpdateAction();
     try {
       const result = await apiRequest("POST", "/api/v1/updates/check", {}, request.signal);
       if (request !== linuxUpdateRequest || !linuxUpdateVisible()) return;
-      if (result.state === "withdrawn") {
-        linuxUpdateHold = result.message || "The publisher paused this update. Check again later.";
-      } else if (["current", "newer", "available"].includes(result.state)) {
-        linuxUpdateHold = "";
+      if (result.state === "unavailable") {
+        linuxUpdateError = "Could not check for updates. Check the connection and try again.";
+      } else {
+        const report = verifiedUpdateReport(result, started);
+        if (!report) {
+          linuxUpdateError = linuxUpdateHold = "Could not verify the signed notice. Check your clock and retry before updating.";
+        } else {
+          linuxUpdateReport = report;
+          linuxUpdateError = "";
+          linuxUpdateHold = report.state === "withdrawn"
+            ? "Updates paused. Keep your data and check the publisher’s notice before restarting." : "";
+        }
       }
-      status.textContent = linuxUpdateHold || result.message || "Update status unavailable. Try again later.";
     } catch (_err) {
       if (request === linuxUpdateRequest) {
-        status.textContent = linuxUpdateHold || "Could not check the signed update notice. Try again later.";
+        linuxUpdateError = "Could not check for updates. Check the connection and try again.";
       }
     } finally {
       if (request === linuxUpdateRequest) {
         linuxUpdateRequest = null;
-        el("vault-update-check").disabled = false;
         renderLinuxUpdateAction();
       }
     }
@@ -35023,9 +35117,10 @@
       el("vault-update-installation").addEventListener("change", renderLinuxUpdateAction);
       el("vault-update-check").addEventListener("click", checkLinuxUpdate);
       el("vault-update-now").addEventListener("click", openDesktopUpdate);
-      el("vault-update-copy").addEventListener("click", () => {
-        if (!linuxUpdateVisible()) return;
+      const copyUpdate = event => {
+        if (!updateTap(event)) return;
         const command = linuxUpdateCommand();
+        if (!command) return;
         return copyToClipboard(command, "update command", () => {
           if (!linuxUpdateVisible() || command !== linuxUpdateCommand()) return;
           el("vault-update-details").open = true;
@@ -35034,7 +35129,9 @@
           field.select();
           showToast("Copy the selected command manually.", "info");
         });
-      });
+      };
+      el("vault-update-copy").addEventListener("click", copyUpdate);
+      el("vault-update-primary-copy").addEventListener("click", copyUpdate);
     }
     if (androidMailboxTrial) {
       const button = el("vault-mailbox-notifications");

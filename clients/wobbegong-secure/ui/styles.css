@@ -3026,27 +3026,59 @@ body.pairing {
 #vault-linux-update .muted-note {
   color: var(--text-secondary);
 }
+#vault-linux-update .update-heading,
+#vault-update-versions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 16px;
+}
+#vault-linux-update .update-heading {
+  justify-content: space-between;
+}
+#vault-update-running,
+#vault-update-versions {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+#vault-update-versions > div {
+  flex: 1 1 9em;
+}
+#vault-update-versions strong {
+  display: block;
+  color: var(--text-primary);
+  font-size: 16px;
+}
+#vault-linux-update p {
+  margin: 0;
+}
+#vault-linux-update .update-warning {
+  color: var(--text-primary);
+  border-inline-start: 3px solid var(--accent-signal);
+  padding-inline-start: 10px;
+}
+#vault-update-date:empty,
 #vault-update-result:empty,
 #vault-update-terminal-status:empty,
 #vault-update-steps:empty {
   display: none;
 }
-#vault-update-checks .inline-row {
-  flex-wrap: wrap;
-}
-#vault-update-privacy {
-  flex: 1 1 13em;
-}
 #vault-update-buttons {
-  justify-content: flex-end;
+  justify-content: flex-start;
   flex-wrap: wrap;
+}
+#vault-update-buttons .btn {
+  white-space: normal;
+  min-height: 40px;
 }
 #vault-update-details summary {
   cursor: pointer;
   color: var(--text-secondary);
+  padding-block: 5px;
 }
 #vault-update-command {
-  margin-top: 6px;
+  margin-block: 6px;
+  width: 100%;
   font-size: 12px;
   resize: vertical;
 }

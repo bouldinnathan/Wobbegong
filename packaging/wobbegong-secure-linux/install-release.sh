@@ -30,6 +30,11 @@ release_fetch() {
 }
 
 verify_release_signature() {
+    # The embedded Settings check distinguishes a missing download from
+    # a notice we received but could not authenticate. No diagnostics cross.
+    if [ "${WBG_UPDATE_CHECK_FORMAT-}" = state-v2 ] && [ "$1" = index.json ]; then
+        printf 'checking\n'
+    fi
     gpg --no-options --homedir "$work/gnupg" --batch --no-auto-key-retrieve \
         --no-default-keyring --keyring "$work/publisher.gpg" --status-fd 1 \
         --verify "$work/$1.sig" "$work/$1" >"$work/signature" 2>"$work/diagnostic" &&
@@ -151,12 +156,18 @@ def report(offer=None):
     newer = offer is not None and version(offer) > version(installed)
     affected = floor and version(installed) <= version(floor)
     # The local Settings action consumes a fixed result, never diagnostic text.
-    if os.environ.get("WBG_UPDATE_CHECK_FORMAT") == "state":
+    output = os.environ.get("WBG_UPDATE_CHECK_FORMAT")
+    if output in ("state", "state-v2"):
         if affected or offer is None:
-            print("withdrawn-update" if newer else "withdrawn")
-            sys.exit(3)
-        print("available" if newer else "current" if offer == installed else "newer")
-        sys.exit(2 if newer else 0)
+            result, code = ("withdrawn-update" if newer else "withdrawn"), 3
+        else:
+            result = "available" if newer else "current" if offer == installed else "newer"
+            code = 2 if newer else 0
+        if output == "state-v2":
+            print(result, installed, offer or "-", expires)
+        else:
+            print(result)
+        sys.exit(code)
     if affected or offer is None:
         if system:
             print(f"The publisher withdrew system packages through {floor}.", file=sys.stderr)
@@ -1007,6 +1018,9 @@ verify_installed_revision() {
     read_installed_version
     current=$package_revision
     [ -n "$current" ] || die "Could not confirm the installed version. $advice"
+    if [ -n "$reviewed_offer" ] && [ "$current" != "$reviewed_offer" ]; then
+        die "The installed revision does not match the reviewed offer. $advice"
+    fi
     case "$manager" in
         apt)
             [ "$current" = "$candidate" ] || die "APT did not install the requested version. $advice" ;;
@@ -1032,9 +1046,18 @@ verify_package_repair() {
     done
 }
 
+# The local desktop can narrow an interactive update to the revision
+# confirmed in its terminal. It cannot override a package or notice check.
+reviewed_offer=
 if [ "$mode" = update-only ]; then
     [ -n "$installed" ] || die 'Update requires an installed public Wobbegong package. Choose an install role for first setup.'
     valid_package_revision "$installed" || die 'Unrecognized Wobbegong revision. Check the installed package before updating.'
+    if [ -n "${WBG_REVIEWED_OFFER-}" ]; then
+        reviewed_offer=$WBG_REVIEWED_OFFER
+        package_version "$reviewed_offer"
+        valid_package_revision "$reviewed_offer" && [ "$installed" = "${WBG_REVIEWED_FROM-}" ] ||
+            die 'The installed revision or offer changed. Check for updates again.'
+    fi
 elif [ "$mode" = repair ]; then
     [ -n "$installed" ] || die 'Repair requires an installed public Wobbegong package.'
     printf '%s\n' 'Repair reinstalls the signed Wobbegong package or upgrades it to a newer version.' \
@@ -1610,6 +1633,9 @@ if [ "$manager" = apt ]; then
     valid_package_revision "$candidate" ||
         die 'No valid Wobbegong offer in the signed feed. Keep your data and check the publisher’s security advisory.'
     check_native_offer "$candidate"
+    if [ -n "$reviewed_offer" ] && [ "$candidate" != "$reviewed_offer" ]; then
+        die 'The signed feed no longer matches the reviewed offer. Check for updates again.'
+    fi
     if [ -n "$installed" ]; then
         dpkg --compare-versions "$candidate" ge "$installed" ||
             die 'The signed feed has no current or newer Wobbegong package. Keep the installed version and check the publisher’s security advisory.'
@@ -1636,7 +1662,7 @@ else
     # --needed skips an equal version but an explicit target can downgrade.
     # Keep the stronger of the installed version and the signed withdrawal
     # in the same transaction that refreshes the selected databases.
-    check_native_offer
+    check_native_offer "$reviewed_offer"
     constraint=
     if [ -n "$installed" ]; then constraint=">=$installed"; fi
     if [ -n "$native_floor" ]; then
@@ -1650,6 +1676,11 @@ else
             *) die 'Could not compare pacman versions.' ;;
         esac
         printf 'The publisher has withdrawn system packages through %s. A newer revision is required.\n' "$native_floor"
+    fi
+    if [ -n "$reviewed_offer" ]; then
+        [ "$(vercmp "$reviewed_offer" "$installed")" = 1 ] ||
+            die 'The reviewed offer must be a newer revision. Check for updates again.'
+        constraint="=$reviewed_offer"
     fi
     set -- "wobbegong/wobbegong$constraint"
     if [ "$mode" != repair ]; then set -- --needed "$@"; fi
