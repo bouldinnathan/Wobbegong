@@ -25,6 +25,13 @@ and `./watch_coverage --plan` for this file. Mark a verified
 result with `./watch_coverage --check DAY-01`. See the
 [tracker guide](PROJECT_TRACKER.md) for implementation, publication and blockers.
 
+### v0.1.8 reliability work
+
+Run `./watch-coverage --list V018` for the [audit fixes](#fix--v018-reliability).
+Linux v0.1.7 remains the public release. The changes below are in development.
+The daily notice expiry check runs once the workflow reaches the default branch.
+The current native and portable notices expire on 31 January 2027 at 12:29 UTC.
+
 ### v0.1.7 UI update
 
 See the [platform build results](RELEASE_017.md) for signed Linux packages,
@@ -75,6 +82,8 @@ requests when resolved. Keep device addresses, codes and keys out of this table.
 
 | Task or release | Who | Blocker | What would unblock it |
 | --- | --- | --- | --- |
+| FIX-09 | Engineering | Run the Windows installer fixture on a Windows runner | Select Windows in the test package workflow on a branch containing the change. The disposable fixture needs no signing credentials. |
+| FIX-10 | Engineering | Check mobile and Home Assistant startup on their target systems | Verify Check passphrase on a phone and interrupt a fresh local installation on a disposable Home Assistant Supervisor host. Retain the existing device and identity checks. |
 | v0.1.7 | Owner | Select a Windows publisher and confirm distribution terms | The Windows x64 ZIP now builds. Confirm the signing environment and distribution terms, then check installation, update and recovery on Windows. This does not delay Linux. |
 | v0.1.7 | Engineering | Check the router image and Linux ARM64 archive on target hosts | On Docker or Podman, import the image and confirm the router keeps its identity across replacement. On ARM64 Linux with glibc 2.39 or later, check startup and upgrade with saved data. See [platform results](RELEASE_017.md). |
 | DAY-12 DAY-13 MOB-02 MOB-04 MOB-05 MOB-07 MOB-08 MEDIA-03 | Owner | Connect a physical Android test phone | A spare ARM64 Android phone can run the app checks now. Connect it by USB or wireless debugging and approve ADB on the phone for installation. Check the keyboard, rotation, Back, Settings, default browser handoff and returning to a draft. Other checks include linked messaging, reboot, Wi-Fi to cellular handoff, discovery, battery and thermal limits, video formats and hardware decoding. MOB-02 also needs a physical GrapheneOS phone. |
@@ -265,6 +274,7 @@ verified work in this plan, never elapsed effort or security assurance.
 | DAILY | Daily usability | REL-21 DAY-01 DAY-09 DAY-13 DAY-02 DAY-03 REL-05 DAY-04 DAY-11 DAY-12 REL-06 NET-11 DAY-05 MOB-02 MOB-07 DAY-06 REL-03 |
 | UI | Layout and privacy | EXT-08 DAY-13 MEDIA-18 MEDIA-19 EXT-12 |
 | V017 | v0.1.7 UI priorities | UI DAY-11 DAY-12 |
+| V018 | v0.1.8 reliability | FIX |
 | RELEASE | Linux release v0.1.2 | DAY-01 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 REL-01 REL-02 REL-04 REL-09 REL-17 NET-02 NET-08 DAY-07 DAY-08 MEDIA-06 REL-16 REL-19 |
 | NETWORK | Networking | ROUTING NET |
 | MOBILE | Android app and GrapheneOS testing | MOB-07 MOB-02 DAY-13 MOB |
@@ -283,6 +293,22 @@ decisions on the existing board. The plan breaks down B-01, B-02 and P-01.
 P-02 covers initial publication. Independent review remains open.
 The [earlier checklist](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.1/docs/PROJECT_PLAN.md)
 records the recovery and publication history.
+
+## FIX | v0.1.8 reliability
+
+These groups follow the numbered review. Verification covers the stated
+regressions. Live release and physical-device qualification remain separate.
+
+- [x] FIX-01 Keep channel titles, contents and recipients together on failed switches. Preserve scroll position and signal new posts below the screen. (#1, #13)
+- [x] FIX-02 Preserve unreadable queued messages, skip blocked deliveries and prevent overlapping sends and retries. (#2, #7, #8)
+- [x] FIX-03 Catch up missed Wobbegong-only updates. Distinguish local failures from download and signature problems. (#3, #11)
+- [x] FIX-04 Resume a stopped offline save when queued again, keeping its saved bytes. (#4)
+- [x] FIX-05 Explain return forwarding and upstream approval at router setup. Keep disk cleanup off the live sender lock and report empty restored queues. (#5, #9, #10)
+- [x] FIX-06 Wait until a DM enters the visible timeline before marking it read. Preserve private reads. (#6)
+- [x] FIX-07 Drop obsolete link previews after edits and keep balanced parentheses in links. (#12, #16)
+- [x] FIX-08 Keep Discord save failures visible during searches and skip malformed channel descriptions without admitting DMs. (#14, #15)
+- [ ] FIX-09 [implemented] Validate manual native storage checks and run the disposable Windows installer fixture on public builds. (#17, #18)
+- [ ] FIX-10 [implemented] Reveal the Android passphrase check and safely retry an interrupted local Home Assistant setup. (#19, #20)
 
 ## DAY | 1. Everyday messages on Linux
 

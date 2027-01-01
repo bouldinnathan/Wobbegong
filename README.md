@@ -309,6 +309,7 @@ The separate [Wobbegong Local prototype](clients/wobbegong-local/README.md) runs
 
 For unreleased changes on `dev`, [run a separate Linux preview](DEVELOPMENT.md#try-the-development-build).
 From a checkout, `./watch-coverage --recent` shows the latest changes,
+`./watch-coverage --list V018` shows the v0.1.8 reliability fixes,
 `./watch-coverage --list V017` shows the v0.1.7 interface tasks,
 `./watch-coverage --list ROADMAP` shows open roadmap work and
 `./watch-coverage --blockers` lists outstanding requests for help.
