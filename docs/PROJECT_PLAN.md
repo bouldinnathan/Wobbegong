@@ -27,14 +27,17 @@ result with `./watch_coverage --check DAY-01`. See the
 
 ### v0.1.8 next build
 
-Run `./watch-coverage --list PRIORITY` for the two features targeting this build.
+Run `./watch-coverage --list PRIORITY` for the features targeting this build.
 
 1. **Watch Together (MEDIA-17).** Start or join synchronized YouTube playback
    directly from a shared link in a DM or Space channel.
 2. **Startup update prompt (REL-22).** Check automatically when the UI starts.
    If a newer version is available, ask whether to update Wobbegong.
+3. **DM voice calls (MEDIA-20).** Call a contact directly from chat and
+   keep the conversation visible during the call. Public availability
+   depends on the independent review in REL-04.
 
-Run `./watch-coverage --list V018` for both features and the [audit fixes](#fix--v018-reliability).
+Run `./watch-coverage --list V018` for these features and the [audit fixes](#fix--v018-reliability).
 Linux v0.1.7 remains the public release. The changes below are in development.
 The daily notice expiry check runs once the workflow reaches the default branch.
 The current native and portable notices expire on 31 January 2027 at 12:29 UTC.
@@ -88,6 +91,7 @@ requests when resolved. Keep device addresses, codes and keys out of this table.
 
 | Task or release | Who | Blocker | What would unblock it |
 | --- | --- | --- | --- |
+| REL-04 MEDIA-20 | Owner | Independent review before enabling public DM calls | Arrange an independent review of direct call session handling under REL-04. Work on the call screen and two-device checks can proceed in a preview build. |
 | FIX-09 | Owner | Make the disposable Windows VM reachable | The guest was unreachable before SSH login. Start it and check its network connection, or authorize a check of the VM host and startup of the Windows guest. The installer check needs no signing credentials. |
 | FIX-09 | Engineering | Run the Windows installer fixture on a Windows runner | Select Windows in the test package workflow on a branch containing the change. The disposable fixture needs no signing credentials. |
 | FIX-10 | Engineering | Check mobile and Home Assistant startup on their target systems | Verify Check passphrase on a phone and interrupt a fresh local installation on a disposable Home Assistant Supervisor host. Retain the existing device and identity checks. |
@@ -281,7 +285,7 @@ verified work in this plan, never elapsed effort or security assurance.
 | DAILY | Daily usability | REL-21 DAY-01 DAY-09 DAY-13 DAY-02 DAY-03 REL-05 DAY-04 DAY-11 DAY-12 REL-06 NET-11 DAY-05 MOB-02 MOB-07 DAY-06 REL-03 |
 | UI | Layout and privacy | EXT-08 DAY-13 MEDIA-18 MEDIA-19 EXT-12 |
 | V017 | v0.1.7 UI priorities | UI DAY-11 DAY-12 |
-| PRIORITY | Next build priorities | MEDIA-17 REL-22 |
+| PRIORITY | Next build priorities | MEDIA-17 REL-22 MEDIA-20 |
 | V018 | v0.1.8 next build | PRIORITY FIX |
 | RELEASE | Linux release v0.1.2 | DAY-01 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 REL-01 REL-02 REL-04 REL-09 REL-17 NET-02 NET-08 DAY-07 DAY-08 MEDIA-06 REL-16 REL-19 |
 | NETWORK | Networking | ROUTING NET |
@@ -4564,6 +4568,19 @@ before encoding. Transport congestion control remains under MEDIA-05.
   and **Copy link** if embedding is unavailable.
 - [ ] MEDIA-18 [implemented] Offer Low, Medium, High and Paranoid in Settings. Apply the selected level to previews in DMs, Spaces, threads and search without changing the layout.
 - [ ] MEDIA-19 [implemented] Enforce High with authorized Wobbegong copies only and Paranoid with a per-item tap. Confirm that a cache miss, retry or watch party cannot bypass those choices.
+- [ ] MEDIA-20 Make voice calls work directly in DMs with a compact call bar on desktop and phones.
+  1. Start with **Voice call** in the DM header. Show the caller’s name
+     and **Answer** or **Decline** to the recipient. Respect blocks and
+     contact verification. Voice needs no camera or screen permissions.
+  2. Keep the chat visible. Show the contact, call status, **Mute** or
+     **Unmute**, **End call** and **More**. Put device selection, optional
+     sharing, shortcuts and diagnostics under **More**. Hide room IDs and
+     test controls. Keep **Stop sharing** visible whenever sharing is active.
+  3. On two devices, confirm two-way audio, decline, mute, reconnect and
+     hangup. Check that reconnecting never unmutes the microphone and
+     ending the call stops capture and clears the call bar on both devices.
+  4. Enable calls in public packages once REL-04 passes. Until then, make
+     the unavailable state clear before asking for microphone permission.
 
 ### Four embed privacy levels
 
