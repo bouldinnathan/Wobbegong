@@ -4,17 +4,18 @@
   <meta charset="utf-8">
   <meta name="color-scheme" content="dark light">
   <script src="/theme.js"></script>
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Wobbegong Secure — WBG0 Signal-Grade E2EE Client</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>Wobbegong</title>
   <!-- WBG_YOUTUBE_PLAYER -->
   <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHBhdGggZmlsbD0iIzEwYjk4MSIgZD0iTTMyIDRMMTAgMTR2MThjMCAxNC41IDkuNCAyNy4zIDIyIDMxIDEyLjYtMy43IDIyLTE2LjUgMjItMzFWMTRMMzIgNHoiLz48cGF0aCBmaWxsPSIjMGIwZTE0IiBkPSJNMzIgMTVsLTEyIDZ2MTBjMCA4LjIgNS4xIDE1LjYgMTIgMTggNi45LTIuNCAxMi05LjggMTItMThWMjFsLTEyLTZ6bS0yIDIybC02LTYgMi44LTIuOCAzLjIgMy4yIDcuMi03LjJMNDAgMjdsLTEwIDEweiIvPjwvc3ZnPg==">
   <link rel="stylesheet" href="/styles.css">
   <script defer src="/app.js"></script>
 </head>
-<body class="vault-locked">
-  <!-- Top Cryptographic & Onion Routing Status Ribbon -->
+<body class="vault-locked layout-simple">
+  <!-- Global actions stay reachable from each pane. -->
   <header id="security-ribbon" class="security-ribbon" role="banner">
-    <div class="ribbon-left">
+    <div class="ribbon-left" id="global-start">
+      <span class="product-name"><svg class="wbg-symbol" viewBox="0 0 36 36" aria-hidden="true"><rect x="0" y="0" width="36" height="36" rx="11" fill="currentColor"/><path d="M5 21c3 0 5-1.8 8-5 4-4.6 8.2-7 13.5-7-3.6 3.4-4.5 8-2.6 11-3.1 2-6.8-1.1-9-.5-2.7 1.5-5.6 4.2-9.9 1.5Z" fill="var(--on-signal)"/><path d="M6 25c6 3 9-4 14-1.6s7 2.5 10 .6" fill="none" stroke="var(--on-signal)" stroke-width="2.2" stroke-linecap="round"/></svg>Wobbegong</span>
       <button type="button" id="btn-phone-chats" class="ribbon-btn phone-chats"
               aria-controls="space-rail nav-sidebar" aria-expanded="true">Chats</button>
       <span class="suite-badge" title="WBG0 Cryptographic Suite: Ed25519 + X25519 + XChaCha20-Poly1305 + BLAKE3 + Argon2id">
@@ -25,9 +26,6 @@
         <span id="vault-status-dot" class="status-dot dot-amber"></span>
         <span id="vault-status-label">Vault Locked</span>
       </button>
-      <button type="button" id="btn-quick-lock" class="ribbon-btn ribbon-btn-danger hidden" title="Lock SQLCipher Vault &amp; Zeroize Client Blobs">
-        Lock Vault
-      </button>
     </div>
 
     <div class="ribbon-center">
@@ -37,13 +35,12 @@
       </button>
     </div>
 
-    <div class="ribbon-right">
-      <button type="button" id="btn-open-search" class="ribbon-btn" title="Quick Switcher &amp; Decrypted Timeline Search (Ctrl+K)">
-        Search<span class="search-shortcut"> · Ctrl+K</span>
+    <div class="ribbon-right" id="global-actions">
+      <button type="button" id="btn-open-search" class="ribbon-btn" aria-label="Search" title="Search chats (Ctrl+K)">
+        <svg aria-hidden="true" class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg><span class="search-caption">Search</span><kbd class="search-shortcut">Ctrl K</kbd>
       </button>
-      <button type="button" id="btn-toggle-notify" class="ribbon-btn" title="Toggle sound and private desktop alerts">
-        Alerts: Off
-      </button>
+      <button type="button" id="btn-quick-lock" class="ribbon-btn hidden" aria-label="Lock vault" title="Lock vault"><svg aria-hidden="true" class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10" width="14" height="11" rx="2.4"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg></button>
+      <button type="button" id="btn-footer-vault" class="ribbon-btn" aria-label="Settings" title="Settings" aria-haspopup="dialog"><svg aria-hidden="true" class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 3 .6-1h3.8l.6 2.3 2.6 1.5 2.3-.7 2 3.4-1.7 1.7v3.4l1.7 1.8-2 3.4-2.4-.7-2.5 1.5-.6 2.4h-3.8l-.7-2.4-2.6-1.5-2.2.7-2-3.4 1.8-1.8v-3.4L2.6 8.5l2-3.4 2.3.7 2.5-1.5Z"/><circle cx="12" cy="12" r="3.4"/></svg></button>
       <button type="button" id="btn-cycle-theme" class="ribbon-btn" title="Switch theme">
         Theme: System
       </button>
@@ -61,9 +58,9 @@
   <div id="workspace-grid" class="workspace-grid" data-phone-pane="list">
     <!-- Column 1: Space Icon Rail -->
     <nav id="space-rail" class="space-rail" aria-label="Spaces and Direct Messages">
-      <button type="button" id="rail-dm-home" class="rail-item rail-item-active" title="1:1 Signal-Grade Direct Messages">
+      <button type="button" id="rail-dm-home" class="rail-item rail-item-active" title="Direct messages">
         <span class="rail-pill"></span>
-        <span class="rail-glyph">DM</span>
+        <svg aria-hidden="true" class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 4H6a3 3 0 0 0-3 3v8a3 3 0 0 0 3 3h1v3l5-3h6a3 3 0 0 0 3-3V7a3 3 0 0 0-3-3Z"/><path d="M8 9h8m-8 4h5"/></svg><span class="sr-label">Chats</span>
       </button>
 
       <div class="rail-divider" role="separator"></div>
@@ -77,12 +74,6 @@
 
       <div class="rail-spacer"></div>
 
-      <button type="button" id="btn-rail-invites" class="rail-item rail-item-subtle" title="1-Shot Cryptographic Contact Invites">
-        <span class="rail-glyph">INV</span>
-      </button>
-      <button type="button" id="btn-rail-mesh" class="rail-item rail-item-subtle" title="Peer &amp; Blind Relay Mesh">
-        <span class="rail-glyph">NET</span>
-      </button>
       <button type="button" id="btn-rail-vault" class="rail-item rail-item-subtle" title="Account and vault">
         <span class="rail-glyph">KEY</span>
       </button>
@@ -94,14 +85,11 @@
       <div id="sidebar-dm-view" class="sidebar-pane">
         <div class="sidebar-header">
           <div>
-            <h2 class="sidebar-title">Direct Messages</h2>
-            <p class="sidebar-subtitle">X3DH · Double Ratchet</p>
+            <h2 class="sidebar-title">Messages</h2>
           </div>
         </div>
         <div class="sidebar-actions sidebar-actions-wrap">
-          <button type="button" id="btn-add-handle-open" class="btn btn-emerald btn-xs">@ Handle</button>
-          <button type="button" id="btn-create-invite-open" class="btn btn-primary btn-xs">Create invite</button>
-          <button type="button" id="btn-accept-invite-open" class="btn btn-secondary btn-xs">Accept invite</button>
+          <button type="button" id="btn-rail-invites" class="btn btn-primary btn-xs" aria-haspopup="dialog">Add contact</button>
           <button type="button" id="btn-unread-dms" class="btn btn-secondary btn-xs" aria-haspopup="dialog">Unread</button>
           <button type="button" id="btn-open-pending-dms" class="btn btn-secondary btn-xs" disabled>Pending delivery</button>
           <button type="button" id="btn-space-invitations" class="btn btn-secondary btn-xs hidden"></button>
@@ -142,9 +130,6 @@
             No active identity
           </button>
         </div>
-        <button type="button" id="btn-footer-vault" class="icon-btn" title="Vault settings">
-          ⚙
-        </button>
       </div>
     </aside>
 
@@ -153,7 +138,7 @@
       <!-- Vault Locked / Onboarding Gate -->
       <section id="vault-gate-panel" class="vault-gate-panel" aria-labelledby="vault-gate-title">
         <div class="gate-card">
-          <h1 id="vault-gate-title">Wobbegong Secure</h1>
+          <h1 id="vault-gate-title">Welcome to Wobbegong</h1>
 
           <div class="gate-tabs" role="group" aria-label="Account options">
             <button type="button" class="gate-tab active" data-gate-tab="unlock" aria-pressed="true" aria-controls="gate-unlock-form">Existing vault</button>
@@ -715,12 +700,14 @@
       <section id="conversation-panel" class="conversation-panel hidden">
         <!-- Conversation Header -->
         <header id="conv-header" class="conv-header">
+          <div id="chat-back"></div>
           <div class="conv-header-left">
             <span id="conv-scope-prefix" class="conv-prefix">@</span>
             <div>
               <div class="conv-title-line">
                 <h1 id="conv-title" class="conv-title" tabindex="-1">Select a Contact or Channel</h1>
                 <span id="conv-epoch-chip" class="epoch-badge hidden">Epoch #1</span>
+                <button type="button" id="btn-verify-contact" class="btn btn-sm hidden" title="Compare contact safety codes">Verify</button>
               </div>
               <p class="conv-subtitle">
                 <button type="button" id="conv-contact-id" class="compact-code code-copy hidden"
@@ -733,21 +720,24 @@
           </div>
 
           <div class="conv-header-actions">
-            <button type="button" id="btn-verify-contact" class="btn btn-sm btn-amber hidden" title="Compare 60-Digit Out-of-Band Safety Code">
-              ! Unverified — Verify 60-Digit Code
-            </button>
-            <button type="button" id="btn-find-shared-video" class="btn btn-sm btn-secondary hidden">Find shared video</button>
             <button type="button" id="btn-follow-shared-video" class="btn btn-sm btn-primary hidden">Follow shared video</button>
-            <button type="button" id="btn-toggle-dm-alerts" class="btn btn-sm btn-secondary hidden"
-                    title="Change sound and desktop alerts for this DM. Unread badges stay visible.">Mute alerts</button>
             <button type="button" id="btn-toggle-call-deck" class="btn btn-sm btn-secondary" title="Open Encrypted Voice &amp; Screen-Share Room"
                     aria-controls="call-deck" aria-expanded="false" aria-live="polite" aria-atomic="true">
               Voice / Screen
             </button>
-            <button type="button" id="btn-toggle-inspector" class="btn btn-sm btn-secondary" title="Toggle Thread, Members &amp; Security Inspector"
-                    aria-controls="right-inspector" aria-expanded="true">
-              Inspector
-            </button>
+            <div id="chat-settings"></div>
+            <div class="action-menu" id="conversation-tools">
+              <button type="button" class="icon-btn" id="chat-more" aria-label="Conversation options" title="Conversation options"
+                      aria-controls="chat-tools" aria-expanded="false"><svg aria-hidden="true" class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1.25"/><circle cx="12" cy="12" r="1.25"/><circle cx="19" cy="12" r="1.25"/></svg></button>
+              <div class="action-sheet hidden" id="chat-tools" role="group" aria-label="Conversation options">
+                <button type="button" id="btn-toggle-inspector" class="btn btn-sm btn-secondary" title="Thread, members and security"
+                        aria-controls="right-inspector" aria-expanded="false">Inspector</button>
+                <button type="button" id="btn-toggle-dm-alerts" class="btn btn-sm btn-secondary hidden"
+                        title="Change alerts for this conversation. Unread badges stay visible.">Mute alerts</button>
+                <button type="button" id="btn-find-shared-video" class="btn btn-sm btn-secondary hidden">Find shared video</button>
+                <div id="chat-quick-actions"></div>
+              </div>
+            </div>
           </div>
         </header>
 
@@ -945,7 +935,7 @@
         <!-- Compose Dock -->
         <footer id="compose-dock" class="compose-dock">
           <div id="drop-zone-overlay" class="drop-zone-overlay hidden">
-            Drop file to encrypt into 64 KiB XChaCha20-Poly1305 chunks before transfer
+            Drop files to attach
           </div>
 
           <!-- Active Reply Banner -->
@@ -998,24 +988,28 @@
           <!-- Message Input Form -->
           <form id="compose-form" class="compose-row" autocomplete="off">
             <input type="file" id="media-file-input" class="hidden" multiple>
-            <div class="compose-media-buttons">
+            <div class="action-menu">
+              <button type="button" class="icon-btn" id="compose-add" title="Add an attachment" aria-label="Add an attachment"
+                      aria-expanded="false" aria-controls="compose-tools"><svg aria-hidden="true" class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5v14"/></svg></button>
+              <div id="compose-tools" class="compose-media-buttons action-sheet hidden" role="group" aria-label="Attachments">
               <button type="button" id="btn-attach-media" class="btn btn-secondary compose-attach-btn" title="Encrypt and attach images, audio, video (MP4, WebM, Ogg, MOV, M4V, MKV) or other files">
-                + Attach
+                Attach files
               </button>
               <button type="button" id="btn-open-gifs" class="btn btn-secondary" aria-label="Find a GIF">GIF</button>
               <button type="button" id="btn-open-commons-videos" class="btn btn-secondary hidden" aria-label="Find a video">Video</button>
               <button type="button" id="btn-open-images" class="btn btn-secondary hidden" aria-label="Find an image">Images</button>
               <button type="button" id="btn-open-voice-note" class="btn btn-secondary hidden" aria-label="Record a voice note">Voice</button>
+              </div>
             </div>
             <textarea
               id="compose-input"
               class="compose-textarea"
               rows="1"
               aria-label="Message"
-              placeholder="Write an end-to-end encrypted message..."
+              placeholder="Write a message…"
             ></textarea>
-            <button type="submit" id="btn-send-message" class="btn btn-primary compose-send-btn">
-              Send Sealed
+            <button type="submit" id="btn-send-message" class="btn btn-primary compose-send-btn" aria-label="Send" title="Send message">
+              <svg aria-hidden="true" class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 4 18 8-18 8 3-8Z"/><path d="M6 12h14"/></svg><span>Send</span>
             </button>
           </form>
         </footer>
@@ -1320,12 +1314,30 @@
     <!-- Modal 1: Account and vault -->
     <div id="modal-vault" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="vault-title" tabindex="-1">
       <div class="modal-header">
-        <h3 id="vault-title">Account and Vault</h3>
+        <h3 id="vault-title">Settings</h3>
         <button type="button" id="vault-updates" class="btn btn-secondary btn-sm hidden" aria-describedby="vault-updates-help"
                 aria-expanded="false" aria-controls="vault-updates-review">Version &amp; updates</button>
-        <button type="button" class="modal-close" data-close-modal aria-label="Close Account and Vault">×</button>
+        <button type="button" class="modal-close" data-close-modal aria-label="Close Settings">×</button>
       </div>
-      <div class="modal-body">
+      <div class="settings-frame">
+        <nav class="settings-nav" aria-label="Settings sections">
+          <label class="view-choice" for="browser-layout">View
+            <select id="browser-layout" class="field-input" aria-describedby="browser-layout-help">
+              <option value="simple" selected>Simple</option>
+              <option value="advanced">Advanced</option>
+            </select>
+          </label>
+          <p id="browser-layout-status" class="muted-note" role="status"></p>
+          <button type="button" class="settings-link" data-section="account" aria-controls="settings-account"><svg aria-hidden="true" class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/></svg><span>Account</span></button>
+          <button type="button" class="settings-link" data-section="privacy" aria-controls="settings-privacy"><svg aria-hidden="true" class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 8 3v5c0 5-4 8-8 10-4-2-8-5-8-10V6Z"/><path d="m9 12 2 2 4-4"/></svg><span>Privacy</span><small id="settings-privacy-level"></small></button>
+          <button type="button" class="settings-link" data-section="display" aria-controls="settings-display"><svg aria-hidden="true" class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8m-4-3v3"/></svg><span>Appearance</span></button>
+          <button type="button" class="settings-link" data-section="alerts" aria-controls="settings-alerts"><svg aria-hidden="true" class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17h16c-2-2-2-4-2-7a6 6 0 1 0-12 0c0 3 0 5-2 7ZM10 20q2 2 4 0"/></svg><span>Notifications</span></button>
+          <button type="button" class="settings-link" data-section="storage" aria-controls="settings-storage"><svg aria-hidden="true" class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0"/></svg><span>Storage &amp; media</span></button>
+          <button type="button" class="settings-link" data-section="network" id="btn-rail-mesh" aria-haspopup="dialog"><svg aria-hidden="true" class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="18" r="3"/><circle cx="19" cy="18" r="3"/><path d="m10 7-4 8m8-8 4 8M8 18h8"/></svg><span>Connections</span></button>
+          <button type="button" class="settings-link" data-section="details" aria-controls="settings-details"><svg aria-hidden="true" class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h7m4 0h7M3 18h10m4 0h4M3 12h2m4 0h12"/><circle cx="12" cy="6" r="2"/><circle cx="7" cy="12" r="2"/><circle cx="15" cy="18" r="2"/></svg><span>Advanced</span></button>
+        </nav>
+        <div class="modal-body">
+          <button type="button" class="settings-return" id="settings-back">‹ All settings</button>
         <section id="vault-linux-update" class="stack-form hidden" aria-labelledby="vault-update-title">
           <h4 id="vault-update-title">Update Wobbegong</h4>
           <div id="vault-update-choose" class="stack-form hidden">
@@ -1364,10 +1376,10 @@
           <button type="button" id="vault-updates-check" class="btn btn-secondary">Check passphrase</button>
           <button type="button" id="vault-updates-continue" class="btn btn-primary" aria-describedby="vault-updates-warning">Continue</button>
         </div>
-        <div class="modal-section">
-          <div class="inline-row vault-session-heading">
-            <h4>Vault Session Control</h4>
-            <button type="button" id="btn-modal-lock" class="btn btn-danger btn-sm">Lock Vault</button>
+        <section id="settings-account" class="settings-section" aria-label="Account and devices">
+          <h4>Account and devices</h4>
+          <div class="account-heading"><div><strong id="settings-profile-name"></strong><p class="muted-note">This device</p></div>
+            <button type="button" id="btn-modal-lock" class="btn btn-secondary btn-sm">Lock vault</button>
           </div>
           <details id="link-owner" class="device-link hidden">
             <summary>Approve a device or revoke a link · Preview</summary>
@@ -1513,19 +1525,75 @@
             <p id="vault-passphrase-status" class="muted-note" role="status"></p>
           </form>
           <p id="vault-browser-session" class="muted-note hidden"></p>
-          <p id="vault-build-info" class="muted-note hidden">
-            <span id="vault-build-version"></span>
-            <button type="button" id="vault-build-copy" class="compact-code code-copy hidden"
-                    aria-label="Copy source commit"></button>
-          </p>
-          <p id="vault-mailbox-notifications-help" class="muted-note hidden">Optional checks ask one saved private router about waiting activity while you’re away. Android’s notification permission prompt may lock your vault.</p>
-          <button type="button" id="vault-mailbox-notifications" class="btn btn-secondary btn-sm hidden"
-                  aria-describedby="vault-mailbox-notifications-help">Mailbox notifications</button>
           <button type="button" id="btn-vault-disconnect-browser" class="btn btn-secondary btn-sm hidden">Disconnect this browser</button>
+          <details id="public-handle" class="hidden">
+            <summary>Public handle</summary>
+            <div class="stack-form">
+              <p id="public-handle-status" role="status"></p>
+              <p class="muted-note">When you publish, anyone who guesses <code>user@host</code> can look up your display name, public keys, routing information and last publication time. Router operators can observe lookups.</p>
+              <p class="muted-note">To publish, launch with <code>--publish-public-handles</code>, unlock your account and connect to your chosen Home relay as the primary router.</p>
+              <fieldset id="public-handle-settings" class="stack-form hidden" disabled>
+                <legend>Public discovery</legend>
+                <p class="muted-note">Withdrawal stops renewal here until you publish again. Wobbegong retries signed withdrawals when approved routers reconnect. Updated clients reject records after 24 hours. Older clients and anyone who copied a record may keep it.</p>
+                <button type="button" id="public-handle-withdraw" class="btn btn-danger-outline btn-sm hidden">Withdraw public handle</button>
+                <button type="button" id="public-handle-retry" class="btn btn-secondary btn-sm hidden">Retry pending withdrawals</button>
+                <div id="public-handle-consent" class="stack-form hidden">
+                  <label class="checkbox-row">
+                    <input id="public-handle-confirm" type="checkbox" autocomplete="off">
+                    I want anyone who guesses my handle to find my account again.
+                  </label>
+                  <button type="button" id="public-handle-publish" class="btn btn-secondary btn-sm" disabled>Publish handle again</button>
+                </div>
+              </fieldset>
+            </div>
+          </details>
+          <h4>Account access</h4>
+          <p id="vault-recovery-location" class="muted-note">The computer running Wobbegong holds your vault. A paired browser alone cannot replace that computer.</p>
+          <button type="button" id="vault-recover-access" class="btn btn-secondary btn-sm">Recover access</button>
+        </section>
+        <section id="settings-privacy" class="settings-section hidden" aria-label="Privacy and safety">
+          <h4>Privacy and safety</h4>
           <label id="verification-policy-label" class="checkbox-row hidden">
             <input type="checkbox" id="require-verified-contacts">
             Require verified contacts for direct messages, files and calls
           </label>
+          <div id="privacy-controls"></div>
+          <details id="removed-contacts" class="hidden">
+            <summary>Removed contacts</summary>
+            <p class="muted-note">Restore a contact to see your saved chat again. DMs and direct calls stay blocked until you choose Unblock DMs in Inspector → Security.</p>
+            <ul id="removed-contacts-list" aria-label="Removed contacts"></ul>
+            <p id="removed-contacts-status" class="muted-note" role="status"></p>
+          </details>
+          <details id="request-limits" class="hidden">
+            <summary>New requests</summary>
+            <p id="request-limits-status" class="muted-note" role="status"></p>
+            <fieldset id="request-limits-settings" class="stack-form hidden" disabled>
+              <legend>Unsolicited requests</legend>
+              <p class="muted-note" id="request-limits-help">Each new direct contact or pending Space invitation counts once. Choose 0 to 1,000 for each rolling period. Setting either limit to 0 stops both. Existing chats and invitation codes you paste are exempt. Blocking a sender clears their pending invitations.</p>
+              <form id="request-limits-form" autocomplete="off">
+                <label class="field-label">Per hour
+                  <input type="number" id="request-hourly" class="field-input" min="0" max="1000" step="1" inputmode="numeric" required aria-describedby="request-limits-help">
+                </label>
+                <label class="field-label">Per day
+                  <input type="number" id="request-daily" class="field-input" min="0" max="1000" step="1" inputmode="numeric" required aria-describedby="request-limits-help">
+                </label>
+                <button type="submit" class="btn btn-secondary btn-sm">Save limits</button>
+              </form>
+              <h4 id="request-block-title">Blocked senders</h4>
+              <p class="muted-note">Blocked senders cannot add you to new spaces or start a new chat, even by invitation. Existing chats and their alerts stay unchanged.</p>
+              <form id="request-block-form" class="stack-form" autocomplete="off">
+                <label class="field-label" for="request-block-id">Full account ID</label>
+                <p class="muted-note" id="request-block-help">In a direct chat, select the short ID under the contact’s name to copy the full ID.</p>
+                <input type="text" id="request-block-id" class="field-input" aria-describedby="request-block-help"
+                       placeholder="WBG0:…" autocapitalize="off" spellcheck="false" maxlength="256" required>
+                <button type="submit" class="btn btn-danger-outline btn-sm">Block new requests</button>
+              </form>
+              <ul id="request-block-list" aria-labelledby="request-block-title"></ul>
+            </fieldset>
+          </details>
+        </section>
+        <section id="settings-display" class="settings-section hidden" aria-label="Appearance">
+          <h4>Appearance</h4>
           <div class="inline-row browser-layout-row">
             <label class="field-label" for="browser-theme">Theme</label>
             <select id="browser-theme" class="field-input"></select>
@@ -1535,35 +1603,7 @@
             <select id="browser-accent" class="field-input"></select>
           </div>
           <p id="browser-appearance-status" class="muted-note" role="status"></p>
-          <div class="inline-row browser-layout-row">
-            <label class="field-label" for="browser-layout">Browser layout</label>
-            <select id="browser-layout" class="field-input" aria-describedby="browser-layout-help">
-              <option value="advanced" selected>Advanced</option>
-              <option value="simple">Simple</option>
-            </select>
-          </div>
-          <p id="browser-layout-help" class="muted-note">Simple starts with technical details collapsed and the desktop Inspector closed. Choose Inspector to reopen it. This setting applies only to this browser.</p>
-          <p id="browser-layout-status" class="muted-note" role="status"></p>
-          <details id="quiet-hours">
-            <summary>Quiet hours</summary>
-            <form id="quiet-hours-form" class="stack-form" autocomplete="off">
-              <label class="checkbox-row">
-                <input id="quiet-hours-enabled" type="checkbox">
-                Silence message sounds and desktop alerts every day
-              </label>
-              <div class="inline-row">
-                <label class="field-label">From
-                  <input class="field-input" id="quiet-hours-start" type="time" step="60" required disabled>
-                </label>
-                <label class="field-label">Until
-                  <input class="field-input" id="quiet-hours-end" type="time" step="60" required disabled>
-                </label>
-                <button type="submit" class="btn btn-secondary btn-sm">Save quiet hours</button>
-              </div>
-              <p id="quiet-hours-help" class="muted-note">Uses your device’s local time, including overnight. Applies to this browser at this address. Calls and unread counts stay on.</p>
-              <p id="quiet-hours-status" class="muted-note" role="status"></p>
-            </form>
-          </details>
+          <p id="browser-layout-help" class="muted-note">Simple keeps conversations in focus. Advanced opens technical details and the desktop Inspector.</p>
           <details id="settings-transfer">
             <summary>Transfer browser settings</summary>
             <div class="stack-form">
@@ -1604,60 +1644,36 @@
               <p id="transfer-status" class="muted-note" role="status"></p>
             </div>
           </details>
-          <details id="removed-contacts" class="hidden">
-            <summary>Removed contacts</summary>
-            <p class="muted-note">Restore a contact to see your saved chat again. DMs and direct calls stay blocked until you choose Unblock DMs in Inspector → Security.</p>
-            <ul id="removed-contacts-list" aria-label="Removed contacts"></ul>
-            <p id="removed-contacts-status" class="muted-note" role="status"></p>
-          </details>
-          <details id="request-limits" class="hidden">
-            <summary>New requests</summary>
-            <p id="request-limits-status" class="muted-note" role="status"></p>
-            <fieldset id="request-limits-settings" class="stack-form hidden" disabled>
-              <legend>Unsolicited requests</legend>
-              <p class="muted-note" id="request-limits-help">Each new direct contact or pending Space invitation counts once. Choose 0 to 1,000 for each rolling period. Setting either limit to 0 stops both. Existing chats and invitation codes you paste are exempt. Blocking a sender clears their pending invitations.</p>
-              <form id="request-limits-form" autocomplete="off">
-                <label class="field-label">Per hour
-                  <input type="number" id="request-hourly" class="field-input" min="0" max="1000" step="1" inputmode="numeric" required aria-describedby="request-limits-help">
+        </section>
+        <section id="settings-alerts" class="settings-section hidden" aria-label="Notifications">
+          <h4>Notifications</h4>
+          <button type="button" id="btn-toggle-notify" class="btn btn-secondary">Alerts: Off</button>
+          <p id="vault-mailbox-notifications-help" class="muted-note hidden">Optional checks ask one saved private router about waiting activity while you’re away. Android’s notification permission prompt may lock your vault.</p>
+          <button type="button" id="vault-mailbox-notifications" class="btn btn-secondary btn-sm hidden"
+                  aria-describedby="vault-mailbox-notifications-help">Mailbox notifications</button>
+          <details id="quiet-hours">
+            <summary>Quiet hours</summary>
+            <form id="quiet-hours-form" class="stack-form" autocomplete="off">
+              <label class="checkbox-row">
+                <input id="quiet-hours-enabled" type="checkbox">
+                Silence message sounds and desktop alerts every day
+              </label>
+              <div class="inline-row">
+                <label class="field-label">From
+                  <input class="field-input" id="quiet-hours-start" type="time" step="60" required disabled>
                 </label>
-                <label class="field-label">Per day
-                  <input type="number" id="request-daily" class="field-input" min="0" max="1000" step="1" inputmode="numeric" required aria-describedby="request-limits-help">
+                <label class="field-label">Until
+                  <input class="field-input" id="quiet-hours-end" type="time" step="60" required disabled>
                 </label>
-                <button type="submit" class="btn btn-secondary btn-sm">Save limits</button>
-              </form>
-              <h4 id="request-block-title">Blocked senders</h4>
-              <p class="muted-note">Blocked senders cannot add you to new spaces or start a new chat, even by invitation. Existing chats and their alerts stay unchanged.</p>
-              <form id="request-block-form" class="stack-form" autocomplete="off">
-                <label class="field-label" for="request-block-id">Full account ID</label>
-                <p class="muted-note" id="request-block-help">In a direct chat, select the short ID under the contact’s name to copy the full ID.</p>
-                <input type="text" id="request-block-id" class="field-input" aria-describedby="request-block-help"
-                       placeholder="WBG0:…" autocapitalize="off" spellcheck="false" maxlength="256" required>
-                <button type="submit" class="btn btn-danger-outline btn-sm">Block new requests</button>
-              </form>
-              <ul id="request-block-list" aria-labelledby="request-block-title"></ul>
-            </fieldset>
+                <button type="submit" class="btn btn-secondary btn-sm">Save quiet hours</button>
+              </div>
+              <p id="quiet-hours-help" class="muted-note">Uses your device’s local time, including overnight. Applies to this browser at this address. Calls and unread counts stay on.</p>
+              <p id="quiet-hours-status" class="muted-note" role="status"></p>
+            </form>
           </details>
-          <details id="public-handle" class="hidden">
-            <summary>Public handle</summary>
-            <div class="stack-form">
-              <p id="public-handle-status" role="status"></p>
-              <p class="muted-note">When you publish, anyone who guesses <code>user@host</code> can look up your display name, public keys, routing information and last publication time. Router operators can observe lookups.</p>
-              <p class="muted-note">To publish, launch with <code>--publish-public-handles</code>, unlock your account and connect to your chosen Home relay as the primary router.</p>
-              <fieldset id="public-handle-settings" class="stack-form hidden" disabled>
-                <legend>Public discovery</legend>
-                <p class="muted-note">Withdrawal stops renewal here until you publish again. Wobbegong retries signed withdrawals when approved routers reconnect. Updated clients reject records after 24 hours. Older clients and anyone who copied a record may keep it.</p>
-                <button type="button" id="public-handle-withdraw" class="btn btn-danger-outline btn-sm hidden">Withdraw public handle</button>
-                <button type="button" id="public-handle-retry" class="btn btn-secondary btn-sm hidden">Retry pending withdrawals</button>
-                <div id="public-handle-consent" class="stack-form hidden">
-                  <label class="checkbox-row">
-                    <input id="public-handle-confirm" type="checkbox" autocomplete="off">
-                    I want anyone who guesses my handle to find my account again.
-                  </label>
-                  <button type="button" id="public-handle-publish" class="btn btn-secondary btn-sm" disabled>Publish handle again</button>
-                </div>
-              </fieldset>
-            </div>
-          </details>
+        </section>
+        <section id="settings-storage" class="settings-section hidden" aria-label="Storage and media">
+          <h4>Storage and media</h4>
           <label>
             <input type="checkbox" id="cache-downloaded-media">
             Highlight the option to keep opened attachments offline
@@ -1736,12 +1752,19 @@
               <button type="button" id="btn-remove-unused-media" class="btn btn-danger btn-sm hidden">Remove reviewed copies</button>
             </div>
           </div>
-        </div>
-
-        <div class="modal-section">
-          <h4>Account access</h4>
-          <p id="vault-recovery-location" class="muted-note">The computer running Wobbegong holds your vault. A paired browser alone cannot replace that computer.</p>
-          <button type="button" id="vault-recover-access" class="btn btn-secondary btn-sm">Recover access</button>
+        </section>
+        <section id="settings-details" class="settings-section hidden" aria-label="Advanced">
+          <h4>Advanced</h4>
+          <p class="muted-note">Check the running version, connection status and account details.</p>
+          <p id="vault-build-info" class="muted-note hidden">
+            <span id="vault-build-version"></span>
+            <button type="button" id="vault-build-copy" class="compact-code code-copy hidden"
+                    aria-label="Copy source commit"></button>
+          </p>
+          <button type="button" class="btn btn-secondary btn-sm" id="settings-inspector">Open security inspector</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="settings-pending">Pending delivery</button>
+          <div id="settings-technical"></div>
+        </section>
         </div>
       </div>
     </div>
@@ -1962,6 +1985,11 @@
         <button type="button" class="modal-close" data-close-modal aria-label="Close contact dialog">×</button>
       </div>
       <div class="modal-body">
+        <div class="invite-actions" role="group" aria-label="Add a contact">
+          <button type="button" id="btn-accept-invite-open" class="btn btn-secondary btn-sm">Accept invite</button>
+          <button type="button" id="btn-create-invite-open" class="btn btn-secondary btn-sm">Create invite</button>
+          <button type="button" id="btn-add-handle-open" class="btn btn-secondary btn-sm">Find by handle</button>
+        </div>
         <p id="invite-router-only" class="muted-note hidden" role="status"></p>
         <button type="button" id="invite-router-setup" class="btn btn-secondary btn-sm hidden">Set up a router</button>
         <div id="invite-section-handle" class="modal-section">

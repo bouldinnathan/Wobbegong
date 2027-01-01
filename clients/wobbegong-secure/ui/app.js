@@ -47,8 +47,8 @@
 
   const BASE_DOC_TITLE = "Wobbegong Secure — WBG0 Signal-Grade E2EE Client";
   // Keep this breakpoint aligned with the single-pane workspace in styles.css.
-  const phoneLayout = window.matchMedia?.("(max-width: 720px)");
-  const tabletLayout = window.matchMedia?.("(min-width: 721px) and (max-width: 1100px)");
+  const phoneLayout = window.matchMedia?.("(max-width: 720px), (max-width: 1100px) and (max-height: 500px)");
+  const tabletLayout = window.matchMedia?.("(min-width: 721px) and (max-width: 1100px) and (min-height: 501px)");
   const SCREEN_IDLE_MS = 4000;
   const SCREEN_FRAME_MS = 350;
   const MAX_ADDITIONAL_SCREENS = 2;
@@ -666,7 +666,7 @@
       return;
     }
     dismissMediaQuotaNotice();
-    const usage = openModal("modal-vault");
+    const usage = openModal("modal-vault", "storage");
     const copies = localMediaInventory ? null : toggleLocalMediaInventory();
     el("btn-review-unused-media").focus();
     await Promise.all([usage, copies]);
@@ -1190,6 +1190,7 @@
   function showPhonePane(pane) {
     if (pane !== "inspector" && state.dmBlockPrompt) cancelDmBlockPrompt();
     el("workspace-grid").dataset.phonePane = pane;
+    syncPhoneHeader();
     syncInspectorButton();
     if (phoneLayout?.matches && pane !== "conversation") stopPushToTalk();
     const chats = el("btn-phone-chats");
@@ -1218,6 +1219,7 @@
   }
 
   function backWithinWorkspace() {
+    if (closeWorkspaceMenu(true) || backToSettings()) return true;
     if (document.getElementById("reply-devices")?.open) {
       closeReplyDevices();
       return true;
@@ -1638,7 +1640,8 @@
   }
 
   function applyBrowserLayout(value) {
-    const advanced = value !== "simple";
+    const advanced = value === "advanced";
+    document.body.classList.toggle("layout-simple", !advanced);
     el("browser-layout").value = advanced ? "advanced" : "simple";
     el("local-identity-details").open = advanced;
     el("mesh-connection-details").open = advanced;
@@ -1808,7 +1811,7 @@
     }
     if (key === "theme") return [window.wbgTheme.current.id, readUiPref("wbg_ui_pref_theme", "system")];
     if (key === "accent") return [window.wbgTheme.accent.id, readUiPref("wbg_ui_pref_accent", "default")];
-    if (key === "layout") return [el("browser-layout").value, readUiPref(PREF_KEY_LAYOUT, "advanced")];
+    if (key === "layout") return [el("browser-layout").value, readUiPref(PREF_KEY_LAYOUT, "simple")];
     return [state.quietHours, savedQuietHours()];
   }
 
@@ -2368,6 +2371,84 @@
   let activeModal = null;
   let modalOpener = null;
 
+  // Move the real controls between panes. One event handler, one accessible
+  // name and one unread counter survive resize and phone rotation.
+  function syncPhoneHeader() {
+    const single = Boolean(state.unlocked && phoneLayout?.matches &&
+      el("workspace-grid").dataset.phonePane === "conversation");
+    const start = single ? "chat-back" : "global-start";
+    const end = single ? "chat-settings" : "global-actions";
+    if (el("btn-footer-vault").parentNode === el(end)) return;
+    closeWorkspaceMenu();
+    document.body.classList.toggle("phone-conversation", single);
+    el(start).appendChild(el("btn-phone-chats"));
+    const tools = el(single ? "chat-quick-actions" : "global-actions");
+    tools.appendChild(el("btn-open-search"));
+    tools.appendChild(el("btn-quick-lock"));
+    el(end).appendChild(el("btn-footer-vault"));
+  }
+
+  let workspaceMenu = null;
+
+  function closeWorkspaceMenu(restoreFocus = false) {
+    if (!workspaceMenu) return false;
+    const { button, panel } = workspaceMenu;
+    workspaceMenu = null;
+    button.setAttribute("aria-expanded", "false");
+    if (panel.classList.contains("msg-card")) {
+      panel.classList.remove("show-actions");
+    } else {
+      panel.classList.add("hidden");
+    }
+    if (restoreFocus && button.isConnected) button.focus({ preventScroll: true });
+    return true;
+  }
+
+  function bindWorkspaceMenu(control, target) {
+    const button = el(control);
+    const panel = el(target);
+    button.addEventListener("click", () => {
+      const opening = workspaceMenu?.button !== button;
+      closeWorkspaceMenu();
+      if (!opening) return;
+      workspaceMenu = { button, panel };
+      button.setAttribute("aria-expanded", "true");
+      panel.classList.remove("hidden");
+    });
+    panel.addEventListener("click", event => {
+      if (event.target.closest("button")) closeWorkspaceMenu(true);
+    }, true);
+  }
+
+  function showSettingsPage(page) {
+    const modal = el("modal-vault");
+    const home = page === "home";
+    const section = home ? "account" : page;
+    modal.classList.toggle("settings-home", home);
+    if (state.linuxUpdateInstallation && linuxUpdateVisible()) setLinuxUpdatePanel(false);
+    if (androidTrialUpdates) setUpdateReview(false);
+    el("settings-profile-name").textContent = state.account?.alias || "Your account";
+    for (const link of modal.querySelectorAll("[data-section]")) {
+      const selected = link.dataset.section === section;
+      link.setAttribute("aria-current", String(selected));
+      const panel = el("settings-" + link.dataset.section);
+      if (panel) panel.classList.toggle("hidden", !selected);
+    }
+    const content = modal.querySelector(".modal-body");
+    if (content) content.scrollTop = 0;
+  }
+
+  function backToSettings() {
+    const modal = el("modal-vault");
+    if (activeModal !== modal || !phoneLayout?.matches ||
+        (modal.classList.contains("settings-home") && !linuxUpdateVisible() &&
+         el("vault-updates-review").classList.contains("hidden"))) return false;
+    const current = modal.querySelector('[data-section][aria-current="true"]');
+    showSettingsPage("home");
+    current?.focus();
+    return true;
+  }
+
   function setModalBackground(inert) {
     // Keep live announcements available, but prevent clicks, shortcuts that
     // move focus, and screen readers from entering the covered workspace.
@@ -2513,7 +2594,8 @@
     el("recovery-close").focus();
   }
 
-  function openModal(modalId) {
+  function openModal(modalId, settingsPage = "account") {
+    closeWorkspaceMenu(true);
     cancelSignupPreview?.();
     if (modalId !== "modal-unread") clearUnreadInbox();
     clearSpaceDialogs();
@@ -2585,6 +2667,7 @@
     activeModal.focus();
     setModalBackground(true);
     if (modalId === "modal-vault") {
+      showSettingsPage(settingsPage);
       renderRemovedContacts();
       return refreshMediaStorageUsage();
     }
@@ -16423,6 +16506,7 @@
   }
 
   function clearVaultPanel() {
+    el("settings-profile-name").textContent = "";
     clearDeviceLinks();
     if (androidTrialUpdates) setUpdateReview(false);
     if (state.linuxUpdateInstallation) setLinuxUpdatePanel(false);
@@ -22640,6 +22724,7 @@
     const gate = el("vault-gate-panel");
     const conv = el("conversation-panel");
     document.body.classList.toggle("vault-locked", !state.unlocked);
+    syncPhoneHeader();
     el("vault-passphrase-form").classList.toggle("hidden", !state.unlocked);
     el("link-owner").classList.toggle("hidden", !state.unlocked);
     el("link-new").classList.toggle("hidden", state.unlocked || state.vaultStatus !== "missing");
@@ -22765,7 +22850,7 @@
           makeEl(
             "p",
             "muted-note",
-            "No contacts yet. Connect via user@domain.tld handle or a 1-shot X3DH invite above."
+            "Add a contact with an invite or find a friend by their handle."
           )
         );
         return;
@@ -22775,6 +22860,10 @@
         const isCurrent = state.activeContactId === c.contact_id;
         const item = makeEl("button", "nav-item" + choose(isCurrent, " active", ""));
         item.type = "button";
+        const avatar = makeEl("span", "contact-avatar", contactInitials(c.alias));
+        avatar.setAttribute("aria-hidden", "true");
+        avatar.dataset.tint = String((c.alias || "?").codePointAt(0) % 6);
+        item.appendChild(avatar);
 
         const main = makeEl("div", "nav-item-main");
         main.appendChild(makeEl("div", "nav-item-title", c.alias));
@@ -23002,7 +23091,8 @@
     const note = el("compose-verification");
     note.classList.toggle("hidden", !direct);
     note.classList.toggle("needs-verification", direct &&
-      (dmBlocked(scope.id) || !state.contacts.some(c => c.contact_id === scope.id && c.verified)));
+      (dmBlocked(scope.id) || sameNameIds.has(scope.id) || state.requireVerifiedContacts === null ||
+        !state.contacts.some(c => c.contact_id === scope.id && c.verified)));
     note.textContent = direct ? contactPolicyLabel(scope.id) : "";
     if (direct && sameNameIds.has(scope.id)) {
       note.textContent += " Another account uses this name. Selected " + shortId(scope.id) + ".";
@@ -23035,6 +23125,11 @@
     }
   }
 
+  function contactInitials(alias) {
+    return (alias || "?").trim().split(/\s+/u).slice(0, 2)
+      .map(word => Array.from(word)[0]).join("").toLocaleUpperCase();
+  }
+
   function renderConversationHeader() {
     const scope = currentScope();
     renderDmRetention();
@@ -23058,6 +23153,9 @@
       ? state.contacts.find((item) => item.contact_id === scope.id)
       : null;
     const alertButton = el("btn-toggle-dm-alerts");
+    el("conv-header").classList.toggle("no-conversation", !scope);
+    el("compose-dock").classList.toggle("without-chat", !scope);
+    el("compose-input").placeholder = contact ? "Message " + contact.alias : "Write a message…";
     alertButton.classList.toggle("hidden", !contact || !state.dmAlerts);
     alertButton.disabled = Boolean(state.dmAlertUpdate);
     alertButton.textContent = state.dmAlerts?.mutedContacts.has(contact?.contact_id)
@@ -23071,21 +23169,22 @@
         prefix.textContent = "@";
         title.textContent = "Direct Messages";
         subtitle.textContent =
-          "Connect via user@domain.tld handle or a 1-shot X3DH cryptographic invite to start chatting";
+          "Add a contact to start chatting.";
         verifyBtn.classList.add("hidden");
         return;
       }
-      prefix.textContent = "@";
+      prefix.textContent = contactInitials(contact.alias);
+      prefix.dataset.tint = String((contact.alias || "?").codePointAt(0) % 6);
       title.textContent = contact.alias;
       subtitle.textContent = "";
       verifyBtn.classList.remove("hidden");
       if (contact.verified) {
         verifyBtn.className = "btn btn-sm btn-emerald";
-        verifyBtn.textContent = "✓ Verified Shield (60-Digit Match)";
+        verifyBtn.textContent = "✓ Verified";
         verifyBtn.setAttribute("aria-label", "Contact verified. View safety code");
       } else {
         verifyBtn.className = "btn btn-sm btn-amber";
-        verifyBtn.textContent = "! Unverified — Verify 60-Digit Code";
+        verifyBtn.textContent = "Verify";
         verifyBtn.setAttribute("aria-label", "Unverified contact. Verify 60-digit safety code");
       }
     } else {
@@ -23202,6 +23301,7 @@
     const screens = call.screenTiles.size + (call.screenView?.sender ? 1 : 0);
     const label = call.audioActive && !call.audioTimer ? "Mic on · " + shortId(call.joinedRoomId) : "Voice / Screen";
     const activity = !call.deckOpen && screens ? " · " + screens + (screens === 1 ? " live screen" : " live screens") : "";
+    deckToggle.classList.toggle("idle-call", !call.audioActive && !activity && !call.joinedRoomId);
     if (deckToggle.textContent !== label + activity) deckToggle.textContent = label + activity;
     deckToggle.setAttribute("aria-expanded", String(call.deckOpen));
     deckToggle.title = call.joinedRoomId ? callAudience(call.joinedRoomId) : "Open voice and screen sharing";
@@ -25881,7 +25981,7 @@
     queue.type = view.type = "button";
     view.addEventListener("click", () => {
       if (!current() || !option.isConnected) return;
-      openModal("modal-vault");
+      openModal("modal-vault", "storage");
       if (!offlineSaveView) void toggleOfflineSaves();
       el("btn-offline-saves").focus();
     });
@@ -27203,6 +27303,21 @@
 
     if (!msg.deleted) {
       const actions = makeEl("div", "msg-actions");
+      const more = makeEl("button", "message-more", "•••");
+      more.type = "button";
+      more.title = "Message options";
+      more.setAttribute("aria-label", "Message options");
+      more.setAttribute("aria-expanded", "false");
+      more.addEventListener("click", () => {
+        const opening = !card.classList.contains("show-actions");
+        closeWorkspaceMenu();
+        if (opening) {
+          card.classList.add("show-actions");
+          more.setAttribute("aria-expanded", "true");
+          workspaceMenu = { button: more, panel: card };
+        }
+      });
+      header.appendChild(more);
       const replyBtn = makeEl("button", "msg-action-btn", "Reply");
       replyBtn.type = "button";
       replyBtn.addEventListener("click", () => {
@@ -27445,6 +27560,7 @@
       const text = r ? emoji + " " + r.count : "+ " + emoji;
       if (chip.textContent !== text) chip.textContent = text;
       chip.classList.toggle("active", Boolean(r?.reactedByMe));
+      chip.classList.toggle("quick-reaction", !r);
       chip.setAttribute("aria-pressed", String(Boolean(r?.reactedByMe)));
     }
     for (const chip of chips.values()) {
@@ -27582,14 +27698,21 @@
       return;
     }
 
-    const cards = visibleMsgs.map(msg => {
+    const cards = visibleMsgs.map((msg, index) => {
       if (msg.thread_root_id) {
         const missing = makeEl("article", "msg-card");
         missing.appendChild(makeEl("p", "muted-note", "Original message unavailable"));
         missing.appendChild(threadLink(scope.id, msg.thread_root_id, threadCounts.get(msg.thread_root_id)));
         return missing;
       }
-      return buildMessageCard(msg, allMsgs, { threadCount: threadCounts.get(msg.message_id) });
+      const card = buildMessageCard(msg, allMsgs, { threadCount: threadCounts.get(msg.message_id) });
+      const previous = visibleMsgs[index - 1];
+      if (previous && !previous.deleted && !previous.thread_root_id && !msg.deleted &&
+          previous.sender_id && previous.sender_id === msg.sender_id &&
+          Math.abs(msg.created_at_ms - previous.created_at_ms) < 300000) {
+        card.classList.add("same-sender");
+      }
+      return card;
     });
     const editingHere = state.messageEdit?.listId === timeline.id && timeline.contains(document.activeElement);
     replaceMessageCards(timeline, cards);
@@ -27610,7 +27733,7 @@
     const message = noPeers && phoneOnlyNetwork() ? "Messages stay on this phone. Open Chats to set up a router."
       : noPeers && state.network?.active_mode === "offline" ? "Mesh connections are off. Messages queue here while offline."
       : noPeers && state.network?.active_mode === "relay_only" ? "Router only is active. Connect to a trusted router in Mesh. Queued messages will retry when a route is available."
-      : noPeers ? "No peers connected. Encrypted DMs queue here and retry when a route is available."
+      : noPeers ? "Offline. Messages will retry when connected."
       : reconnecting ? "Live updates are reconnecting. Delivery status may be delayed."
       : issue ? "Pending DMs · " + issue : "";
     el("compose-connection").classList.toggle("hidden", !message);
@@ -34531,6 +34654,8 @@
     };
     const view = views[action];
     for (const section of Object.keys(views)) {
+      const id = section === "handle" ? "btn-add-handle-open" : "btn-" + section + "-invite-open";
+      el(id).setAttribute("aria-pressed", String(section === action));
       el("invite-section-" + section).classList.toggle("hidden", Boolean(view) && section !== action);
     }
     const title = el("contact-invite-title");
@@ -34824,6 +34949,25 @@
 
   /* Event Bindings */
   function bindUiEvents() {
+    bindWorkspaceMenu("chat-more", "chat-tools");
+    bindWorkspaceMenu("compose-add", "compose-tools");
+    document.addEventListener("click", event => {
+      if (workspaceMenu && !workspaceMenu.button.contains(event.target) &&
+          !workspaceMenu.panel.contains(event.target)) closeWorkspaceMenu();
+    });
+    document.addEventListener("focusin", event => {
+      if (workspaceMenu && !workspaceMenu.panel.contains(event.target) &&
+          !workspaceMenu.button.contains(event.target)) closeWorkspaceMenu();
+    });
+    // Android and mobile browsers may resize just the visual viewport.
+    if (window.visualViewport) {
+      const syncHeight = () => {
+        const view = window.visualViewport;
+        if (view.scale === 1) document.documentElement.style.setProperty("--view-height", view.height + "px");
+      };
+      window.visualViewport.addEventListener("resize", syncHeight);
+      syncHeight();
+    }
     el("lightbox-download").insertAdjacentElement("afterend", makeEl("span", "muted-note", IMAGE_EXPORT_NOTE));
     const watchPlayer = el("watch-video");
     for (const event of ["play", "pause", "waiting", "playing", "seeking", "seeked", "ended", "ratechange"]) {
@@ -34906,6 +35050,10 @@
         return;
       }
       if (ev.key === "Escape") {
+        if (closeWorkspaceMenu(true) || backToSettings()) {
+          ev.preventDefault();
+          return;
+        }
         if (!activeModal && !state.unlocked && backWithinLinkedReply()) {
           ev.preventDefault();
           return;
@@ -34979,12 +35127,27 @@
       showPhonePane(pane === "list" ? "conversation" : "list");
     });
     phoneLayout?.addEventListener("change", markVisibleConversationRead);
+    phoneLayout?.addEventListener("change", syncPhoneHeader);
     reducedMotion?.addEventListener("change", pauseOpenGifs);
     phoneLayout?.addEventListener("change", syncInspectorButton);
     tabletLayout?.addEventListener("change", syncInspectorButton);
     el("vault-status-pill").addEventListener("click", () => openModal("modal-vault"));
     el("btn-rail-vault").addEventListener("click", () => openModal("modal-vault"));
-    el("btn-footer-vault").addEventListener("click", () => openModal("modal-vault"));
+    el("btn-footer-vault").addEventListener("click", () =>
+      openModal("modal-vault", phoneLayout?.matches ? "home" : "account"));
+    for (const link of el("modal-vault").querySelectorAll("[data-section]")) {
+      if (link.dataset.section === "network") continue;
+      link.addEventListener("click", () => {
+        showSettingsPage(link.dataset.section);
+        if (phoneLayout?.matches) el("settings-back").focus();
+      });
+    }
+    el("settings-back").addEventListener("click", backToSettings);
+    el("settings-inspector").addEventListener("click", () => {
+      closeModals();
+      setInspectorTab("security");
+    });
+    el("settings-pending").addEventListener("click", () => el("btn-open-pending-dms").click());
     el("gate-recover-access").addEventListener("click", openRecoveryGuide);
     el("vault-recover-access").addEventListener("click", openRecoveryGuide);
     if (androidWebView) {
@@ -35280,7 +35443,7 @@
         spaceRulesView.removing || !el("space-remove-understood").checked;
     });
     el("space-remove-confirm").addEventListener("click", removeLocalSpace);
-    el("btn-rail-invites").addEventListener("click", () => openContactInviteModal());
+    el("btn-rail-invites").addEventListener("click", () => openContactInviteModal("accept"));
     el("btn-add-handle-open").addEventListener("click", () => openContactInviteModal("handle"));
     el("btn-create-invite-open").addEventListener("click", () => openContactInviteModal("create"));
     el("btn-accept-invite-open").addEventListener("click", () => openContactInviteModal("accept"));
@@ -36659,7 +36822,7 @@
         showPhonePane("conversation");
         return;
       }
-      el("btn-toggle-inspector").focus();
+      el("chat-more").focus();
       setInspectorOpen(false);
     });
     document.querySelectorAll("[data-inspector-tab]").forEach((btn) => {
@@ -36792,7 +36955,7 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     state.notificationsEnabled = readUiPref(PREF_KEY_NOTIFY, "0") === "1";
-    applyBrowserLayout(savedPhoneDisplay?.layout || readUiPref(PREF_KEY_LAYOUT, "advanced"));
+    applyBrowserLayout(savedPhoneDisplay?.layout || readUiPref(PREF_KEY_LAYOUT, "simple"));
     loadQuietHours();
     setupAppearance();
     const cacheMedia = el("cache-downloaded-media");
