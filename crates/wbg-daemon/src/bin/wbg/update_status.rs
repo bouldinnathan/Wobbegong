@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use wbg_daemon::{
     BUILD_SOURCE_COMMIT, BUILD_VERSION, DaemonConfig, headless_vault_selection_file,
-    read_headless_vault_selection,
+    parse_package_revision, read_headless_vault_selection,
 };
 
 use super::{default_router_directory, send_ipc_request};
@@ -638,8 +638,8 @@ fn install_update(args: &[String]) -> Result<(), &'static str> {
         [] => None,
         [flag, from, offer, until]
             if flag == "--reviewed"
-                && system_notice::version(offer).map_err(|_| usage)?
-                    > system_notice::version(from).map_err(|_| usage)? =>
+                && parse_package_revision(offer).ok_or(usage)?
+                    > parse_package_revision(from).ok_or(usage)? =>
         {
             Some((from, offer, until.parse::<u64>().map_err(|_| usage)?))
         }

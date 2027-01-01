@@ -68,6 +68,8 @@ pub use discord_archive::{
 };
 pub use error::{DaemonError, Result};
 pub use ipc::{CAPABILITY_HEADER, LOOPBACK_HOST, STRICT_UI_CSP, UI_CSRF_HEADER};
+#[cfg(target_os = "linux")]
+pub use linux_updates::revision as parse_package_revision;
 pub use mesh_access::prepare_mesh_files;
 #[cfg(target_os = "linux")]
 pub use mesh_access::{block_mesh_key, install_managed_mesh};

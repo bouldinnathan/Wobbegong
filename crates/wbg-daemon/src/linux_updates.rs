@@ -174,7 +174,8 @@ fn stable_release(name: &str) -> bool {
     name.strip_prefix("release-").and_then(revision).is_some()
 }
 
-fn revision(text: &str) -> Option<[u32; 4]> {
+/// Parse a Linux package's major, minor, patch and nonzero release numbers.
+pub fn revision(text: &str) -> Option<[u32; 4]> {
     let (version, release) = text.split_once('-')?;
     let mut numbers = version.split('.').chain([release]);
     let mut parsed = [0; 4];

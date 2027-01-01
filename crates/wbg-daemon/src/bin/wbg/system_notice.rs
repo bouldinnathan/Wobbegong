@@ -6,30 +6,11 @@ use std::fs::{self, File, Metadata};
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use wbg_daemon::parse_package_revision;
 
 const RECORD: &str = "native-stable-x86_64-6FBAD2C7D57EFB7F47EDCC0866CED987EB41D252.through";
 pub(super) const WITHDRAWN: &str = "The publisher has withdrawn this system package revision. Keep your data, check the security advisory and install a newer signed revision before restarting.";
 pub(super) const UNAVAILABLE: &str = "Cannot check saved system withdrawals. Wait for any installer or notice check to finish, then check the private installer state and package revision before retrying.";
-
-pub(super) fn version(text: &str) -> Result<[u32; 4], &'static str> {
-    let (build, release) = text.split_once('-').ok_or(UNAVAILABLE)?;
-    let mut parts = build.split('.').chain([release]);
-    let mut values = [0; 4];
-    for value in &mut values {
-        let part = parts.next().ok_or(UNAVAILABLE)?;
-        if !(1..=6).contains(&part.len())
-            || !part.bytes().all(|b| b.is_ascii_digit())
-            || (part.len() > 1 && part.starts_with('0'))
-        {
-            return Err(UNAVAILABLE);
-        }
-        *value = part.parse().map_err(|_| UNAVAILABLE)?;
-    }
-    if parts.next().is_some() || values[3] == 0 {
-        return Err(UNAVAILABLE);
-    }
-    Ok(values)
-}
 
 fn private(info: &Metadata) -> bool {
     info.uid() == rustix::process::getuid().as_raw() && info.mode() & 0o077 == 0
@@ -41,7 +22,7 @@ pub(super) fn check(state_home: &Path, revision: &str) -> Result<Option<File>, &
     if !state_home.is_absolute() {
         return Err(UNAVAILABLE);
     }
-    let installed = version(revision)?;
+    let installed = parse_package_revision(revision).ok_or(UNAVAILABLE)?;
     let path = state_home.join("wobbegong-installer");
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let dir = match open(&path, flags | OFlags::DIRECTORY, Mode::empty()) {
@@ -72,7 +53,7 @@ pub(super) fn check(state_home: &Path, revision: &str) -> Result<Option<File>, &
     if text.len() as u64 != info.len() {
         return Err(UNAVAILABLE);
     }
-    if installed <= version(&text)? {
+    if installed <= parse_package_revision(&text).ok_or(UNAVAILABLE)? {
         return Err(WITHDRAWN);
     }
     Ok(Some(dir))
