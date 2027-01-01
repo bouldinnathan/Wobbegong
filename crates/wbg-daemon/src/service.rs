@@ -198,6 +198,8 @@ pub(crate) struct UnlockedRuntime {
     pub(crate) private_route: PrivateRoute,
     /// The issuer's unconsumed offers, keyed by sealed record ID.
     pub(crate) pending_invites: HashMap<[u8; 32], PendingContactInvite>,
+    // The inline send owns the ID until it finishes or is cancelled.
+    initial_dm_sends: HashMap<String, Weak<str>>,
     mobile_mail_disk_full: bool,
     dm_alerts_revision: u64,
     dm_blocks_revision: u64,
@@ -2031,6 +2033,7 @@ impl DaemonCore {
             directory_cap,
             private_route,
             pending_invites: HashMap::new(),
+            initial_dm_sends: HashMap::new(),
             relay_read_groups: BTreeMap::new(),
             mobile_mail_disk_full: false,
             dm_alerts_revision: 0,
@@ -2327,6 +2330,7 @@ impl DaemonCore {
             directory_cap,
             private_route,
             pending_invites,
+            initial_dm_sends: HashMap::new(),
             mobile_mail_disk_full: false,
             dm_alerts_revision: 0,
             dm_blocks_revision: 0,
@@ -5270,7 +5274,7 @@ impl DaemonCore {
         contact_id: &str,
         req: SendDmRequest,
         operation: Option<(&[u8; 16], &[u8; 32])>,
-    ) -> Result<(String, PrivateRoute, AppMessage, Arc<VaultDb>)> {
+    ) -> Result<(Arc<str>, PrivateRoute, AppMessage, Arc<VaultDb>)> {
         let contact = rt.authorized_dm_contact(contact_id)?;
         rt.check_attachment_audience(MessageScopeKind::Dm, contact_id, &req.attachments)?;
         let peer_account_id = AccountId::from_wbg0_string(&contact.contact_id)?;
@@ -5363,6 +5367,9 @@ impl DaemonCore {
         )?;
         rt.finish_attachment_drafts(&req.attachments);
 
+        let msg_id = Arc::<str>::from(msg_id);
+        rt.initial_dm_sends
+            .insert(entry.entry_id, Arc::downgrade(&msg_id));
         Ok((msg_id, dest_route, frame, Arc::clone(&rt.vault)))
     }
 
@@ -5566,7 +5573,7 @@ impl DaemonCore {
     async fn deliver_outbound_dm(
         &self,
         contact_id: &str,
-        msg_id: String,
+        msg_id: Arc<str>,
         dest_route: PrivateRoute,
         frame: AppMessage,
         vault_arc: Arc<VaultDb>,
@@ -5600,7 +5607,7 @@ impl DaemonCore {
         }
         let stored = vault_arc
             .get_message(&msg_id)?
-            .ok_or_else(|| DaemonError::NotFound(msg_id.clone()))?;
+            .ok_or_else(|| DaemonError::NotFound(msg_id.to_string()))?;
         let view = self.dm_view(&vault_arc, &stored)?;
         self.emit_event(
             "dm_message",
@@ -6667,8 +6674,8 @@ impl DaemonCore {
             i64::MAX as u64
         };
         let (due_entries, vault_arc) = {
-            let guard = self.unlocked.lock().await;
-            let Some(rt) = guard.as_ref() else {
+            let mut guard = self.unlocked.lock().await;
+            let Some(rt) = guard.as_mut() else {
                 return Ok(());
             };
             #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -6684,10 +6691,11 @@ impl DaemonCore {
                     &crate::device_chat::Envelopes,
                 );
             }
-            (
-                rt.vault.due_outbox_entries(horizon_ms)?,
-                Arc::clone(&rt.vault),
-            )
+            // Snapshot active sends before reading deadlines, even on a forced rebind.
+            rt.initial_dm_sends.retain(|_, id| id.strong_count() != 0);
+            let mut due = rt.vault.due_outbox_entries(horizon_ms)?;
+            due.retain(|entry| !rt.initial_dm_sends.contains_key(&entry.entry_id));
+            (due, Arc::clone(&rt.vault))
         };
 
         // Preserve DM order for each target even after a long outage.

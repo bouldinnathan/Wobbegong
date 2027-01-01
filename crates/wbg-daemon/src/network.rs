@@ -2224,6 +2224,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn outbox_waits_for_initial_dm_send_and_resumes_on_cancellation() {
+        use crate::service::OutboxPass;
+
+        let root = tempfile::tempdir().unwrap();
+        let alice = DaemonHandle::spawn(DaemonConfig::new(root.path().join("alice")))
+            .await
+            .unwrap();
+        let bob = DaemonHandle::spawn(DaemonConfig::new(root.path().join("bob")))
+            .await
+            .unwrap();
+        create(&alice, "Alice").await;
+        create(&bob, "Bob").await;
+        let contact = alice
+            .core
+            .accept_invite(AcceptInviteRequest {
+                invite_code: bob.core.create_invite().await.unwrap().invite_code.clone(),
+                alias: None,
+            })
+            .await
+            .unwrap();
+        bob.shutdown().await;
+
+        // Pause after the durable commit, before the inline transport completes.
+        let (id, _, _, vault) = {
+            let mut guard = alice.core.unlocked.lock().await;
+            let request = serde_json::from_value(json!({"body": "pending"})).unwrap();
+            DaemonCore::prepare_outbound_dm_locked(
+                guard.as_mut().unwrap(),
+                &contact.contact_id,
+                request,
+                None,
+            )
+            .unwrap()
+        };
+        let entry = format!("dm:{id}");
+        let attempts = || vault.get_outbox_entry(&entry).unwrap().unwrap().attempts;
+        for pass in [OutboxPass::Due, OutboxPass::FirstTunnel, OutboxPass::Rebind] {
+            alice.core.flush_outbox(pass).await.unwrap();
+            assert_eq!(attempts(), 0);
+        }
+        drop(id);
+        alice.core.flush_outbox(OutboxPass::Due).await.unwrap();
+        assert!(attempts() > 0);
+        drop(vault);
+        alice.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn queued_space_invitation_expires_on_removal_even_without_a_route() {
         use crate::{
             CreateSpaceRequest, InviteSpaceMemberRequest, PassphraseRequest,
@@ -2809,7 +2857,7 @@ mod tests {
 
         // A valid new route to Bob cannot make the direct address sealed
         // inside an old DM safe. Simulate the original queued envelope.
-        let (msg_id, _, _, vault) = {
+        let (msg_id, vault) = {
             let mut guard = alice.core.unlocked.lock().await;
             let rt = guard.as_mut().unwrap();
             let direct =
@@ -2817,10 +2865,10 @@ mod tests {
                     .unwrap();
             let prior = std::mem::replace(&mut rt.private_route, direct);
             let request = serde_json::from_value(json!({"body": "held"})).unwrap();
-            let queued =
+            let (id, _, _, vault) =
                 DaemonCore::prepare_outbound_dm_locked(rt, &bob_id, request, None).unwrap();
             rt.private_route = prior;
-            queued
+            (id.to_string(), vault)
         };
         assert!(matches!(
             alice.core.request_dm_retry(&msg_id).await,
