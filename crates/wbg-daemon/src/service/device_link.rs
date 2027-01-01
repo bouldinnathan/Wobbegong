@@ -1220,6 +1220,7 @@ fn target(dir: &std::path::Path, action: &DeviceLink) -> Result<Value> {
                         resume_texts(&db, at, *page, &mut directory);
                         // Only the private launcher may opt in. Count every
                         // pending chat, including those paused for renewal.
+                        #[cfg(any(target_os = "linux", target_os = "android"))]
                         if *page == ResumePage::OnlyQueue
                             && let [pending] = inboxes.pending_replies.as_slice()
                             && !renewals.iter().any(|item| item.contact == pending.contact)
