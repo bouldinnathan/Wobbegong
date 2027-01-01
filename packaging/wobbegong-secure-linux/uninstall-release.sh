@@ -91,6 +91,7 @@ Description=Update only Wobbegong at 04:00 local time
 [Timer]
 OnCalendar=*-*-* 04:00:00
 RandomizedDelaySec=30m
+Persistent=true
 
 [Install]
 WantedBy=timers.target
@@ -101,7 +102,9 @@ if present "$only_service"; then
     write_only_service | cmp -s - "$only_service" || review "$only_service"
 fi
 if present "$only_timer"; then
-    write_only_timer | cmp -s - "$only_timer" || review "$only_timer"
+    write_only_timer | cmp -s - "$only_timer" ||
+        write_only_timer | grep -Fvx 'Persistent=true' | cmp -s - "$only_timer" ||
+        review "$only_timer"
 fi
 if [ -f "$only_service" ] && systemctl is-active --quiet wobbegong-only-updates.service; then
     die 'A Wobbegong update is running. Wait for it to finish and try again.'

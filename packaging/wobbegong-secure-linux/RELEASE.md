@@ -446,8 +446,12 @@ Type `y` at the limited scheduling prompt to switch to Wobbegong-only updates.
 
 In limited mode, opting in to automatic updates replaces the old Wobbegong
 update policy with the daily `wobbegong-only-updates.timer` around 04:00
-local time on either package manager. Independent system timers remain
-unchanged. Use `--update-only --manual-updates` for a final package update
+local time on either package manager. If the computer is off at update time,
+the new timer catches up once after boot. To upgrade an older timer, run
+the new installer with `--update-only --auto-updates`. Independent system
+timers remain unchanged.
+
+Use `--update-only --manual-updates` for a final package update
 and to turn off Wobbegong scheduling.
 
 The original system setup offers automatic updates. On Ubuntu and Debian the

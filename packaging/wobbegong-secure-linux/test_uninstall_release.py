@@ -120,6 +120,13 @@ class UninstallTests(unittest.TestCase):
         self.assertFalse(self.settings.exists())
         self.assertEqual(other.read_text(), "keep\n")
 
+    def test_uninstall_accepts_original_nonpersistent_timer(self):
+        self.apt()
+        timer, _ = self.update_units("apt", "only")
+        timer.write_text(timer.read_text().replace("Persistent=true\n", ""))
+        self.run_tool()
+        self.assertFalse(timer.exists())
+
     def test_arch_preserves_other_repositories_and_timers(self):
         self.write("os-release", "ID=manjaro\n")
         other = "[options]\nInclude = /etc/pacman.d/keep.conf\n"

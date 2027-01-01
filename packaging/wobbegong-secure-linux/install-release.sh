@@ -1393,6 +1393,7 @@ Description=Update only Wobbegong at 04:00 local time
 [Timer]
 OnCalendar=*-*-* 04:00:00
 RandomizedDelaySec=30m
+Persistent=true
 
 [Install]
 WantedBy=timers.target
@@ -1442,7 +1443,10 @@ check_update_policy() {
         write_only_service | matches_file "$only_service" || review_policy "$only_service"
     fi
     if policy_present "$only_timer"; then
-        write_only_timer | matches_file "$only_timer" || review_policy "$only_timer"
+        # Accept the exact pre-catch-up timer as well as the current template.
+        write_only_timer | matches_file "$only_timer" ||
+            write_only_timer | grep -Fvx 'Persistent=true' | matches_file "$only_timer" ||
+            review_policy "$only_timer"
     fi
     if [ "$manager" = apt ]; then
         if policy_present "$apt_updates"; then

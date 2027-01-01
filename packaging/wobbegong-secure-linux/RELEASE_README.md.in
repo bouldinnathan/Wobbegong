@@ -120,7 +120,9 @@ the closing `)`. This needs existing `sudo -n` access. Add `--auto-updates`
 to opt into daily package-only updates around 04:00 local time, or
 `--manual-updates` to turn Wobbegong scheduling off. The new
 `wobbegong-only-updates.timer` replaces Wobbegong's previous update policy
-and leaves independent system timers alone.
+and leaves independent system timers alone. If the computer is off at
+update time, it checks once after the next boot. To upgrade an older
+timer, run this installer with `--update-only --auto-updates`.
 
 For limited setup or repair, add `--wobbegong-only` to `--desktop`,
 `--headless`, `--router` or `--repair`. On unattended Arch and Manjaro
