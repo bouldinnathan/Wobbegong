@@ -2,7 +2,7 @@
 
 Experimental end-to-end encrypted desktop/web client wired to a local `wbgd`
 (`crates/wbg-daemon`) endpoint over numeric IPv4 loopback
-(`127.0.0.1:<port>`). It is a private-Alpha candidate, not a reviewed release.
+(`127.0.0.1:<port>`). Use non-sensitive conversations for testing.
 Ordinary daemon builds also limit overlay binds and peer connections to
 `127.0.0.1`. Cross-VM development on disposable guests requires an explicit
 `wbg-daemon` build with `--features experimental-remote`; that build is not
@@ -24,6 +24,10 @@ preview privacy level stays the same.
 | Mute a chat or see its security details | Open **•••** beside the conversation name. Choose **Inspector** for details. |
 | Manage linked devices, check a passphrase or disconnect a browser | Open **Settings → Account**. Older instructions call this panel **Account and Vault**. |
 | Manage routers or review failed sends | Open **Settings → Connections** or **Settings → Advanced → Pending delivery**. |
+
+The v0.1.8 development build also offers [voice calls in DMs](#voice-calls-in-dms)
+and [Watch Together](../../docs/MEDIA.md#watch-parties) beside shared YouTube
+links in DMs and Space channels.
 
 ## Architecture & Files
 
@@ -193,6 +197,20 @@ on leaving the app. A blocked launch leaves the address available to copy.
 
 ## Update Wobbegong
 
+In the v0.1.8 development build, the Linux desktop checks for a signed
+update once after the first unlock of each launch on recognized packages
+and stable portable installations. If a newer version is available,
+**Update Wobbegong now?** shows the installed and offered versions.
+
+- **Yes** opens the Wobbegong-only update in a local terminal on supported
+  packages. Confirm there. If the terminal action is unavailable, use
+  the manual command in Settings.
+- **No** skips the prompt for this launch. Scheduled updates stay unchanged.
+
+**Open offline** skips the startup check. Use **Settings → Update** to
+see the result or retry. Manually paired
+browsers and headless sessions keep their manual update controls.
+
 On a supported system package with the v0.1.7 interface, go to
 **Settings → Update → Check for updates**. If a newer signed release is
 available, choose **Update Wobbegong**. Review the indicated versions and
@@ -254,6 +272,22 @@ The Android development app [saves these four choices on the phone](../wobbegong
 Accounts, notification permissions, router approvals, privacy controls,
 network and media storage settings stay separate. You still need your
 normal sign-in and recovery method.
+
+## Voice calls in DMs
+
+Both people need a build with direct calls, such as the v0.1.8 development
+build. Linux v0.1.7 does not support them.
+
+1. Open the DM and choose **Voice call**. The other person chooses **Answer**
+   or **Decline**. In standard mode, allow microphone access when prompted.
+   You can talk without turning on a camera or sharing a screen.
+2. Keep chatting while the call bar shows who is connected. Use **Mute**
+   or **Unmute** for your microphone. After reconnecting, unmute to speak.
+3. Open **More** for devices, optional sharing and other controls. Choose
+   **End call** to hang up.
+
+If **Require verified contacts** is on, compare safety codes and verify the
+contact before calling. Both people must verify each other for camera sharing.
 
 ## Voice channels and gaming shortcuts
 

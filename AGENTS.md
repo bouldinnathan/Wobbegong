@@ -10,6 +10,9 @@ Run `python3 task.py` for milestones and owner decisions. The small editable boa
 is `docs/project-tasks.v1.json`; update it with `task.py set` or a justified
 `task.py add`. Git history holds the retired task and evidence system.
 
+The owner coordinates external reviews and communicates decisions. Record
+the owner's go-ahead and proceed. Track concrete defects separately.
+
 ## Delivery and branches
 
 - `dev` is the working branch. Start isolated changes on `wip/<work>` from `dev`,

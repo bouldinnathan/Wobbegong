@@ -333,7 +333,10 @@ video replay, and searchable personal Discord channel archives are available
 on the development branches. Milestone acceptance remains open.
 
 Direct messages support [encrypted voice notes](MEDIA.md#voice-notes) with
-local recording and review before attaching.
+local recording and review before attaching. In the development build,
+[Voice call](../clients/wobbegong-secure/README.md#voice-calls-in-dms)
+starts a one-to-one call from the DM header. The compact call bar keeps
+the conversation visible and puts device and sharing options under **More**.
 Browser calls include [hold-to-talk](MEDIA.md#audio-behavior) for pointer
 and focused keyboard input. Releasing the control stops microphone capture.
 Joined callers can choose microphone and speaker devices exposed by the
@@ -581,7 +584,7 @@ retention and the viewer chooses to keep a copy, verify and save the video
 data fetched during playback in the encrypted media cache. Reuse cached data
 for playback, seeking, and replay. A complete local copy can play offline.
 
-YouTube links open a local disclosure with a separate **Open on YouTube**
+YouTube links open a local disclosure with a separate **Open in browser**
 action. A directly connected desktop browser can load the official player
 on an isolated loopback origin after explicit consent and a successful
 eligibility check. An operator supplies the Data API key. Restricted or
@@ -627,11 +630,10 @@ Closing the player or choosing **Stop syncing** ends participation. Each player
 uses its already opened copy. Short-lived signals travel through the encrypted
 DM session and are checked against the same message and attachment.
 
-For a YouTube link in a DM, each person loads the official player and starts
-from its own controls. **Share my playback** and **Follow contact** opt into
-sync for the same message and video. Encrypted DM signals carry the video
-identifier, playback state and timing. Each viewer keeps their own stream.
-Periodic snapshots use the selected player during the opt-in sharing session.
+For a YouTube link in a DM or Space channel, choose **Watch Together** on
+the message. Each viewer chooses whether to load the official player.
+The sender hosts and other viewers follow. Wobbegong synchronizes playback
+state and timing for that video. Each viewer gets their own stream from YouTube.
 [Hosted watch party instructions](MEDIA.md#watch-parties)
 
 ### Discord-style dataset imports

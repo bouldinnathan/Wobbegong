@@ -6,6 +6,25 @@ and make every deliberate disclosure visible and scoped. Encryption is not
 anonymity: IP addresses, account identifiers, timing, traffic volume, packet
 size, service relationships, and endpoint behavior can still be identifying.
 
+## Development build
+
+The following changes apply to v0.1.8 development builds.
+
+- **Updates.** On recognized Linux packages and stable portable installs,
+  the desktop checks for a signed update once after the first unlock per
+  launch unless you chose **Open offline**. GitHub sees the request's IP
+  address and timing. **No** dismisses
+  the prompt for this launch. It does not change scheduled updates.
+  A manually paired browser cannot start an installation on the host.
+- **DM calls.** Choosing **Voice call** or **Answer** requests microphone
+  access in standard voice mode. Camera and screen sharing each require
+  separate actions. **Mute** stops microphone capture. Reconnecting leaves
+  the microphone muted.
+- **Watch Together.** On a YouTube link in a DM or Space channel, each
+  viewer chooses whether to load the official player. YouTube receives
+  player requests from each viewer. The conversation carries playback
+  timing and controls. Wobbegong does not store or relay the YouTube stream.
+
 <a id="what-linux-v013-ships"></a>
 <a id="what-linux-v014-ships"></a>
 
@@ -17,7 +36,7 @@ size, service relationships, and endpoint behavior can still be identifying.
 The [experimental Linux release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.7)
 uses revision `0.1.7-1` from [`48c9cbbfa04f`](https://github.com/bouldinnathan/Wobbegong/commit/48c9cbbfa04fd84128fa88fcf244d8ad31f5ff3f)
 for signed native packages and the portable desktop. Use a trusted LAN or
-VPN and non-sensitive conversations. Independent review is still open.
+VPN and non-sensitive conversations.
 
 | Area | Behavior and limits |
 | --- | --- |

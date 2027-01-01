@@ -3944,12 +3944,15 @@ impl DaemonCore {
     pub(crate) async fn join_call(&self, req: CallRoomRequest) -> Result<JoinCallResponse> {
         let room_id = call_room_id(&req.room_id)?;
         if let Some(peer) = direct_peer(&room_id) {
-            let participants = self.change_direct_call(peer, true).await?;
+            let participants = self.change_direct_call(peer, true, req.answer_only).await?;
             return Ok(JoinCallResponse {
                 room_id: format!("dm-{peer}"),
                 joined: true,
                 participants,
             });
+        }
+        if req.answer_only {
+            return Err(DaemonError::InvalidInput("Expected a direct call.".into()));
         }
         let (participants, wire_msg, routes) = {
             let mut guard = self.unlocked.lock().await;
@@ -3984,7 +3987,7 @@ impl DaemonCore {
     pub(crate) async fn leave_call(&self, req: CallRoomRequest) -> Result<LeaveCallResponse> {
         let room_id = call_room_id(&req.room_id)?;
         if let Some(peer) = direct_peer(&room_id) {
-            self.change_direct_call(peer, false).await?;
+            self.change_direct_call(peer, false, false).await?;
             return Ok(LeaveCallResponse {
                 room_id: format!("dm-{peer}"),
                 left: true,
@@ -4347,6 +4350,12 @@ impl DaemonCore {
                 space
             }
             AppMessage::ChannelSenderKeyFrame {
+                space_id,
+                channel_id,
+                epoch,
+                ..
+            }
+            | AppMessage::ChannelWatch {
                 space_id,
                 channel_id,
                 epoch,
@@ -4878,8 +4887,7 @@ fn resolve_direct_media(
         DaemonError::Forbidden("Both parties must join. Camera requires a verified contact.".into())
     };
     let contact_id = direct_peer(room_id).ok_or_else(forbidden)?;
-    if !cfg!(feature = "preview-dm-calls") || !rt.joined_calls.contains(&format!("dm-{contact_id}"))
-    {
+    if !rt.joined_calls.contains(&format!("dm-{contact_id}")) {
         return Err(forbidden());
     }
     let contact = rt.authorized_dm_contact(contact_id)?;
@@ -5030,8 +5038,7 @@ impl UnlockedRuntime {
         sent_at_ms: u64,
     ) -> Result<Option<(String, Vec<String>)>> {
         let now = unix_ms();
-        if !cfg!(feature = "preview-dm-calls")
-            || sequence == 0
+        if sequence == 0
             || offer.as_ref().is_some_and(|key| {
                 key.epoch() != sequence
                     || sent_at_ms > now.saturating_add(5_000)
@@ -5088,12 +5095,12 @@ impl UnlockedRuntime {
 }
 
 impl DaemonCore {
-    async fn change_direct_call(&self, peer: &str, join: bool) -> Result<Vec<String>> {
-        if !cfg!(feature = "preview-dm-calls") {
-            return Err(DaemonError::Forbidden(
-                "Direct calls are disabled pending independent review.".into(),
-            ));
-        }
+    async fn change_direct_call(
+        &self,
+        peer: &str,
+        join: bool,
+        answer_only: bool,
+    ) -> Result<Vec<String>> {
         let room = format!("dm-{peer}");
         let (route, frame, vault, sequence, attempt) = {
             let mut guard = self.unlocked.lock().await;
@@ -5103,6 +5110,9 @@ impl DaemonCore {
                 .get(peer)
                 .filter(|call| call.live() && (!join || call.outgoing.is_none()))
                 .and_then(|call| call.attempt.clone());
+            if answer_only && previous.is_none() {
+                return Err(DaemonError::Conflict("This call has already ended.".into()));
+            }
             if !join {
                 // Retire even if the vault cannot write or the peer has disappeared.
                 if let Some(call) = rt.direct_calls.get_mut(peer) {

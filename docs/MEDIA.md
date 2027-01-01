@@ -1692,9 +1692,12 @@ Audio capture indicators and OS permissions remain visible. Muting must stop
 media at the earliest reliable capture/encode boundary and update authenticated
 call state; it cannot prevent a compromised OS or device from recording.
 
-Choose **Unmute microphone** to speak continuously and **Mute microphone**
-to release the input. A browser without microphone capture offers a labelled
-test tone instead. While waiting for browser microphone permission, the call button reads
+In a DM, **Voice call** and **Answer** request microphone access in
+standard mode. Choose **Mute** to release the input and **Unmute** to
+speak again. If the browser cannot capture audio, the call bar shows
+**Mic unavailable**. In a Space, use **Unmute microphone** and **Mute
+microphone**. A browser without microphone capture can send a test tone
+in a Space. While waiting for microphone permission, the call button reads
 **Cancel microphone request**. Canceling, leaving the call, or locking the
 vault closes the microphone stream even if permission arrives later. Denying
 permission leaves call audio off.
@@ -1706,7 +1709,9 @@ focus away stops capture. Closing the call controls, switching tabs, or
 losing the event stream also ends the hold. If permission arrives after you
 release the button, hold it again to talk.
 
-Open **Call devices** in a joined call to choose a microphone or speaker.
+In a [direct call](../clients/wobbegong-secure/README.md#voice-calls-in-dms),
+choose **More** to see the extra controls. Open **Call devices** in a joined
+call to choose a microphone or speaker.
 The browser may show more choices after you allow microphone access.
 Changing the microphone while it is live stops the old capture and opens
 the selected device. If it fails, the microphone stays off. Browsers with
@@ -1715,8 +1720,8 @@ reports the selected speaker is unavailable, choose an output to resume
 call audio. Device choices last until you leave the call or lock the vault.
 
 Losing the live event connection stops the microphone and cancels pending
-permission requests. When the call reconnects, choose **Unmute microphone**
-or hold **Hold to talk** again. Selecting a microphone while muted keeps
+permission requests. When the call reconnects, unmute or hold **Hold to
+talk** again. Selecting a microphone while muted keeps
 capture off. Speaker and participant mute settings stay in effect while
 you remain in the same call.
 
@@ -1728,8 +1733,8 @@ or lock the vault.
 
 ## Video and screen sharing
 
-In the browser development client, both people verify each other and join
-the same DM's call. Choose **Start camera** and grant browser permission to
+In a DM, both people verify each other and join the same voice call.
+Choose **More → Start camera** and grant browser permission to
 share your camera. Each person can start and stop their camera independently.
 Camera capture requests video only. The preview and **Stop camera** control
 appear while capture is active. Close the camera, leave the call, hide the
@@ -1744,8 +1749,8 @@ Both endpoints need a camera-capable build. The prototype sends up to four
 context. An authenticated stop clears the contact's preview. If the stop
 cannot reach them, their last picture clears after four idle seconds.
 These pictures are live call data. Wobbegong does not save them as
-attachments. Camera sharing is available in verified DM calls on builds
-that enable them, and to the presenter in a private owner broadcast.
+attachments. Camera sharing is available in verified DM calls and to the
+presenter in a private owner broadcast.
 
 The browser clears the remote screen preview when the event stream drops.
 After reconnecting, it reloads conversation state before showing newly
@@ -1905,9 +1910,9 @@ and an explicit action to open YouTube. In a browser connected directly to
 the desktop gateway, **Load YouTube player** checks the selected video's
 eligibility and opens the official player for an eligible video after consent.
 Use **Unload player** to end playback. Closing the disclosure, hiding the
-app tab, or locking the vault also unloads it. A YouTube link in a direct
-message can sync playback between the two participants. Membership sync
-remains planned.
+app tab, or locking the vault also unloads it. In the development build,
+[Watch Together](#watch-parties) synchronizes playback in DMs and Space
+channels. Membership sync remains planned.
 
 To enable eligibility checks for development, set
 `WBG_YOUTUBE_DATA_API_KEY_FILE` to an operator-owned file containing a YouTube
@@ -1989,10 +1994,21 @@ video** to jump to the original attachment or YouTube link in saved history.
 Both shortcuts stay in the current conversation and disappear when the contact
 stops sharing or playback updates expire.
 
-Both people open the same YouTube link from the saved DM and load the official
-player. One chooses **Share my playback** and the other chooses **Follow
-contact**. Each person presses Play in their own YouTube player. **Sync now**
-asks for the current position. The follower retries an unanswered request
+In the v0.1.8 development build, start from a shared YouTube link.
+
+1. Choose **Watch Together** beside the link in a DM or Space channel.
+   Each person chooses **Load YouTube player** to allow the provider request.
+2. The person who posted the link controls playback. Other viewers follow
+   after loading their player. Press Play in the official player if prompted.
+3. Choose **Sync now** to catch up, **Stop syncing** to watch independently
+   or **Unload player** to close it. If the player is unavailable, use
+   **Open in browser** or **Copy link**.
+
+The embedded player requires [a configured eligibility check](#hosted-media-provider-adapters).
+In v0.1.7, open the same link in a DM, load each player and choose
+**Share my playback** on one device and **Follow contact** on the other.
+
+In a DM, the follower retries an unanswered request
 twice and displays when it has received no update. A relay change or event
 stream reconnect can request a fresh position while following.
 The sharing player sends a periodic position update to correct drift and
@@ -2040,9 +2056,9 @@ mandatory dependency. The system-browser OAuth flow, least-privilege scope,
 credential destination, quota owner, and revocation path must be explicit; an
 embedded credential webview is prohibited.
 
-Where required, the adapter shows the YouTube Terms of Service, an accessible
-Wobbegong product privacy policy, the Google Privacy Policy, and the Google
-permissions-management link. Its disclosure explains which API data is
+Keep the official player's controls and disclosures intact. The planned
+account-linking flow must explain how to manage provider permissions and
+meet the provider's disclosure requirements. Explain which API data is
 accessed, how it is used, where it is stored, who receives it, its refresh and
 retention period, and how to unlink, revoke the token, and request deletion.
 The implementation re-verifies and tests current provider deadlines before

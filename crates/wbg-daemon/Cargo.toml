@@ -27,7 +27,7 @@ required-features = ["android-app"]
 [features]
 # For disposable cross-VM development only. Default binaries stay loopback-only.
 experimental-remote = []
-# Development-only until the new ratcheted call setup receives independent review.
+# Kept for older build commands. Direct calls are now built in.
 preview-dm-calls = []
 android-app = ["tokio/io-std", "wbg-vault/four-inbox-receipts"]
 # One build-time router for a disposable Android lab installation.

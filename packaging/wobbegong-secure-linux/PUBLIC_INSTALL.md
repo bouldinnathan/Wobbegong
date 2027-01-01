@@ -966,7 +966,8 @@ changes, verify it independently before removing the old entry in Mesh.
 
 Compare your contact safety codes separately before exchanging private data.
 Enable **Require verified contacts** to block new DMs and attachments to
-unverified contacts. The public build disables direct calls pending review.
+unverified contacts. Linux v0.1.7 disables direct calls. Both participants
+need a build that supports [voice calls in DMs](../../clients/wobbegong-secure/README.md#voice-calls-in-dms).
 The original v0.1.2 launchers disabled additional relay discovery.
 
 If two contacts have the same display name, the app shows the

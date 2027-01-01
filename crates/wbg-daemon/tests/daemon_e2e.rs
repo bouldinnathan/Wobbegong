@@ -12961,7 +12961,7 @@ async fn withdrawn_invite_stays_revoked_after_issuer_restart() {
 }
 
 #[tokio::test]
-async fn camera_stays_within_a_joined_verified_direct_call() {
+async fn direct_voice_needs_both_parties_and_camera_needs_verification() {
     let tmp = TempDir::new().unwrap();
     let relay = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("relay"), true))
         .await
@@ -13065,20 +13065,12 @@ async fn camera_stays_within_a_joined_verified_direct_call() {
             .0,
         200
     );
-    if !cfg!(feature = "preview-dm-calls") {
-        assert_eq!(
-            alice_api.get("/api/v1/status").await.1["dm_calls_enabled"],
-            false
-        );
-        assert_eq!(
-            alice_api
-                .post("/api/v1/calls/join", json!({"room_id": alice_room}))
-                .await
-                .0,
-            403
-        );
-        return;
-    }
+    assert_eq!(
+        alice_api.get("/api/v1/status").await.1["dm_calls_enabled"],
+        true
+    );
+    let pcm = STANDARD.encode(b"WBGPCM1\xe0\x2e\x02\xff\x80\x00");
+    let audio = |room: &str| json!({"room_id": room, "kind": "audio", "data_b64": pcm});
     let frame = |data: &str| json!({"room_id": alice_room, "kind": "camera", "data_b64": data});
     let picture = CAMERA_FIXTURE_JPEG;
     let call = "/api/v1/calls/frame";
@@ -13090,15 +13082,16 @@ async fn camera_stays_within_a_joined_verified_direct_call() {
         200
     );
     recv_matching_event(&mut bob_events, Duration::from_secs(5), |event| {
-        event["event"] == "call_state" && event["data"]["room_id"] == bob_room
+        event["event"] == "call_state"
+            && event["data"]["room_id"] == bob_room
+            && event["data"]["participants"] == json!([alice_id])
     })
     .await;
+    assert_eq!(alice_api.post(call, audio(&alice_room)).await.0, 403);
     assert_eq!(alice_api.post(call, frame(picture)).await.0, 403);
+    let answer = json!({"room_id": bob_room, "answer_only": true});
     assert_eq!(
-        bob_api
-            .post("/api/v1/calls/join", json!({"room_id": bob_room}))
-            .await
-            .0,
+        bob_api.post("/api/v1/calls/join", answer.clone()).await.0,
         200
     );
     recv_matching_event(&mut alice_events, Duration::from_secs(5), |event| {
@@ -13109,6 +13102,26 @@ async fn camera_stays_within_a_joined_verified_direct_call() {
     })
     .await;
     assert_eq!(alice_api.post(call, frame(picture)).await.0, 403);
+    for (sender, receiver, room, peer_room, sender_id) in [
+        (
+            &alice_api,
+            &mut bob_events,
+            &alice_room,
+            &bob_room,
+            alice_id,
+        ),
+        (&bob_api, &mut alice_events, &bob_room, &alice_room, bob_id),
+    ] {
+        let packet = audio(room);
+        assert_eq!(sender.post(call, packet.clone()).await.0, 200);
+        let heard = recv_matching_event(receiver, Duration::from_secs(5), |event| {
+            event["event"] == "call_frame" && event["data"]["kind"] == "audio"
+        })
+        .await;
+        assert_eq!(heard["data"]["sender_id"], sender_id);
+        assert_eq!(heard["data"]["room_id"], *peer_room);
+        assert_eq!(heard["data"]["data_b64"], packet["data_b64"]);
+    }
     for (api, id) in [(&alice_api, bob_id), (&bob_api, alice_id)] {
         assert_eq!(
             api.post(
@@ -13155,6 +13168,8 @@ async fn camera_stays_within_a_joined_verified_direct_call() {
         event["event"] == "call_state" && event["data"]["participants"] == json!([])
     })
     .await;
+    assert_eq!(alice_api.post(call, audio(&alice_room)).await.0, 403);
+    assert_eq!(bob_api.post(call, audio(&bob_room)).await.0, 403);
     assert_eq!(alice_api.post(call, frame(picture)).await.0, 403);
     assert_eq!(
         bob_api
@@ -13168,7 +13183,22 @@ async fn camera_stays_within_a_joined_verified_direct_call() {
             .0,
         403
     );
-    assert_eq!(alice_api.post(call, frame(picture)).await.0, 403);
+    // Declining an incoming call uses leave before the recipient has joined.
+    let room = json!({"room_id": alice_room});
+    assert_eq!(alice_api.post("/api/v1/calls/join", room).await.0, 200);
+    recv_matching_event(&mut bob_events, Duration::from_secs(5), |event| {
+        event["event"] == "call_state" && event["data"]["participants"] == json!([alice_id])
+    })
+    .await;
+    let room = json!({"room_id": bob_room});
+    assert_eq!(bob_api.post("/api/v1/calls/leave", room).await.0, 200);
+    recv_matching_event(&mut alice_events, Duration::from_secs(5), |event| {
+        event["event"] == "call_state" && event["data"]["participants"] == json!([])
+    })
+    .await;
+    assert_eq!(alice_api.post(call, audio(&alice_room)).await.0, 403);
+    // A stale Answer action must not call back after the offer is gone.
+    assert_eq!(bob_api.post("/api/v1/calls/join", answer).await.0, 409);
 }
 
 #[tokio::test]
@@ -17423,7 +17453,7 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
     let (_, second_msg_resp) = bob_c
         .post(
             &format!("/api/v1/channels/{}/send", pct_seg(&general_id)),
-            json!({ "body": "Temporary message deleted before Charlie joins", "attachments": [attachment] }),
+            json!({ "body": "https://www.youtube.com/watch?v=M7lc1UVf-VE", "attachments": [attachment] }),
         )
         .await;
     let ch_msg_2 = second_msg_resp["message"]["message_id"]
@@ -17435,6 +17465,45 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
     })
     .await;
 
+    // Only the original poster can drive playback, even when the viewer owns the Space.
+    let watch = format!("/api/v1/channels/{}/watch-sync", pct_seg(&general_id));
+    let request = json!({
+        "message_id": ch_msg_2, "youtube_video_id": "M7lc1UVf-VE",
+        "signal": { "action": "request" },
+    });
+    let mut wrong_link = request.clone();
+    wrong_link["youtube_video_id"] = json!("WrongVideo0");
+    assert_eq!(alice_c.post(&watch, wrong_link).await.0, 404);
+    let mut playback = request.clone();
+    playback["signal"] = json!({ "action": "playback", "position_ms": 4200, "playing": true });
+    assert_eq!(bob_c.post(&watch, playback.clone()).await.1["sent"], false);
+    assert_eq!(alice_c.post(&watch, request.clone()).await.0, 200);
+    let incoming = recv_matching_event(&mut bob_events, Duration::from_secs(8), |ev| {
+        ev["event"] == "watch_sync" && ev["data"]["channel_id"] == general_id
+    })
+    .await;
+    assert_eq!(incoming["data"]["sender_id"], alice_id);
+    assert_eq!(incoming["data"]["request"]["signal"], request["signal"]);
+    assert_eq!(alice_c.post(&watch, playback.clone()).await.0, 403);
+    assert_eq!(bob_c.post(&watch, playback.clone()).await.0, 200);
+    let incoming = recv_matching_event(&mut alice_events, Duration::from_secs(8), |ev| {
+        ev["event"] == "watch_sync" && ev["data"]["channel_id"] == general_id
+    })
+    .await;
+    assert_eq!(incoming["data"]["sender_id"], bob_id);
+    assert!(incoming["data"]["sequence"].as_u64().unwrap() > 0);
+    assert!(incoming["data"]["sent_at_ms"].is_u64());
+    playback["attachment_index"] = json!(u32::MAX);
+    assert_eq!(incoming["data"]["request"], playback);
+    let mut stop = request.clone();
+    stop["signal"] = json!({ "action": "stop" });
+    assert_eq!(alice_c.post(&watch, stop).await.1["sent"], true);
+    recv_matching_event(&mut bob_events, Duration::from_secs(8), |ev| {
+        ev["event"] == "watch_sync" && ev["data"]["request"]["signal"]["action"] == "stop"
+    })
+    .await;
+    assert_eq!(bob_c.post(&watch, playback).await.1["sent"], false);
+
     let (del_ch2_code, _) = alice_c
         .post(
             &format!("/api/v1/messages/{}/delete", pct_seg(&ch_msg_2)),
@@ -17442,6 +17511,7 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
         )
         .await;
     assert_eq!(del_ch2_code, 200);
+    assert_eq!(alice_c.post(&watch, request).await.0, 404);
 
     let mine = format!("/api/v1/spaces/{}/export-mine", pct_seg(&space_id));
     let consent = json!({"user_consented": true});

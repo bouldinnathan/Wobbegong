@@ -3965,6 +3965,12 @@ async fn dispatch_json_route(
             core.send_watch_sync(contact_id, req).await?;
             Ok(json!({ "sent": true }))
         }
+        ("POST", ["api", "v1", "channels", channel_id, "watch-sync"]) => {
+            let sent = core
+                .send_channel_watch(channel_id, parse_json_body(body)?)
+                .await?;
+            Ok(json!({ "sent": sent }))
+        }
 
         ("GET", ["api", "v1", "media", "seeds"]) => core.list_media_seeds().await,
         ("POST", ["api", "v1", "media", "withdraw-seed"]) => {

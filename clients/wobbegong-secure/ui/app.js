@@ -74,6 +74,7 @@
   const WATCH_MIN_RATE_MILLI = 250;
   const WATCH_MAX_RATE_MILLI = 4000;
   const WATCH_SHARING_NOTE = "Sharing play, pause, and seek with your contact.";
+  const WATCH_CHANNEL_NOTE = "Sharing playback with viewers in this channel.";
   const WATCH_DISCONNECTED_NOTE = "Connection lost. Playback paused while Wobbegong reconnects.";
   const DM_BLOCKED_NOTE = "DMs blocked. To resume messages and calls, choose Unblock DMs in Inspector → Security.";
   const PREF_KEY_NOTIFY = "wbg_ui_pref_notify";
@@ -124,6 +125,7 @@
   let mobileTransfers = null;
   let vaultPassphraseCheck = null;
   let linuxUpdateRequest = null;
+  let startupUpdate = "pending";
   let linuxUpdateHold = "";
   let linuxUpdateReport = null;
   let linuxUpdateError = "";
@@ -2484,7 +2486,7 @@
   function setModalBackground(inert) {
     // Keep live announcements available, but prevent clicks, shortcuts that
     // move focus, and screen readers from entering the covered workspace.
-    for (const id of ["security-ribbon", "workspace-grid", "media-quota-notice"]) {
+    for (const id of ["security-ribbon", "workspace-grid", "media-quota-notice", "startup-update", "dm-incoming-call", "dm-call-slot"]) {
       el(id).inert = inert;
     }
   }
@@ -17332,6 +17334,7 @@
   function purgeUnlockedClientState() {
     state.desktopOpenBrowser = false;
     state.desktopUpdateTerminal = false;
+    if (startupUpdate !== "pending") startupUpdate = "done";
     linuxUpdateReport = null;
     linuxUpdateError = "";
     window.clearTimeout(linuxUpdateTimer);
@@ -17395,6 +17398,7 @@
     state.call.transmitSettings.clear();
     state.call.activeRooms = [];
     state.call.joining = null;
+    renderIncomingDmCall();
     stopAllCallMedia();
     stopEventStream();
     clearAllTypingTimers();
@@ -17504,6 +17508,7 @@
       const kind = status.linux_update_installation;
       const installation = ["package", "portable", "unknown"].includes(kind) ? kind : "";
       if (installation !== state.linuxUpdateInstallation) {
+        if (startupUpdate !== "pending") startupUpdate = "done";
         setLinuxUpdatePanel(false);
         linuxUpdateReport = null;
         linuxUpdateError = "";
@@ -17558,7 +17563,7 @@
       state.listenAddr = String(status.listen_addr);
     }
     if (status.peer_count !== undefined) {
-      state.peerCount = Number(status.peer_count || 0);
+      setPeerCount(Number(status.peer_count || 0));
     }
     if (Array.isArray(status.peers)) {
       state.connectedPeers = status.peers.map(String);
@@ -17620,6 +17625,12 @@
       if (terminal !== state.desktopUpdateTerminal) {
         state.desktopUpdateTerminal = terminal;
         if (linuxUpdateVisible()) renderLinuxUpdateAction();
+      }
+      // The signed check needs an unlocked vault. A paired remote browser
+      // must not trigger a network request on the host simply by connecting.
+      if (startupUpdate === "pending" && localUpdateSession()) {
+        startupUpdate = "checking";
+        void checkLinuxUpdate();
       }
 
       if (!state.unlocked && state.vaultStatus !== "checking" &&
@@ -19286,6 +19297,11 @@
 
   async function selectDmContact(contactId, showOnPhone = true, anchor = null) {
     if (!state.unlocked || dmRemoved(contactId)) return;
+    if (!state.call.joinedRoomId && !state.call.joining) {
+      el("call-custom-room-input").value = "";
+      state.call.deckOpen = false;
+      renderCallDeck();
+    }
     if ((savedImagePreview && savedImagePreview.search.contactId !== contactId) ||
         [state.watchSession, youtubeReview?.watch].some((watch) => watch && watch.contactId !== contactId)) {
       closeModals();
@@ -19680,7 +19696,7 @@
       if (entry.reusedAttachment) stale.add(entry.reusedAttachment.message_id);
     }
     if (state.watchSession?.allowSync) stale.add(state.watchSession.messageId);
-    if (youtubeReview?.watch) stale.add(youtubeReview.watch.messageId);
+    if (youtubeReview?.watch?.contactId) stale.add(youtubeReview.watch.messageId);
     if (savedMediaSearch) searchSavedMedia();
     return () => {
       for (const [key, messages] of state.messagesByScope) {
@@ -19749,8 +19765,8 @@
             return refreshChannelHistory(scope.id, controller.signal);
           }
         });
-        if (state.call.joinedRoomId) {
-          snapshots.push(refreshActiveCalls());
+        if (state.call.joinedRoomId || state.dmCallsEnabled) {
+          snapshots.push(refreshActiveCalls(true));
         }
         if (!el("modal-discord-archive").classList.contains("hidden")) {
           snapshots.push(refreshSavedDiscordChannels());
@@ -20035,7 +20051,7 @@
       const previousCount = state.peerCount;
       const previousRelay = state.relayAddr;
       if (data.peer_count !== undefined) {
-        state.peerCount = Number(data.peer_count);
+        setPeerCount(Number(data.peer_count));
       }
       if (Array.isArray(data.peers)) {
         state.connectedPeers = data.peers.map(String);
@@ -20058,16 +20074,18 @@
       if (state.peerCount !== previousCount || state.relayAddr !== previousRelay) {
         void refreshNetwork();
       }
-      if (previousCount > 0 && state.peerCount === 0) {
-        stopScreenSharingOnDisconnect();
-        void stopCallCamera();
-        clearCallCameraView();
-      }
       if (state.peerCount > 0 && (previousCount === 0 || state.relayAddr !== previousRelay)) {
         refreshFollowingPlayback();
       }
     } else if (eventName === "call_state") {
-      if (state.call.joinedRoomId && callSettingId(data.room_id) === state.call.joinedRoomId &&
+      if (typeof data.room_id === "string" && data.room_id.startsWith("dm-") && Array.isArray(data.participants)) {
+        const call = state.call;
+        if (call.joinedRoomId === data.room_id) applyCallRoster(data.participants);
+        // A late snapshot must not bring back a declined or expired call.
+        call.rosterObservation += 1;
+        call.activeRooms = call.activeRooms.filter(room => room?.room_id !== data.room_id);
+        if (data.participants.length) call.activeRooms.push(data);
+      } else if (state.call.joinedRoomId && callSettingId(data.room_id) === state.call.joinedRoomId &&
           Array.isArray(data.participants)) {
         if (Array.isArray(data.calls)) state.call.activeRooms = data.calls;
         applyCallRoster(data.participants);
@@ -20796,6 +20814,7 @@
   }
 
   function refreshPrivacyViews() {
+    if (youtubeReview?.inline && !externalPreviewAllowed(youtubeReview.url)) clearYouTubeReview();
     if (activeModal === el("modal-vault")) editPreviewPreferences();
     else if (["modal-youtube", "modal-gifs", "modal-lightbox", "modal-watch"].includes(activeModal?.id)) closeModals();
     refreshPreviewCards();
@@ -21167,6 +21186,8 @@
     const origin = previewOrigin(url);
     if (!origin) return;
     const youtube = youtubeLink(url);
+    // Saved video links offer playback beside the link, including secondary links.
+    if (youtube?.videoId && externalPreviewAllowed(url)) return;
     const consentBar = makeEl("div", "consent-unfurl-box");
     const approved = approvedPreviewSite(url);
     const allowed = externalPreviewAllowed(url);
@@ -21238,6 +21259,17 @@
 
   function clearYouTubeReview() {
     unloadYouTubePlayer(youtubeReview);
+    if (youtubeReview?.inline) {
+      const panel = el("modal-youtube");
+      if (panel.contains(document.activeElement) && youtubeReview.opener?.isConnected) youtubeReview.opener.focus();
+      panel.classList.add("hidden");
+      panel.setAttribute("role", "dialog");
+      panel.setAttribute("aria-modal", "true");
+      el("modal-backdrop").appendChild(panel);
+      el("youtube-session-note").textContent = "";
+      el("youtube-session-note").classList.add("hidden");
+      el("youtube-title").textContent = "YouTube video";
+    }
     youtubeReview = null;
     el("youtube-destination").textContent = "";
     el("youtube-eligibility-status").textContent = "";
@@ -21256,6 +21288,17 @@
     el("youtube-eligibility").classList.toggle("hidden", !available);
     button.textContent = review.config ? "Load YouTube player" : "Check player eligibility";
     button.disabled = !available || Boolean(review.busy || review.frame);
+    if (review.inline) {
+      const note = el("youtube-session-note");
+      note.classList.remove("hidden");
+      note.textContent = !review.config || !available
+        ? "This setup can only open YouTube in a browser, without sync. Shared video files in DMs can still sync."
+        : review.inline === "share"
+          ? "Load the player to share play, pause and seek with viewers who join from this message."
+          : review.inline === "follow"
+            ? "Load the player to follow the sender’s playback. You can stop syncing at any time."
+            : "Play on your device without sharing playback.";
+    }
   }
 
   function unloadYouTubePlayer(review) {
@@ -21269,6 +21312,7 @@
     window.removeEventListener("message", review.onMessage);
     review.frame.remove();
     review.frame = null;
+    el("modal-youtube").classList.remove("youtube-loaded");
     el("youtube-player-view").classList.add("hidden");
     el("btn-stop-youtube").classList.add("hidden");
     updateYouTubeButton(review);
@@ -21315,8 +21359,10 @@
       } else if (event.data.type === "wbg-youtube-loaded") {
         clearTimeout(review.timeout);
         review.playerReady = true;
-        updateYouTubeWatchControls(review, "Share or follow playback with your DM contact.");
+        updateYouTubeWatchControls(review, review.watch?.channelId
+          ? "Share or follow playback in this channel." : "Share or follow playback with your DM contact.");
         status.textContent = "YouTube player loaded. Use its controls to play.";
+        if (review.inline === "share" || review.inline === "follow") startYouTubeWatch(review.inline);
       } else if (event.data.type === "wbg-youtube-failed") {
         failed(event.data.code);
       } else {
@@ -21329,26 +21375,52 @@
     el("btn-stop-youtube").classList.remove("hidden");
     frame.src = origin + "/";
     view.appendChild(frame);
+    el("modal-youtube").classList.add("youtube-loaded");
   }
 
-  function openYouTubeReview(videoId, messageId) {
+  function openYouTubeReview(videoId, messageId, inline = "") {
     if (!externalPreviewAllowed("https://www.youtube.com")) return;
     if (!state.unlocked || !videoId) {
       showToast("Copy the link to open this YouTube page in your browser.", "info");
       return;
     }
+    const message = messageId ? findMessageById(messageId) : null;
+    const scope = currentScope();
+    if (messageId && (!message || message.deleted || !scope || scope.kind !== message.scope_kind ||
+        scope.id !== message.scope_id)) return;
+    const channel = message?.scope_kind === "channel";
+    if (inline === "together") {
+      if (!channel && dmBlocked(message.scope_id)) {
+        showToast("Playback sharing is unavailable for this contact.", "info");
+        return;
+      }
+      inline = message.sender_id === state.account?.account_id ? "share" : "follow";
+    }
     clearYouTubeReview();
     const config = state.youtubeCheckConfigured ? youtubePlayerConfig() : null;
-    const message = messageId ? findMessageById(messageId) : null;
-    const watch = message?.scope_kind === "dm" && !message.deleted
-      ? newWatchSession(message, { videoId }) : null;
-    youtubeReview = { videoId, url: "https://www.youtube.com/watch?v=" + videoId, config, watch };
+    const watch = message ? newWatchSession(message, {
+      videoId,
+      ...(channel ? { channelId: message.scope_id, contactId: null, hostId: message.sender_id,
+        senderSequences: new Map() } : {}),
+    }) : null;
+    youtubeReview = { videoId, url: "https://www.youtube.com/watch?v=" + videoId, config, watch, inline };
     el("youtube-destination").textContent = youtubeReview.url;
     el("youtube-leaving").classList.toggle("hidden", !androidWebView);
     el("btn-open-youtube").disabled = !mayVisit(youtubeReview.url);
     el("youtube-player-preference").classList.toggle("hidden", !state.youtubeCheckConfigured);
     updateYouTubeButton(youtubeReview);
-    openModal("modal-youtube");
+    if (inline) {
+      const panel = el("modal-youtube");
+      youtubeReview.opener = document.activeElement;
+      el("youtube-title").textContent = inline === "solo" ? "YouTube video" : "Watch Together";
+      panel.setAttribute("role", "region");
+      panel.removeAttribute("aria-modal");
+      el("youtube-inline").appendChild(panel);
+      panel.classList.remove("hidden");
+      panel.focus();
+    } else {
+      openModal("modal-youtube");
+    }
   }
 
   async function checkYouTubeReview() {
@@ -21367,7 +21439,7 @@
       const { eligibility } = await apiRequest("POST", "/api/v1/media/youtube/check", {
         video_id: review.videoId, user_consented: true,
       });
-      if (youtubeReview !== review || !state.unlocked) {
+      if (youtubeReview !== review || !state.unlocked || !externalPreviewAllowed(review.url)) {
         return;
       }
       if (eligibility === "eligible" && shouldLoad && !el("youtube-player-disabled").checked) {
@@ -22141,7 +22213,59 @@
     return "lobby";
   }
 
-  async function refreshActiveCalls() {
+  function setPeerCount(count) {
+    const disconnected = state.peerCount > 0 && count === 0;
+    state.peerCount = count;
+    if (!disconnected) return;
+    const call = state.call;
+    if (call.joining?.roomId.startsWith("dm-")) call.joining.cancelMic = true;
+    if (call.joinedRoomId?.startsWith("dm-") && call.micCapture) {
+      stopMicCaptureNodes();
+      showToast("Call audio stopped. Unmute when you reconnect.", "info");
+    }
+    stopScreenSharingOnDisconnect();
+    void stopCallCamera();
+    clearCallCameraView();
+    renderCallDeck();
+  }
+
+  function renderIncomingDmCall() {
+    const call = state.call;
+    const incoming = state.unlocked && state.streamConnected && !call.joinedRoomId && !call.joining &&
+      call.activeRooms.find(room => {
+        const peer = room?.participants?.[0];
+        return room?.participants?.length === 1 && room.room_id === "dm-" + peer &&
+          contactLabelsById.has(peer) && !callRestriction(room.room_id);
+      });
+    const bar = el("dm-incoming-call");
+    bar.classList.toggle("hidden", !incoming);
+    bar.dataset.room = incoming ? incoming.room_id : "";
+    const label = incoming ? recipientName(incoming.participants[0]) : "";
+    if (el("dm-caller-name").textContent !== label) el("dm-caller-name").textContent = label;
+  }
+
+  async function respondToDmCall(answer) {
+    const room = el("dm-incoming-call").dataset.room;
+    if (!room || !state.unlocked || !state.streamConnected || state.call.joinedRoomId ||
+        state.call.joining || callRestriction(room)) return;
+    const peer = room.slice(3);
+    state.call.rosterObservation += 1;
+    state.call.activeRooms = state.call.activeRooms.filter(entry => entry.room_id !== room);
+    renderIncomingDmCall();
+    if (answer) {
+      if (currentScope()?.kind !== "dm" || state.activeContactId !== peer) void selectDmContact(peer);
+      else showPhonePane("conversation");
+      el("call-custom-room-input").value = "";
+      return joinCallRoom(true, true);
+    }
+    try {
+      await apiRequest("POST", "/api/v1/calls/leave", { room_id: room });
+    } catch (_err) {
+      showToast("Could not send the decline. No call was started.", "info");
+    }
+  }
+
+  async function refreshActiveCalls(quiet = false) {
     const call = state.call;
     const roomId = call.joinedRoomId;
     const session = state.mediaSession;
@@ -22161,12 +22285,12 @@
       if (isCurrent()) {
         call.rosterConfirmed = false;
         renderCallDeck();
-        showToast("Could not query active calls: " + err.message, "error");
+        if (!quiet) showToast("Could not query active calls: " + err.message, "error");
       }
     }
   }
 
-  async function joinCallRoom() {
+  async function joinCallRoom(voice = false, answer = false) {
     if (!state.unlocked || state.call.joinedRoomId || state.call.joining) return;
     const roomId = resolvedCallRoomId();
     const session = state.mediaSession;
@@ -22177,10 +22301,14 @@
     }
     const joining = { roomId };
     state.call.joining = joining;
+    const stream = state.eventAbortController;
+    state.call.deckOpen = true;
     renderCallDeck();
     try {
       ensurePlaybackAudioContext();
-      const res = await apiRequest("POST", "/api/v1/calls/join", { room_id: roomId });
+      const res = await apiRequest("POST", "/api/v1/calls/join", {
+        room_id: roomId, ...(answer ? { answer_only: true } : {}),
+      });
       if (session !== state.mediaSession || !state.unlocked) return;
       if (resolvedCallRoomId() !== roomId) {
         await apiRequest("POST", "/api/v1/calls/leave", { room_id: roomId });
@@ -22197,12 +22325,19 @@
       } else if (state.account && state.account.account_id) {
         setCallParticipants([state.account.account_id]);
       }
+      if (voice && !joining.cancelMic && stream === state.eventAbortController && state.streamConnected &&
+          !state.call.micCapture && transmitSettings().mode === "standard") {
+        if (navigator.mediaDevices?.getUserMedia) void startCallMicrophone();
+        else showToast("Microphone unavailable. You can still listen.", "info");
+      }
       await refreshActiveCalls();
       if (session !== state.mediaSession || state.call.joinedRoomId !== roomId) return;
       renderCallDeck();
-      showToast("Joined encrypted call room.", "success");
+      if (!voice) showToast("Joined encrypted call room.", "success");
     } catch (err) {
-      showToast("Failed joining call room: " + err.message, "error");
+      if (session !== state.mediaSession) return;
+      if (voice) state.call.deckOpen = false;
+      showToast(answer && err.status === 409 ? "This call has ended." : "Could not join the call. " + err.message, "error");
     } finally {
       if (state.call.joining === joining) {
         state.call.joining = null;
@@ -22243,6 +22378,10 @@
   }
 
   function stopAllCallMedia() {
+    if (state.call.joinedRoomId?.startsWith("dm-")) {
+      state.call.deckOpen = false;
+      el("call-custom-room-input").value = "";
+    }
     state.call.joinedRoomId = null;
     el("call-audience-details").open = false;
     el("call-audience").textContent = "";
@@ -22298,7 +22437,7 @@
       }
     }
     renderCallDeck();
-    showToast("Left encrypted call room.", "info");
+    showToast(roomId?.startsWith("dm-") ? "Call ended." : "Left encrypted call room.", "info");
   }
 
   function buildSyntheticWbgPcmTone(phaseSeed) {
@@ -22314,6 +22453,7 @@
 
   async function transmitAudioPacket(encodedPacket, capture = null) {
     const call = state.call;
+    if (call.joinedRoomId?.startsWith("dm-") && !call.participants.includes(call.joinedRoomId.slice(3))) return;
     const mode = transmitSettings().mode;
     if (mode === "listen" || (mode === "hold" && call.pushToTalk === null)) return;
     const allowed = capture && capture === call.screenCapture
@@ -22349,6 +22489,7 @@
     if (!state.streamConnected || transmitSettings().mode !== "standard") return;
 
     if (typeof navigator.mediaDevices?.getUserMedia !== "function") {
+      if (call.joinedRoomId.startsWith("dm-")) return;
       call.audioActive = true;
       let tick = 0;
       call.audioTimer = window.setInterval(() => {
@@ -23745,6 +23886,7 @@
   }
 
   function renderVerificationPolicy() {
+    renderIncomingDmCall();
     if (dmSeedHints.size && !verifiedSeedContact(state.activeContactId)) clearDmSeedHints();
     if (relayRepairView?.target) renderSeedControls(relayRepairView);
     if (state.unlocked) endRestrictedCall();
@@ -23801,6 +23943,7 @@
     const scope = currentScope();
     renderDmRetention();
     renderVerificationPolicy();
+    if (!state.call.deckOpen) renderCallToggle();
     if (state.sharedVideoActivity && (scope?.kind !== "dm" || scope.id !== state.sharedVideoActivity.contactId)) {
       clearSharedVideoActivity();
     }
@@ -23901,7 +24044,7 @@
     }
     if (!roomId.startsWith("dm-")) return "";
     if (dmBlocked(roomId.slice(3))) return contactPolicyLabel(roomId.slice(3));
-    if (!state.dmCallsEnabled) return "Direct calls are paused pending independent security review.";
+    if (!state.dmCallsEnabled) return "This version does not support direct calls. Update Wobbegong to call this contact.";
     return verificationRequired(roomId.slice(3)) ? "Verify this contact’s safety code before calling." : "";
   }
 
@@ -23966,19 +24109,32 @@
     const call = state.call;
     const deckToggle = el("btn-toggle-call-deck");
     const screens = call.screenTiles.size + (call.screenView?.sender ? 1 : 0);
-    const label = call.audioActive && !call.audioTimer ? "Mic on · " + shortId(call.joinedRoomId) : "Voice / Screen";
+    const direct = call.joinedRoomId ? call.joinedRoomId.startsWith("dm-") : currentScope()?.kind === "dm";
+    const label = direct ? (call.audioActive ? "Mic on" : call.joinedRoomId ? "In call" : "Voice call") :
+      call.audioActive && !call.audioTimer ? "Mic on · " + shortId(call.joinedRoomId) : "Voice / Screen";
     const activity = !call.deckOpen && screens ? " · " + screens + (screens === 1 ? " live screen" : " live screens") : "";
     deckToggle.classList.toggle("idle-call", !call.audioActive && !activity && !call.joinedRoomId);
     if (deckToggle.textContent !== label + activity) deckToggle.textContent = label + activity;
     deckToggle.setAttribute("aria-expanded", String(call.deckOpen));
-    deckToggle.title = call.joinedRoomId ? callAudience(call.joinedRoomId) : "Open voice and screen sharing";
+    deckToggle.title = call.joinedRoomId ? callAudience(call.joinedRoomId) :
+      direct ? "Start a voice call" : "Open voice and screen sharing";
   }
 
   function renderCallDeck() {
+    renderIncomingDmCall();
     renderCallCamera();
     renderCallToggle();
     const deck = el("call-deck");
+    // Keep Mute and End call accessible when a phone switches back to Chats.
+    const slot = el("dm-call-slot");
+    if (state.call.joinedRoomId?.startsWith("dm-")) {
+      if (deck.parentNode !== slot) slot.appendChild(deck);
+    } else if (deck.parentNode === slot) {
+      el("conversation-panel").insertBefore(deck, el("youtube-inline"));
+    }
     const joined = Boolean(state.call.joinedRoomId);
+    const more = el("btn-call-more");
+    if (!state.call.deckOpen || !joined) more.setAttribute("aria-expanded", "false");
     const mode = transmitSettings().mode;
     renderChannelControls(state.call.joinedRoomId);
     if (!state.call.deckOpen) {
@@ -23988,6 +24144,13 @@
     deck.classList.remove("hidden");
 
     const roomLabel = state.call.joinedRoomId || resolvedCallRoomId();
+    const direct = roomLabel.startsWith("dm-");
+    const peerPresent = direct && state.call.participants.includes(roomLabel.slice(3));
+    const customRoom = el("call-custom-room-input");
+    customRoom.disabled = joined || Boolean(state.call.joining);
+    // Keep a custom room editable while its DM address is still being typed.
+    deck.classList.toggle("direct-call", direct && (customRoom.disabled || !customRoom.value.trim()));
+    more.classList.toggle("hidden", !direct || !joined);
     const space = callSpace(roomLabel);
     const role = broadcastRole(roomLabel);
     const listener = role === "listener";
@@ -23998,7 +24161,12 @@
       !space?.channels.some(channel => channel.channel_id === callChannelId(roomLabel)));
     const meshConnected = state.network?.active_mode !== "offline" && (state.peerCount > 0 || Boolean(state.relayAddr));
     const current = state.streamConnected && (!space || (state.call.rosterConfirmed && meshConnected));
-    el("call-destination").textContent = callAudience(roomLabel, space);
+    el("call-destination").textContent = direct ? recipientName(roomLabel.slice(3)) : callAudience(roomLabel, space);
+    const status = el("call-direct-status");
+    const phase = !direct ? "" : !joined ? (state.call.joining ? "Connecting…" : "Voice call") :
+      !current ? "Reconnecting…" : !peerPresent ? "Calling…" : state.call.deafened ? "Deafened" : "Connected";
+    status.classList.toggle("hidden", !direct);
+    if (status.textContent !== phase) status.textContent = phase;
     const details = el("call-audience-details");
     details.classList.toggle("hidden", !space);
     if (!space) details.open = false;
@@ -24011,7 +24179,6 @@
         (!joined ? "Joined participants only" : current ? count : "Last known · " + count);
     }
     if (audience.textContent !== label) audience.textContent = label;
-    el("call-custom-room-input").disabled = joined || Boolean(state.call.joining);
     el("call-room-id").textContent = roomLabel.length > 32 ? shortId(roomLabel) : roomLabel;
     let restriction = joined ? "" : callRestriction(roomLabel);
     if (joined && !state.streamConnected) {
@@ -24023,12 +24190,13 @@
     el("call-access-note").classList.toggle("hidden", !restriction);
 
     const dot = el("call-live-dot");
-    dot.className = "call-live-dot" + choose(joined && (!space || current), " live", "");
+    dot.className = "call-live-dot" + choose(joined && current && (!direct || peerPresent), " live", "");
 
     const joinBtn = el("btn-call-join");
-    joinBtn.textContent = listener ? "Join as listener" : role === "owner" ? "Join as presenter" : "Join Call";
+    joinBtn.textContent = direct ? "Voice call" : listener ? "Join as listener" : role === "owner" ? "Join as presenter" : "Join Call";
     joinBtn.disabled = Boolean(restriction || state.call.joining);
     const leaveBtn = el("btn-call-leave");
+    leaveBtn.textContent = direct ? "End call" : "Leave";
     const audioBtn = el("btn-call-audio-toggle");
     const talkBtn = el("btn-call-push-to-talk");
     const tabSound = Boolean(state.call.screenCapture?.tabAudio);
@@ -24051,8 +24219,10 @@
     }
 
     const microphone = typeof navigator.mediaDevices?.getUserMedia === "function";
+    if (direct && !microphone && !state.call.micCapture) audioBtn.disabled = true;
     audioBtn.textContent = state.call.micCapture && !state.call.audioActive
       ? "Cancel microphone request"
+      : direct ? state.call.audioActive ? "Mute" : microphone ? "Unmute" : "Mic unavailable"
       : state.call.audioTimer ? "Stop test tone" : state.call.audioActive ? "Mute microphone" :
         microphone ? "Unmute microphone" : "Send test tone";
     audioBtn.className = "btn btn-xs " + choose(state.call.audioActive, "btn-emerald", "btn-secondary");
@@ -25121,21 +25291,24 @@
       watch.sending = { controller, action };
       const deadline = window.setTimeout(() => controller.abort(), WATCH_SEND_TIMEOUT_MS);
       try {
-        await apiRequest("POST", "/api/v1/dms/" + encodeURIComponent(watch.contactId) + "/watch-sync", {
+        const target = watch.channelId ? "channels/" + encodeURIComponent(watch.channelId) :
+          "dms/" + encodeURIComponent(watch.contactId);
+        const result = await apiRequest("POST", "/api/v1/" + target + "/watch-sync", {
           message_id: watch.messageId,
           ...(watch.videoId ? { youtube_video_id: watch.videoId } : { attachment_index: watch.attachmentIndex }),
           signal: update,
         }, controller.signal);
+        if (action === "playback" && isActive() && !watch.streamFailed) {
+          const note = result.sent ? WATCH_CHANNEL_NOTE : "Waiting for viewers to join from the shared link.";
+          setWatchSyncStatus(watch, watch.channelId ? note : WATCH_SHARING_NOTE);
+        }
       } finally {
         window.clearTimeout(deadline);
         if (watch.sending?.controller === controller) watch.sending = null;
       }
-      if (action === "playback" && isActive() && !watch.streamFailed) {
-        setWatchSyncStatus(watch, WATCH_SHARING_NOTE);
-      }
     }).catch(() => {
       if (action === "playback" && isActive()) {
-        setWatchSyncStatus(watch, "Playback sync could not reach your contact. Try again when connected.");
+        setWatchSyncStatus(watch, "Could not share playback. Try again when connected.");
       }
     });
     return watch.outbound;
@@ -25194,7 +25367,8 @@
     return true;
   }
 
-  function requestWatchPlayback(watch, status = "Waiting for your contact’s playback state.") {
+  function requestWatchPlayback(watch, status = watch?.channelId
+    ? "Waiting for the host’s playback state." : "Waiting for your contact’s playback state.") {
     if (!holdWatchFollower(watch)) {
       return;
     }
@@ -25294,7 +25468,7 @@
       window.clearInterval(watch.refreshTimer);
       watch.refreshTimer = null;
     }
-    if (watch.mode === "share" && notify) {
+    if (notify && (watch.mode === "share" || (watch.channelId && watch.mode === "follow"))) {
       sendWatchSignal(watch, { action: "stop" });
     }
     watch.mode = null;
@@ -25458,18 +25632,26 @@
     const watch = request?.youtube_video_id ? youtubeReview?.watch : state.watchSession;
     const sameMedia = watch?.videoId ? watch.videoId === request?.youtube_video_id :
       watch?.attachmentIndex === request?.attachment_index;
-    if (!watch?.mode || watch.contactId !== data.contact_id || watch.messageId !== request?.message_id ||
-        !request.signal || !sameMedia || !Number.isSafeInteger(data.sequence) ||
-        data.sequence <= watch.lastSequence) {
+    if (!watch?.mode || watch.messageId !== request?.message_id || !request.signal ||
+        !sameMedia || !Number.isSafeInteger(data.sequence) || data.sequence < 1) {
       return;
     }
-    watch.lastSequence = data.sequence;
     const signal = request.signal;
+    if (watch.channelId) {
+      // Space members have independent sequence numbers. Only the post author hosts.
+      if (data.channel_id !== watch.channelId || !data.sender_id ||
+          (watch.mode === "follow" ? data.sender_id !== watch.hostId : signal.action !== "request") ||
+          data.sequence <= (watch.senderSequences.get(data.sender_id) || 0)) return;
+      watch.senderSequences.set(data.sender_id, data.sequence);
+    } else {
+      if (data.channel_id || watch.contactId !== data.contact_id || data.sequence <= watch.lastSequence) return;
+      watch.lastSequence = data.sequence;
+    }
     if (watch.mode === "share" && signal.action === "request" && Date.now() - watch.lastReplyAt >= 1000) {
       watch.lastReplyAt = Date.now();
       shareWatchSnapshot(watch);
     } else if (watch.mode === "follow" && signal.action === "stop") {
-      const note = "Your contact stopped sharing playback.";
+      const note = watch.channelId ? "The host stopped sharing playback." : "Your contact stopped sharing playback.";
       holdWatchFollower(watch);
       if (watch.videoId) {
         stopYouTubeWatch(youtubeReview, false);
@@ -25506,11 +25688,15 @@
   }
 
   function updateYouTubeWatchControls(review, status = "") {
-    const mode = review.watch?.mode;
+    const watch = review.watch;
+    const mode = watch?.mode;
+    const channel = watch?.channelId;
+    const host = channel && watch.hostId === state.account?.account_id;
     el("youtube-watch-controls").classList.toggle("hidden",
-      !review.watch || !review.playerReady || dmBlocked(review.watch.contactId));
-    el("btn-youtube-watch-share").classList.toggle("hidden", Boolean(mode));
-    el("btn-youtube-watch-follow").classList.toggle("hidden", Boolean(mode));
+      !watch || !review.playerReady || dmBlocked(watch.contactId));
+    el("btn-youtube-watch-share").classList.toggle("hidden", Boolean(mode || (channel && !host)));
+    el("btn-youtube-watch-follow").classList.toggle("hidden", Boolean(mode || host));
+    el("btn-youtube-watch-follow").textContent = channel ? "Follow host" : "Follow contact";
     el("btn-youtube-watch-resync").classList.toggle("hidden", mode !== "follow");
     el("btn-youtube-watch-stop").classList.toggle("hidden", !mode);
     el("youtube-watch-status").textContent = status;
@@ -25521,14 +25707,23 @@
     if (!review?.watch || !review.playerReady || review.watch.mode || dmBlocked(review.watch.contactId)) {
       return;
     }
+    const watch = review.watch;
+    if (watch.channelId && ((mode === "share") !== (watch.hostId === state.account?.account_id) ||
+        !hasSpaceChannel(watch.channelId))) return;
     if (mode === "share") {
-      startSharingPlayback(review.watch);
+      startSharingPlayback(watch);
     } else {
-      review.watch.mode = mode;
+      watch.mode = mode;
+      if (watch.channelId) {
+        // A host forgets viewers after 60 seconds unless they renew their request.
+        watch.refreshTimer = window.setInterval(() => {
+          if (watch.mode === "follow" && !watch.followRequest) sendWatchSignal(watch, { action: "request" });
+        }, 20000);
+      }
     }
     postYouTubeWatch(review, "wbg-youtube-watch-mode", { mode });
     if (mode === "share") {
-      updateYouTubeWatchControls(review, WATCH_SHARING_NOTE);
+      updateYouTubeWatchControls(review, watch.channelId ? WATCH_CHANNEL_NOTE : WATCH_SHARING_NOTE);
     } else {
       requestWatchPlayback(review.watch);
     }
@@ -25563,16 +25758,18 @@
       }
     } else if (data.type === "wbg-youtube-local-play-needed" && watch.mode === "follow" &&
         watch.playbackTimeout !== null) {
-      updateYouTubeWatchControls(review, "Press Play in YouTube to follow your contact.");
+      updateYouTubeWatchControls(review, watch.channelId
+        ? "Press Play in YouTube to follow the host." : "Press Play in YouTube to follow your contact.");
     } else if (data.type === "wbg-youtube-following" && watch.mode === "follow" && watch.playbackTimeout !== null) {
-      updateYouTubeWatchControls(review, "Following your contact’s playback.");
+      updateYouTubeWatchControls(review, watch.channelId
+        ? "Following the host’s playback." : "Following your contact’s playback.");
     } else if (data.type === "wbg-youtube-watch-update-needed" && watch.mode === "follow") {
       requestWatchPlayback(watch);
     } else if (data.type === "wbg-youtube-video-changed") {
       stopYouTubeWatch(review);
       review.watch = null;
       updateYouTubeWatchControls(review);
-      el("youtube-eligibility-status").textContent = "Reopen the YouTube link from the DM to resume sync.";
+      el("youtube-eligibility-status").textContent = "Reopen the YouTube link from the conversation to resume sync.";
     }
   }
 
@@ -27115,6 +27312,16 @@
     });
     parent.appendChild(link);
     parent.appendChild(tray);
+    const videoId = messageId && youtubeLink(url.href)?.videoId;
+    if (videoId && externalPreviewAllowed(url.href)) {
+      const together = makeEl("button", "btn btn-xs btn-primary youtube-watch-together", "Watch Together");
+      const solo = makeEl("button", "btn btn-xs btn-secondary youtube-play-here", "Play here");
+      together.type = solo.type = "button";
+      together.addEventListener("click", () => openYouTubeReview(videoId, messageId, "together"));
+      solo.addEventListener("click", () => openYouTubeReview(videoId, messageId, "solo"));
+      parent.appendChild(together);
+      parent.appendChild(solo);
+    }
   }
 
   function appendInlineFormatted(parent, lineText, messageId) {
@@ -33399,12 +33606,22 @@
       elapsed >= 0 && elapsed < linuxUpdateReport.duration;
   }
 
+  function localUpdateSession() {
+    return state.unlocked && !state.offlineLaunch && !androidWebView &&
+      (state.desktopOpenBrowser || state.desktopUpdateTerminal) &&
+      ["package", "portable"].includes(state.linuxUpdateInstallation);
+  }
+
   function renderLinuxUpdateAction() {
     window.clearTimeout(linuxUpdateTimer);
     const open = linuxUpdateVisible();
     const installation = el("vault-update-installation").value;
     const known = open && state.linuxUpdateInstallation !== "unknown";
-    const report = known && linuxUpdateReport;
+    const prompt = startupUpdate === "offered" && !open && localUpdateSession() && freshUpdateOffer();
+    el("startup-update").classList.toggle("hidden", !prompt);
+    el("startup-update-versions").textContent = prompt
+      ? linuxUpdateReport.installed + " → " + linuxUpdateReport.offered : "";
+    const report = (known || prompt) && linuxUpdateReport;
     const checking = Boolean(linuxUpdateRequest);
     const launching = Boolean(desktopUpdateRequest);
     const command = open ? linuxUpdateCommand() : "";
@@ -33449,7 +33666,11 @@
     check.classList.toggle("btn-secondary", Boolean(offer));
     check.textContent = checking ? "Checking…" : linuxUpdateError ? "Retry"
       : report && !stale ? "Check again" : "Check for updates";
-    el("vault-update-privacy").classList.toggle("hidden", !known);
+    const privacy = el("vault-update-privacy");
+    privacy.classList.toggle("hidden", !known);
+    privacy.textContent = localUpdateSession()
+      ? "This computer checks GitHub once after you unlock Wobbegong at startup."
+      : "Checking contacts GitHub from the computer running Wobbegong.";
     now.classList.toggle("hidden", !terminal);
     now.disabled = !terminal || launching;
     now.textContent = launching ? "Opening…" : "Update Wobbegong";
@@ -33474,8 +33695,11 @@
   }
 
   function setLinuxUpdatePanel(open) {
-    linuxUpdateRequest?.abort();
-    linuxUpdateRequest = null;
+    if (open && startupUpdate === "offered") startupUpdate = "done";
+    if (startupUpdate !== "checking") {
+      linuxUpdateRequest?.abort();
+      linuxUpdateRequest = null;
+    }
     desktopUpdateRequest?.abort();
     desktopUpdateRequest = null;
     el("vault-update-terminal-status").textContent = "";
@@ -33506,13 +33730,21 @@
 
   function updateTap(event) {
     const button = event.currentTarget;
-    return event.isTrusted && linuxUpdateVisible() && !document.hidden && document.hasFocus() &&
+    const visible = button === el("startup-update-yes")
+      ? !activeModal && startupUpdate === "offered" && localUpdateSession() && freshUpdateOffer()
+      : linuxUpdateVisible();
+    return event.isTrusted && visible && !document.hidden && document.hasFocus() &&
       !button.disabled && !button.closest(".hidden, [inert]") && button.getClientRects().length &&
       getComputedStyle(button).visibility === "visible";
   }
 
   async function openDesktopUpdate(event) {
-    if (!updateTap(event) || !desktopUpdateAllowed() || desktopUpdateRequest) return;
+    if (!updateTap(event) || desktopUpdateRequest) return;
+    if (event.currentTarget === el("startup-update-yes")) {
+      openModal("modal-vault");
+      setLinuxUpdatePanel(true);
+    }
+    if (!desktopUpdateAllowed()) return;
     const request = new AbortController();
     desktopUpdateRequest = request;
     const feedback = el("vault-update-terminal-status");
@@ -33537,7 +33769,7 @@
   }
 
   async function checkLinuxUpdate(event) {
-    if (!updateTap(event) || state.linuxUpdateInstallation === "unknown" ||
+    if ((event ? !updateTap(event) : startupUpdate !== "checking") || state.linuxUpdateInstallation === "unknown" ||
         linuxUpdateRequest || desktopUpdateRequest) return;
     el("vault-update-terminal-status").textContent = "";
     const request = new AbortController();
@@ -33548,7 +33780,7 @@
     renderLinuxUpdateAction();
     try {
       const result = await apiRequest("POST", "/api/v1/updates/check", {}, request.signal);
-      if (request !== linuxUpdateRequest || !linuxUpdateVisible()) return;
+      if (request !== linuxUpdateRequest || (event ? !linuxUpdateVisible() : !localUpdateSession())) return;
       if (result.state === "unavailable") {
         linuxUpdateError = typeof result.message === "string" && result.message.trim() && result.message.length <= 180
           ? result.message : "Could not check for updates. Try again.";
@@ -33570,6 +33802,7 @@
     } finally {
       if (request === linuxUpdateRequest) {
         linuxUpdateRequest = null;
+        if (!event) startupUpdate = !linuxUpdateVisible() && freshUpdateOffer() ? "offered" : "done";
         renderLinuxUpdateAction();
       }
     }
@@ -36057,6 +36290,11 @@
       el("vault-update-installation").addEventListener("change", renderLinuxUpdateAction);
       el("vault-update-check").addEventListener("click", checkLinuxUpdate);
       el("vault-update-now").addEventListener("click", openDesktopUpdate);
+      el("startup-update-yes").addEventListener("click", openDesktopUpdate);
+      el("startup-update-no").addEventListener("click", () => {
+        startupUpdate = "done";
+        renderLinuxUpdateAction();
+      });
       const copyUpdate = event => {
         if (!updateTap(event)) return;
         const command = linuxUpdateCommand();
@@ -36979,7 +37217,7 @@
         if (!current()) return;
         if (Array.isArray(res.peers)) {
           state.connectedPeers = res.peers.map(peer => String(peer).split("#")[0]);
-          state.peerCount = state.connectedPeers.length;
+          setPeerCount(state.connectedPeers.length);
         }
         clearMeshPeerInput();
         renderTopRibbon();
@@ -37725,7 +37963,21 @@
     el("btn-follow-shared-video").addEventListener("click", followSharedVideo);
 
     // Voice & Screen Call Controls + Screen Lightbox
+    el("btn-dm-answer").addEventListener("click", () => respondToDmCall(true));
+    el("btn-dm-decline").addEventListener("click", () => respondToDmCall(false));
     el("btn-toggle-call-deck").addEventListener("click", () => {
+      if (state.call.joining) return;
+      if (state.call.joinedRoomId?.startsWith("dm-")) {
+        state.call.deckOpen = true;
+        renderCallDeck();
+        el("btn-call-leave").focus();
+        return;
+      }
+      const scope = currentScope();
+      if (!state.call.joinedRoomId && scope?.kind === "dm" && resolvedCallRoomId() === "dm-" + scope.id) {
+        if (el("dm-incoming-call").dataset.room === "dm-" + scope.id) return respondToDmCall(true);
+        return joinCallRoom(true);
+      }
       state.call.deckOpen = !state.call.deckOpen;
       if (state.call.deckOpen) {
         refreshActiveCalls();
@@ -37734,8 +37986,12 @@
       }
       renderCallDeck();
     });
-    el("btn-call-refresh").addEventListener("click", refreshActiveCalls);
-    el("btn-call-join").addEventListener("click", joinCallRoom);
+    el("btn-call-more").addEventListener("click", () => {
+      const more = el("btn-call-more");
+      more.setAttribute("aria-expanded", String(more.getAttribute("aria-expanded") !== "true"));
+    });
+    el("btn-call-refresh").addEventListener("click", () => refreshActiveCalls());
+    el("btn-call-join").addEventListener("click", () => joinCallRoom());
     el("btn-call-leave").addEventListener("click", leaveCallRoom);
     el("btn-call-audio-toggle").addEventListener("click", toggleCallAudio);
     el("btn-call-camera-toggle").addEventListener("click", toggleCallCamera);

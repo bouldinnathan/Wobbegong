@@ -3,6 +3,7 @@
 //! `DoubleRatchetSession`), honest 4-stage DM receipts, `outbox_journal` worker, and
 //! 64 KiB encrypt-before-transfer media replication.
 
+mod channel_watch;
 mod device_link;
 #[cfg(target_os = "linux")]
 pub(crate) use device_link::offline_qrs;
@@ -226,6 +227,7 @@ pub(crate) struct UnlockedRuntime {
     pub(crate) local_room_keys: HashMap<String, SpaceEpochKey>,
     pub(crate) direct_calls: HashMap<String, crate::spaces::DirectCall>,
     pub(crate) group_calls: HashMap<String, crate::spaces::group_calls::GroupCall>,
+    channel_watches: channel_watch::Subscriptions,
     /// Last synced Space history snapshot `BlobCid` per `(space_id, epoch)`.
     pub(crate) last_synced_history_cid: HashMap<(String, u64), [u8; 32]>,
     pub(crate) media_chunks: MediaChunkCache,
@@ -966,9 +968,7 @@ impl DaemonCore {
             self.overlay.mailbox_counts().await;
             self.checkpoint_router_traffic(false);
         }
-        if cfg!(feature = "preview-dm-calls")
-            && let Some(rt) = self.unlocked.lock().await.as_mut()
-        {
+        if let Some(rt) = self.unlocked.lock().await.as_mut() {
             for peer in rt.expire_direct_calls() {
                 self.emit_event(
                     "call_state",
@@ -1385,7 +1385,7 @@ impl DaemonCore {
         let draining = self.overlay.router_draining();
         StatusResponse {
             require_verified_contacts,
-            dm_calls_enabled: cfg!(feature = "preview-dm-calls"),
+            dm_calls_enabled: true,
             offline_launch: !self.config.reconnect_saved_relays
                 && !self.config.automatic_relay_discovery
                 && self.config.bootstrap_relays.is_empty()
@@ -2051,6 +2051,7 @@ impl DaemonCore {
             local_room_keys: HashMap::new(),
             direct_calls: HashMap::new(),
             group_calls: HashMap::new(),
+            channel_watches: Default::default(),
             last_synced_history_cid: HashMap::new(),
             media_chunks: MediaChunkCache::default(),
             media_sources: media_fetch::SourceHealth::default(),
@@ -2347,6 +2348,7 @@ impl DaemonCore {
             local_room_keys: HashMap::new(),
             direct_calls: HashMap::new(),
             group_calls: HashMap::new(),
+            channel_watches: Default::default(),
             last_synced_history_cid: HashMap::new(),
             media_chunks: MediaChunkCache::default(),
             media_sources: media_fetch::SourceHealth::default(),
@@ -2975,7 +2977,9 @@ impl DaemonCore {
     fn space_push(message: &AppMessage) -> bool {
         matches!(
             message,
-            AppMessage::SpaceInviteFrame { .. } | AppMessage::ChannelSenderKeyFrame { .. }
+            AppMessage::SpaceInviteFrame { .. }
+                | AppMessage::ChannelSenderKeyFrame { .. }
+                | AppMessage::ChannelWatch { .. }
         ) || matches!(message,
                 AppMessage::ReactionFrame { scope_kind, .. }
                 | AppMessage::DeleteTombstoneFrame { scope_kind, .. } if scope_kind == "channel")
@@ -3099,14 +3103,19 @@ impl DaemonCore {
             }
         }
 
+        // Direct audio must be able to follow the same approved route as the call offer.
+        let direct_audio = recipient.is_some()
+            && matches!(&message, AppMessage::VoiceCallFrame { room_id, kind, .. }
+                if room_id.starts_with("dmpair:") && kind == "audio");
         if session_route
-            && matches!(
-                message,
-                AppMessage::DmRatchetFrame { .. }
-                    | AppMessage::DmReceiptAck { .. }
-                    | AppMessage::DmRouteUpdate { .. }
-                    | AppMessage::InviteHandshake { .. }
-            )
+            && (direct_audio
+                || matches!(
+                    message,
+                    AppMessage::DmRatchetFrame { .. }
+                        | AppMessage::DmReceiptAck { .. }
+                        | AppMessage::DmRouteUpdate { .. }
+                        | AppMessage::InviteHandshake { .. }
+                ))
             && let Some(safety) = self.approved_dm_transit(&distinct_safety_hops, dest).await
         {
             let mut outbound = dest.clone();
@@ -7059,6 +7068,9 @@ impl DaemonCore {
     async fn dispatch_inbound_message(&self, inbound: InboundAppMessage) {
         let is_unlocked = self.unlocked.lock().await.is_some();
         if !is_unlocked {
+            if matches!(inbound.message, AppMessage::ChannelWatch { .. }) {
+                return;
+            }
             let mut buf = self.locked_inbound_buffer.lock().await;
             if buf.len() >= MAX_LOCKED_INBOUND_BUFFER {
                 buf.pop_front();
@@ -7224,6 +7236,15 @@ impl DaemonCore {
                     .await;
             }
             AppMessage::PresenceTypingFrame { .. } => {}
+            AppMessage::ChannelWatch {
+                space_id,
+                channel_id,
+                epoch,
+                payload,
+            } => {
+                self.receive_channel_watch(&space_id, &channel_id, epoch, payload)
+                    .await?;
+            }
         }
         Ok(())
     }

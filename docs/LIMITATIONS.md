@@ -2,9 +2,8 @@
 
 **Use Wobbegong for non-sensitive trials with people you know.** The
 [public Linux v0.1.7 release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.7)
-supports encrypted direct messages (DMs). Independent security review is
-still open. Keep another way to reach your contact and keep original files
-elsewhere.
+supports encrypted direct messages (DMs).
+Keep another way to reach your contact and keep original files elsewhere.
 
 1. [Install the desktop client](../README.md) on x86-64 Ubuntu 24.04 or 26.04,
    Debian 13, Arch Linux or Manjaro. Use a trusted LAN or VPN. Your desktop
@@ -123,7 +122,8 @@ elsewhere.
 - [Discord import](IMPORTS.md) covers selected server channels in authorized
   exports. It excludes private chats and cannot reconstruct missing history
   or keep a live server synchronized.
-- Direct calls are disabled in public packages pending independent review.
+- Linux v0.1.7 has no direct calls. Both people need an updated development
+  build to use [voice calls in DMs](../clients/wobbegong-secure/README.md#voice-calls-in-dms).
   [Voice channel controls](../clients/wobbegong-secure/README.md#voice-channels-and-gaming-shortcuts)
   apply to your device. Older builds share the Space key with every member.
   On updated clients, [Space call media](MEDIA.md#space-call-audience)

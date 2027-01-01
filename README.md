@@ -1,8 +1,7 @@
 # Wobbegong
 
 Encrypted chat for Ubuntu 24.04 and 26.04, Debian 13, Arch Linux and Manjaro on x86-64.
-This experimental release has not had an independent security review.
-Avoid sensitive conversations. [Security policy](SECURITY.md)
+This release is experimental. Avoid sensitive conversations. [Security policy](SECURITY.md)
 
 Paste this in a desktop terminal as your regular user to install **v0.1.7**.
 You need `curl` and `sudo`. [Missing a tool?](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#fix-missing-tools)
@@ -31,8 +30,9 @@ launcher open and run `/usr/bin/wbg ui url` in a second terminal.
 
 Compare contact safety codes through another channel. **Require verified
 contacts** blocks sending new messages and attachments until you verify.
-Direct calls are disabled pending independent review. To try the
-[linked-device preview](#one-account-on-several-devices), keep your original
+Direct calls are off in v0.1.7. Both people need a
+[call-capable build](clients/wobbegong-secure/README.md#voice-calls-in-dms).
+To try the [linked-device preview](#one-account-on-several-devices), keep your original
 vault and start with a fresh profile on the second device.
 [What Wobbegong stores and shares](docs/PRIVACY.md) ·
 [Known limits by build](docs/LIMITATIONS.md#which-build-does-this-describe)
@@ -308,8 +308,13 @@ The separate [Wobbegong Local prototype](clients/wobbegong-local/README.md) runs
 ## Development and private testing
 
 For unreleased changes on `dev`, [run a separate Linux preview](DEVELOPMENT.md#try-the-development-build).
+The v0.1.8 development build adds [DM voice calls](clients/wobbegong-secure/README.md#voice-calls-in-dms)
+and [Watch Together](docs/MEDIA.md#watch-parties) on shared YouTube links.
+Recognized Linux desktop installations [check for updates after unlock](clients/wobbegong-secure/README.md#update-wobbegong)
+and ask before updating.
+
 From a checkout, `./watch-coverage --recent` shows the latest changes,
-`./watch-coverage --list V018` shows the v0.1.8 reliability fixes,
+`./watch-coverage --list V018` shows the v0.1.8 features and reliability fixes,
 `./watch-coverage --list V017` shows the v0.1.7 interface tasks,
 `./watch-coverage --list ROADMAP` shows open roadmap work and
 `./watch-coverage --blockers` lists outstanding requests for help.

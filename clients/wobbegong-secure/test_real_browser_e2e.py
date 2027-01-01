@@ -5063,13 +5063,13 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 desktop, "--data-dir", str(self.temp_dir / "vault"),
                 "--ui-port", "0", "--offline", "--headless",
             ])
+            peer = self._spawn([
+                desktop, "--data-dir", str(self.temp_dir / "peer"),
+                "--ui-port", "0", "--offline", "--headless",
+            ])
         url = launcher.wait_for_regex(
             r"Wobbegong E2EE ready at (http://127\.0\.0\.1:\d+/)"
         ).group(1)
-        peer = self._spawn([
-            desktop, "--data-dir", str(self.temp_dir / "peer"),
-            "--ui-port", "0", "--offline", "--headless",
-        ])
         peer_url = peer.wait_for_regex(
             r"Wobbegong E2EE ready at (http://127\.0\.0\.1:\d+/)"
         ).group(1)
@@ -5171,9 +5171,13 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 else:
                     route.fulfill(content_type="text/html", body="<title>Provider fixture</title>")
 
-            page.route("**/api/v1/media/youtube/check", reply_to_check)
-            page.route("https://www.youtube.com/iframe_api", provider_request)
-            page.route("https://www.youtube-nocookie.com/embed/**", provider_request)
+            def mock_youtube(view):
+                view.route("**/api/v1/media/youtube/check", reply_to_check)
+                view.route("https://www.youtube.com/iframe_api", provider_request)
+                view.route("https://www.youtube-nocookie.com/embed/**", provider_request)
+
+            mock_youtube(page)
+
             def issue_browser_code(profile):
                 return subprocess.check_output(
                     [str(locate_wbg_binary("wbg")), "--data-dir", str(self.temp_dir / profile),
@@ -5263,7 +5267,8 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             disable = page.get_by_role("checkbox", name="Disable YouTube integration on this device")
             disable.check()
             expect(load).to_be_hidden()
-            expect(page.get_by_role("button", name="Open on YouTube")).to_be_visible()
+            expect(page.locator("#btn-open-youtube")).to_have_text("Open in browser")
+            expect(page.locator("#btn-open-youtube")).to_be_visible()
             disable.uncheck()
             player_events = "options.events.onError({data: 153});"
             load.click()
@@ -5276,15 +5281,64 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             viewer_id = viewer["account"]["account_id"]
             peer_dm = "dms/" + quote(viewer_id, safe="")
             video_url = f"https://youtu.be/{video_id}"
+
+            def watch_together(view):
+                before = len(checks), len(provider_requests)
+                view.locator("#message-timeline .youtube-watch-together").click()
+                consent = view.locator("#youtube-inline #btn-check-youtube")
+                expect(consent).to_be_visible()
+                expect(view.locator("#modal-backdrop")).to_be_hidden()
+                expect(view.locator("#youtube-player-view iframe")).to_have_count(0)
+                self.assertEqual((len(checks), len(provider_requests)), before)
+                consent.click()
+                expect(view.locator("#youtube-inline #youtube-player-view iframe")).to_be_visible()
+                expect(view.locator("#btn-youtube-watch-stop")).to_be_visible()
+                return view.frame_locator("#youtube-player-view iframe").locator("html")
+
+            # A channel host and viewer each load their own player. Only the
+            # provider is mocked, so a paused seek must reach the other daemon.
+            room = local_api(peer_url, "spaces", {"name": "Watch room"})["space"]
+            space = "spaces/" + quote(room["space_id"], safe="")
+            channel = local_api(peer_url, space + "/channels", {"name": "movies", "kind": "text"})["channel"]
+            review = local_api(peer_url, space + "/invite-review", {"contact_id": viewer_id})
+            invitation = local_api(peer_url, space + "/invite-reviewed", {
+                "contact_id": viewer_id, "review": review["review"],
+            })
+            page.locator("#btn-open-space-modal").click()
+            page.locator("#join-space-code").fill(invitation["space_invite_code"])
+            page.locator("#join-space-preview").click()
+            page.locator("#join-space-agree").check()
+            page.locator("#join-space-accept").click()
+            expect(page.locator("#conv-title")).to_have_text("movies")
+            channel_path = "channels/" + quote(channel["channel_id"], safe="")
+            local_api(peer_url, channel_path + "/send", {"body": video_url})
+            sender = browser.new_page()
+            sender.set_default_timeout(8000)
+            mock_youtube(sender)
+            sender.goto(peer_url, wait_until="domcontentloaded")
+            sender.get_by_label("Browser access code").fill(issue_browser_code("peer"))
+            sender.get_by_role("button", name="Connect browser").click()
+            sender.get_by_title("Watch room (Epoch #1)").click()
+            host_player = watch_together(sender)
+            host_player.evaluate("() => window.fixtureLocalPlay()")
+            host_player.evaluate("() => window.fixtureLocalPause(12)")
+            with page.expect_response(lambda response: response.url.endswith(channel_path + "/watch-sync")
+                                      and response.request.post_data_json["signal"]["action"] == "request") as joined:
+                follower = watch_together(page)
+            self.assertEqual(joined.value.status, 200)
+            expect(page.locator("#youtube-watch-status")).to_contain_text("Press Play in YouTube")
+            self.assertEqual(follower.evaluate("() => window.fixtureCalls"), [])
+            follower.evaluate("() => window.fixtureLocalPlay()")
+            expect(follower).to_have_attribute("data-fixture-position-ms", "12000")
+            host_player.evaluate("() => window.fixtureLocalSeek(15)")
+            expect(follower).to_have_attribute("data-fixture-position-ms", "15000")
+            page.locator("#rail-dm-home").click()
+            expect(player).to_have_count(0)
+            sender.close()
+
+            page.locator("#contacts-list").get_by_text("watch-host", exact=True).click()
             message = local_api(peer_url, peer_dm + "/send", {"body": f"Watch together {video_url}"})["message"]
-            link = page.locator("#message-timeline .md-safe-link").filter(has_text=video_url)
-            link.click()
-            page.locator("#message-timeline .md-safe-link + .inline-row").get_by_role(
-                "button", name="YouTube options"
-            ).click()
-            load.click()
-            expect(status).to_contain_text("YouTube player loaded")
-            page.get_by_role("button", name="Follow contact").click()
+            renderer = watch_together(page)
             watch_status = page.locator("#youtube-watch-status")
             expect(watch_status).to_contain_text("Waiting for your contact")
 
@@ -5295,7 +5349,6 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                     "signal": {"action": "playback", "position_ms": position, "playing": playing},
                 })
 
-            renderer = page.frame_locator("#youtube-player-view iframe").locator("html")
             host_signal(8000, False)
             expect(watch_status).to_contain_text("Press Play in YouTube")
             self.assertEqual(renderer.evaluate("() => window.fixtureCalls"), [])

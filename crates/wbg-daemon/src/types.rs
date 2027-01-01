@@ -1379,7 +1379,7 @@ const fn watch_link_no_attachment() -> u32 {
     WATCH_LINK_NO_ATTACHMENT
 }
 
-/// Live synchronization for an existing video in a direct message.
+/// Live synchronization for a video in an existing DM or channel post.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct WatchSyncRequest {
     /// Message containing the video.
@@ -1632,6 +1632,9 @@ pub struct ActiveCallsResponse {
 pub struct CallRoomRequest {
     /// Target voice/screen room identifier.
     pub room_id: String,
+    /// On join, accept a pending direct call without ever starting one.
+    #[serde(default)]
+    pub answer_only: bool,
 }
 
 /// Response returned by `POST /api/v1/calls/join`.

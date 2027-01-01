@@ -159,6 +159,36 @@ async fn transit_trial() {
     delivered(&bob, &alice_id, &reply).await;
     assert!(b.overlay().relayed_envelopes() > before);
 
+    // A working invitation through B must not leave the caller with silent audio.
+    let call = |peer: &str, answer_only| crate::CallRoomRequest {
+        room_id: format!("dm-{peer}"),
+        answer_only,
+    };
+    let mut listener = bob.core.subscribe_events();
+    alice.core.join_call(call(&bob_id, false)).await.unwrap();
+    while listener.recv().await.unwrap().event != "call_state" {}
+    let mut caller = alice.core.subscribe_events();
+    bob.core.join_call(call(&alice_id, true)).await.unwrap();
+    while caller.recv().await.unwrap().event != "call_state" {}
+    alice
+        .core
+        .send_call_frame(crate::SendCallFrameRequest {
+            room_id: format!("dm-{bob_id}"),
+            kind: "audio".into(),
+            data_b64: "AQID".into(),
+        })
+        .await
+        .unwrap();
+    loop {
+        let event = listener.recv().await.unwrap();
+        if event.event == "call_frame" {
+            assert_eq!(event.data["sender_id"], alice_id);
+            assert_eq!(event.data["data_b64"], "AQID");
+            break;
+        }
+    }
+    bob.core.leave_call(call(&alice_id, false)).await.unwrap();
+
     b.shutdown().await;
     while a.overlay().relay_peers().await.len() != 1
         || c.overlay().inbound_router_links().await.len() != 1

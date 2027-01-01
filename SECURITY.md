@@ -1,8 +1,7 @@
 # Security policy
 
-Wobbegong is experimental software. It has not received an independent
-security review and must not yet be used for sensitive communications,
-valuable resource credits, hostile arbitrary workloads, or public federation.
+Wobbegong is experimental software. Do not use it for sensitive communications,
+valuable resource credits, hostile arbitrary workloads or public federation.
 
 ## Supported versions
 
@@ -13,6 +12,13 @@ There is no supported production release or security-maintenance branch.
 | Current source snapshot | Development fixes only |
 | [Linux v0.1.7](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.7) | Current experimental release for trusted networks. Use signed revision `0.1.7-1` from [`48c9cbbfa04f`](https://github.com/bouldinnathan/Wobbegong/commit/48c9cbbfa04fd84128fa88fcf244d8ad31f5ff3f). |
 | Linux v0.1.0 through v0.1.6 | Superseded. Update and restart before pairing another browser or linking a device. |
+
+### Development build
+
+Direct calls are enabled by default. Blocks and **Require verified contacts**
+apply to calls. Camera sharing in a DM requires mutual verification. See
+[call controls](clients/wobbegong-secure/README.md#voice-calls-in-dms) and
+[startup update checks](docs/PRIVACY.md#development-build).
 
 <a id="linux-v014-boundaries"></a>
 
@@ -38,13 +44,12 @@ shutdown procedure](docs/ROUTER_LINKS.md#public-exposure-review).
 Confirm the relay fingerprint through
 a separate channel before trusting a host. Stop on unexpected key changes.
 Compare contact safety codes and enable **Require verified contacts** for
-stricter sending. The signed packages disable direct calls while the new
-session handling awaits independent review. Keep the original vault files
-and passphrase safe. The release does not offer browser account recovery
+stricter sending. The signed v0.1.7 packages disable direct calls.
+Keep the original vault files and passphrase safe. The release does not offer browser account recovery
 from another device.
 
 The [linked-device preview](docs/PRIVACY.md#linked-device-preview) is
-optional and still awaits independent review. Use disposable accounts.
+optional. Use disposable accounts.
 Check the full device and account IDs on both screens. Never copy a live
 vault to enroll a second device. Keep requests, approvals and QR codes
 private. If a device is lost, [revoke the link](clients/wobbegong-secure/README.md#revoke-a-device-link)

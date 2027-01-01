@@ -161,6 +161,18 @@ pub enum AppMessage {
         #[serde(with = "crate::byte_serde")]
         payload: Vec<u8>,
     },
+    /// Live playback signal sealed to a single channel participant.
+    ChannelWatch {
+        /// Active channel membership context, checked again at handoff.
+        space_id: String,
+        /// Channel containing the selected post.
+        channel_id: String,
+        /// Current Space epoch.
+        epoch: u64,
+        /// Signed, recipient-sealed control. Never part of channel history.
+        #[serde(with = "crate::byte_serde")]
+        payload: Vec<u8>,
+    },
 }
 
 impl AppMessage {
@@ -181,6 +193,7 @@ impl AppMessage {
             Self::DeviceText { .. } => "DeviceText",
             Self::DeviceSync { .. } => "DeviceSync",
             Self::DeviceHistory { .. } => "DeviceHistory",
+            Self::ChannelWatch { .. } => "ChannelWatch",
         }
     }
 }

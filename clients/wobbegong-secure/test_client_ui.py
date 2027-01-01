@@ -207,6 +207,7 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
                     "build_version": "0.1.0",
                     "build_source_commit": "0123456789abcdef0123456789abcdef01234567",
                     "unlocked": st.unlocked,
+                    "dm_calls_enabled": True,
                     "dm_send_deduplication": True,
                     "dm_share_deduplication": True,
                     "vault_lock_generation": st.vault_lock_generation,
@@ -662,6 +663,19 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
             if not body.get("silent"):
                 st.publish_event("dm_message", {"contact_id": cid, "message": message})
             self._send_json(200, {"message_id": msg_id})
+            return
+
+        if path == "/api/v1/fixture/dm-call":
+            peer = str(body["contact_id"])
+            room_id = "dm-" + peer
+            if body["ringing"]:
+                st.active_calls[room_id] = [peer]
+            else:
+                st.active_calls.pop(room_id, None)
+            st.publish_event("call_state", {
+                "room_id": room_id, "participants": list(st.active_calls.get(room_id, [])),
+            })
+            self._send_json(200, {"updated": True})
             return
 
         if path == "/api/v1/fixture/peer-status":
@@ -1331,7 +1345,7 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
                 st.active_calls[room_id] = [
                     m for m in st.active_calls[room_id] if m != actor
                 ]
-                if not st.active_calls[room_id]:
+                if room_id.startswith("dm-") or not st.active_calls[room_id]:
                     st.active_calls.pop(room_id, None)
             st.publish_event("call_state", {"room_id": room_id, "participants": []})
             self._send_json(200, {"room_id": room_id, "left": True})
@@ -19792,14 +19806,7 @@ class WobbegongSecureClientTests(unittest.TestCase):
         js_text = (CLIENT_DIR / "ui" / "app.js").read_text(encoding="utf-8")
         launch_text = (CLIENT_DIR / "launch.py").read_text(encoding="utf-8")
 
-        # Allow the two click-only policy links and keep external assets forbidden.
-        html_without_policy_links = re.sub(
-            r'<a href="https://(?:www\.youtube\.com/t/terms|policies\.google\.com/privacy)" '
-            r'target="_blank" rel="noopener noreferrer">[^<]+</a>',
-            "",
-            html_text,
-        )
-        self.assertNotIn("https://", html_without_policy_links)
+        self.assertNotIn("https://", html_text)
         self.assertNotIn("http://", html_text)
         self.assertNotIn("https://", css_text)
         self.assertNotIn("http://", css_text)
@@ -19995,7 +20002,7 @@ class WobbegongSecureClientTests(unittest.TestCase):
             self.assertEqual(requests, [])
             browser.close()
 
-    def test_settings_updates_require_a_click_and_match_the_host(self) -> None:
+    def test_startup_update_checks_and_manual_actions_match_the_host(self) -> None:
         try:
             from playwright.sync_api import expect, sync_playwright
         except ImportError:
@@ -20007,6 +20014,7 @@ class WobbegongSecureClientTests(unittest.TestCase):
         daemon.unlocked = True
         installation = "package"
         desktop_terminal = True
+        offline_launch = False
         checks = []
         launches = []
         pending_checks = []
@@ -20015,11 +20023,14 @@ class WobbegongSecureClientTests(unittest.TestCase):
         def status(route):
             payload = route.fetch().json()
             payload["build_version"] = "0.1.9"
+            payload["offline_launch"] = offline_launch
             if installation:
                 payload["linux_update_installation"] = installation
             payload["paired_browser"] = True
             if desktop_terminal:
                 payload["desktop_update_terminal"] = True
+            if desktop_terminal or installation == "portable":
+                payload["desktop_open_browser"] = True
             route.fulfill(json=payload)
 
         def check(route):
@@ -20037,7 +20048,7 @@ class WobbegongSecureClientTests(unittest.TestCase):
 
         def open_terminal(route):
             launches.append((route.request.method, route.request.post_data_json))
-            route.fulfill(json={"opened": len(launches) == 2})
+            route.fulfill(json={"opened": len(launches) >= 2})
 
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=locate_chromium_executable())
@@ -20049,7 +20060,11 @@ class WobbegongSecureClientTests(unittest.TestCase):
             page.route("**/api/v1/status", status)
             page.route("**/api/v1/updates/check", check)
             page.route("**/api/v1/desktop/update", open_terminal)
-            page.goto(self.gateway.ui_url)
+            with page.expect_request("**/api/v1/updates/check"):
+                page.goto(self.gateway.ui_url)
+            prompt = page.locator("#startup-update")
+            yes = prompt.get_by_role("button", name="Yes", exact=True)
+            expect(prompt).to_be_hidden()
             page.locator("#btn-footer-vault").click()
             update = page.locator("#modal-vault .modal-header #vault-updates")
             expect(update).to_have_text("Update")
@@ -20067,9 +20082,14 @@ class WobbegongSecureClientTests(unittest.TestCase):
             result = page.locator("#vault-update-result")
             feedback = page.locator("#vault-update-terminal-status")
             expect(page.locator("#vault-update-running")).to_have_text("Running 0.1.9")
-            expect(check_button).to_have_text("Check for updates")
+            expect(check_button).to_have_text("Checking…")
+            expect(check_button).to_be_disabled()
             expect(now).to_be_hidden()
             expect(copy).to_be_hidden()
+            pending_checks.pop().fulfill(json={"state": "unavailable", "message": "Pacman is busy. Wait and retry."})
+            expect(check_button).to_have_text("Retry")
+            expect(result).to_have_text("Pacman is busy. Wait and retry.")
+            expect(prompt).to_be_hidden()
             check_button.evaluate("button => button.click()")
             manual.click()
             copy.click()
@@ -20078,16 +20098,8 @@ class WobbegongSecureClientTests(unittest.TestCase):
             self.assertNotRegex(command, r"--(?:accept-system-upgrade|auto-updates|manual-updates)|pacman -Syu|apt-get upgrade")
             self.assertRegex(command, r' [0-9a-f]{64} "\$wbg_install" \| sha256sum -c - ')
             self.assertEqual(page.locator("#vault-update-command").input_value(), command)
-            self.assertEqual(checks, [])
+            self.assertEqual(checks, [("POST", {})])
             self.assertEqual(launches, [])
-            with page.expect_request("**/api/v1/updates/check"):
-                check_button.click()
-            expect(now).to_be_hidden()
-            expect(copy).to_be_hidden()
-            pending_checks.pop().fulfill(json={"state": "unavailable", "message": "Pacman is busy. Wait and retry."})
-            expect(check_button).to_have_text("Retry")
-            expect(result).to_have_text("Pacman is busy. Wait and retry.")
-            manual.click()
             expect(copy).to_be_visible()
             check_button.click()
             expect(result).to_contain_text("Updates paused")
@@ -20132,24 +20144,42 @@ class WobbegongSecureClientTests(unittest.TestCase):
             self.assertEqual(launches, [("POST", {})] * 2)
             self.assertEqual(checks, [("POST", {})] * 7)
 
+            page.reload()
+            expect(prompt).to_contain_text("Update Wobbegong now?")
+            expect(prompt).to_contain_text("0.1.9-1 → 0.1.10-1")
+            yes.evaluate("button => button.click()")
+            prompt.get_by_role("button", name="No", exact=True).click()
+            expect(prompt).to_be_hidden()
+            page.locator("#btn-footer-vault").click()
+            update.click()
+            expect(now).to_be_visible()
+            self.assertEqual(len(checks), 8)
+            self.assertEqual(len(launches), 2)
+            page.reload()
+            yes.click()
+            expect(prompt).to_be_hidden()
+            expect(feedback).to_contain_text("Follow the prompts in the terminal")
+            self.assertEqual(launches, [("POST", {})] * 3)
+
+            # A regular paired browser can check manually, never start the host terminal.
             desktop_terminal = False
             page.reload()
             page.locator("#btn-footer-vault").click()
             update.click()
+            expect(check_button).to_have_text("Check for updates")
+            self.assertEqual(len(checks), 9)
             check_button.click()
             expect(primary_copy).to_be_visible()
             expect(now).to_be_hidden()
             primary_copy.click()
             self.assertEqual(page.evaluate("window.copied"), command)
-            desktop_terminal = True
             installation = "portable"
             page.reload()
-            page.locator("#btn-footer-vault").click()
-            update.click()
+            yes.click()
             expect(now).to_be_hidden()
-            check_button.click()
             primary_copy.click()
             self.assertEqual(page.evaluate("window.copied"), command.replace("--update-only", "--portable stable"))
+            desktop_terminal = True
             installation = "unknown"
             page.reload()
             page.locator("#btn-footer-vault").click()
@@ -20159,11 +20189,28 @@ class WobbegongSecureClientTests(unittest.TestCase):
             page.locator("#vault-update-installation").select_option("package")
             expect(primary_copy).to_be_visible()
             expect(now).to_be_hidden()
-            self.assertEqual(launches, [("POST", {})] * 2)
+            self.assertEqual(launches, [("POST", {})] * 3)
             installation = None
             page.reload()
             page.locator("#btn-footer-vault").click()
             expect(update).to_be_hidden()
+
+            installation = "package"
+            offline_launch = True
+            previous = len(checks)
+            page.reload()
+            page.locator("#btn-footer-vault").click()
+            update.click()
+            expect(check_button).to_have_text("Check for updates")
+            self.assertEqual(len(checks), previous)
+            offline_launch = False
+            outcome = "current"
+            page.reload()
+            page.locator("#btn-footer-vault").click()
+            update.click()
+            expect(result).to_have_text("Wobbegong is up to date.")
+            expect(prompt).to_be_hidden()
+            self.assertEqual(len(checks), previous + 1)
             browser.close()
 
     def test_preview_privacy_grants_and_cached_media(self) -> None:
@@ -21509,6 +21556,7 @@ Object.defineProperty(globalThis, "navigator", {
 });
 let deferImageDecoding = false;
 let testCallRoom = null;
+const dmCallRequests = [];
 let callSpaceFixture = null;
 let holdCallRoster = false;
 let releaseCallRoster = null;
@@ -21925,8 +21973,10 @@ globalThis.window = {
         });
       }
     }
-    if (path === "/api/v1/calls/join") {
-      testCallRoom = JSON.parse(init.body || "{}").room_id;
+    if (path === "/api/v1/calls/join" || path === "/api/v1/calls/leave") {
+      const body = JSON.parse(init.body || "{}");
+      if (path.endsWith("/join")) testCallRoom = body.room_id;
+      if (body.room_id?.startsWith("dm-")) dmCallRequests.push({ path, ...body });
     }
     if (holdCallRoster && path === "/api/v1/calls/active") {
       holdCallRoster = false;
@@ -24088,6 +24138,10 @@ await requireVerified.dispatch("change");
 if (!requiredContacts || !composePolicy.textContent.includes("Verified contacts only") ||
     !byId.get("btn-send-message").disabled) {
   throw new Error("Requiring verification must block the unverified composer");
+}
+await byId.get("btn-toggle-call-deck").click();
+if (testCallRoom || dmCallRequests.length) {
+  throw new Error("Voice call must honor the verified-contacts-only setting before joining");
 }
 await byId.get("btn-verify-contact").click();
 if (peerSafetyCode.value || !/^\d{5}(?:-\d{5}){11}$/.test(localSafetyCode.value)) {
@@ -28896,8 +28950,8 @@ if (fakeDocEl.dataset.theme !== "bioluminescent-reef") {
 }
 
 // 4d. Real Audible WBGPCM1 Voice Codec + Gapless AudioBufferSourceNode Playback + Deafen
-await byId.get("btn-toggle-call-deck").click();
 byId.get("call-custom-room-input").value = "channel-chan-audio-fixture";
+if (byId.get("call-deck").classList.contains("hidden")) await byId.get("btn-toggle-call-deck").click();
 await byId.get("btn-call-join").click();
 if (testCallRoom !== "chan-audio-fixture") throw new Error("A channel call must join the canonical room");
 callSpaceFixture = { space_id: "space-call-fixture", name: "Voice test",
@@ -29937,9 +29991,77 @@ await byId.get("btn-call-leave").click();
 if (cameraSelect.value || cameraSelect.children.length !== 1) {
   throw new Error("Leaving a call must clear the selected camera and its choices");
 }
+{
+  const incoming = byId.get("dm-incoming-call");
+  const more = byId.get("btn-call-more");
+  const deck = byId.get("call-deck");
+  const room = "dm-" + bobAlertsContact;
+  const remoteCall = ringing => alertsFixturePost("/api/v1/fixture/dm-call", {
+    contact_id: bobAlertsContact, ringing,
+  });
+  const devices = [];
+  let mic = fixtureMicrophone();
+  window.AudioContext = TalkAudioContext;
+  navigator.mediaDevices = {
+    async getUserMedia({ audio, video }) {
+      devices.push(audio && !video ? "microphone" : "camera");
+      return mic.stream;
+    },
+    async getDisplayMedia() { devices.push("screen"); throw new Error("Unexpected screen request"); },
+  };
+  const before = dmCallRequests.length;
+  await remoteCall(true);
+  await waitForUi(() => !incoming.classList.contains("hidden"), "An incoming DM call must offer an answer");
+  if (!byId.get("dm-caller-name").textContent.includes("cara") || devices.length || dmCallRequests.length !== before) {
+    throw new Error("Ringing must identify the contact without joining or requesting any device");
+  }
+  await byId.get("btn-dm-decline").click();
+  await waitForUi(() => incoming.classList.contains("hidden") && dmCallRequests.length > before,
+    "Declining must dismiss the call and notify the caller");
+  if (devices.length || dmCallRequests.length !== before + 1 ||
+      dmCallRequests.at(-1).path !== "/api/v1/calls/leave" || dmCallRequests.at(-1).room_id !== room) {
+    throw new Error("Declining must retire only this offer without ever joining or capturing");
+  }
+  await remoteCall(true);
+  await waitForUi(() => !incoming.classList.contains("hidden"), "A later DM call must be answerable");
+  await byId.get("btn-dm-answer").click();
+  await waitForUi(() => audioToggle.textContent === "Mute", "Answer must start the microphone");
+  if (devices.join() !== "microphone" || testCallRoom !== room || dmCallRequests.at(-1).answer_only !== true ||
+      !incoming.classList.contains("hidden") || !deck.classList.contains("direct-call") ||
+      deck.parentNode !== byId.get("dm-call-slot") ||
+      byId.get("call-direct-status").textContent !== "Connected" || more.getAttribute("aria-expanded") !== "false") {
+    throw new Error("Answer must join only the ringing DM with a compact, voice-only call bar");
+  }
+  await more.click();
+  if (more.getAttribute("aria-expanded") !== "true") throw new Error("More must expose optional call controls");
+  await remoteCall(false);
+  await waitForUi(() => mic.track.readyState === "ended" && deck.classList.contains("hidden"),
+    "A remote hangup must release the microphone and close the call bar");
+  mic = fixtureMicrophone();
+  const beforeDial = dmCallRequests.length;
+  await callDeckToggle.click();
+  await waitForUi(() => audioToggle.textContent === "Mute" && !deck.classList.contains("hidden"),
+    "Voice call must dial the selected DM and start the microphone in one click");
+  const dial = dmCallRequests.at(-1);
+  if (dmCallRequests.length !== beforeDial + 1 || dial.path !== "/api/v1/calls/join" ||
+      dial.room_id !== room || dial.answer_only || devices.join() !== "microphone,microphone" ||
+      more.getAttribute("aria-expanded") !== "false") {
+    throw new Error("Dialing must make one voice-only offer to this contact with More closed");
+  }
+  await alertsFixturePost("/api/v1/fixture/peer-status", { connected: true });
+  await alertsFixturePost("/api/v1/fixture/peer-status", { connected: false });
+  await waitForUi(() => mic.track.readyState === "ended" && audioToggle.textContent === "Unmute",
+    "Losing the last router must release the microphone even while the local UI stays connected");
+  await alertsFixturePost("/api/v1/fixture/peer-status", { connected: true });
+  await byId.get("btn-call-leave").click();
+  await waitForUi(() => devices.length === 2 && dmCallRequests.at(-1).path === "/api/v1/calls/leave",
+    "End call must stop the outgoing microphone and withdraw the offer");
+  window.AudioContext = FakeAudioContext;
+}
 delete navigator.mediaDevices;
 // The later vault-lock check needs a local room that survives removal of the test Space.
 byId.get("call-custom-room-input").value = "fixture-local-room";
+if (byId.get("call-deck").classList.contains("hidden")) await callDeckToggle.click();
 await byId.get("btn-call-join").click();
 
 // 5. Create Space, create channel, and join Space (regression guard for normalizeSpace)

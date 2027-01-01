@@ -1,8 +1,7 @@
 # Wobbegong
 
 Encrypted chat for Ubuntu 24.04 and 26.04, Debian 13, Arch Linux and Manjaro on x86-64.
-This experimental release has not had an independent security review.
-Avoid sensitive conversations. [Security policy](https://github.com/bouldinnathan/Wobbegong/blob/main/SECURITY.md)
+This release is experimental. Avoid sensitive conversations. [Security policy](https://github.com/bouldinnathan/Wobbegong/blob/main/SECURITY.md)
 
 Paste this in a terminal as your regular user. It needs `curl` and will prompt
 for administrator access and your update preference. At the Arch or Manjaro
@@ -22,15 +21,20 @@ On v0.1.6 you can also choose **Account and Vault → Update → Update
 Wobbegong only**. Confirm in the terminal and reopen after success.
 Other packages and your update schedule stay unchanged.
 
-**New in v0.1.7** — Simple view starts with a single Settings gear.
+Choose **Voice call** in a DM to talk without sharing a screen. Both
+people need a version with direct calls. For a shared YouTube link in
+a DM or Space channel, choose **Watch Together**. Each viewer chooses
+whether to load the official player. Embedded playback requires a
+configured YouTube eligibility check.
+
+Simple view starts with a single Settings gear.
 Use **+** for attachments and **•••** for message actions. Markdown keeps
 the original text. Choose **Settings → Privacy** for Low, Medium, High,
 Paranoid or Custom. High uses local and permitted Wobbegong copies.
 Paranoid waits for a tap. To turn off typing and read receipts, choose
 **Custom → Activity and alerts**, then **Save and apply**. Website
 permissions stay in the browser. The level and Custom rules stay in
-the encrypted vault. **Settings → Update** shows the installed version
-and checks for a newer signed version on request.
+the encrypted vault. **Settings → Update** shows the installed version.
 
 Keep or edit the suggested name and set your vault passphrase. The desktop
 launcher pairs its window automatically on supported browsers. If asked, run
@@ -38,8 +42,8 @@ launcher pairs its window automatically on supported browsers. If asked, run
 Firefox are not required packages.
 Keep the original vault files and passphrase. Allow browser session storage.
 Use `/usr/bin/wbg ui url` if the window does not open. Compare safety codes
-and choose **Require verified contacts** to restrict outgoing messages and
-files. Direct calls are disabled pending independent review.
+and choose **Require verified contacts** to restrict outgoing messages,
+files and calls.
 
 To connect, enter a relay hostname or IP at signup or in **Settings → Connections**.
 Host-only setup uses **TCP 19410**. Use `host:port` for a different port.
@@ -60,7 +64,7 @@ opens a separate vault. Your system packages and services stay unchanged.
 
 Reopen with `"$HOME/Wobbegong-portable/current/start"`. Keep `data/`
 private and in place. To update, close the app and use the newer release’s
-portable command. This option has no automatic updates.
+portable command. Portable updates require manual installation.
 
 ## Headless client
 
@@ -105,6 +109,14 @@ If messages are pending, check **Settings → Connections → Network diagnostic
 receipt can mean that the return path is down.
 
 ## Updates
+
+After the first unlock of each launch, the Linux desktop checks GitHub for
+a signed update on recognized packages and stable portable installations.
+**Open offline** skips this check.
+For a newer version, choose **Yes** to open the Wobbegong-only updater or
+see the manual command. Choose **No** to skip this launch. Check the result
+under **Settings → Update**. A manually paired browser can copy a command
+to run on the host.
 
 For an installed APT or pacman package, this command refreshes only the
 signed Wobbegong repository and updates only Wobbegong. It leaves your

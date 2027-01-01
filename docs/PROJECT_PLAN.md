@@ -34,8 +34,8 @@ Run `./watch-coverage --list PRIORITY` for the features targeting this build.
 2. **Startup update prompt (REL-22).** Check automatically when the UI starts.
    If a newer version is available, ask whether to update Wobbegong.
 3. **DM voice calls (MEDIA-20).** Call a contact directly from chat and
-   keep the conversation visible during the call. Public availability
-   depends on the independent review in REL-04.
+   keep the conversation visible during the call. Both people need an
+   updated client. Screen sharing is optional.
 
 Run `./watch-coverage --list V018` for these features and the [audit fixes](#fix--v018-reliability).
 Linux v0.1.7 remains the public release. The changes below are in development.
@@ -77,11 +77,9 @@ their full criteria are met.
 | 4. Reading and links · DAY-11, DAY-12 | Render Markdown safely, preserve exact source for copying and open chosen links in the default browser without losing the conversation. |
 | 5. Updates · EXT-08 | Show the installed version, one relevant action at a time and a clear result in Settings. Keep updates limited to Wobbegong. Use system authorization when needed and retain the manual fallback until the native updater works. |
 
-**Separate follow-ups.** Delete the YouTube policy link row from Wobbegong
-(MEDIA-16). Watch Together is the [next build’s first priority](#v018-next-build).
-Clearing stopped shares on both devices (MEDIA-06) and the independent
-call review (REL-04) remain separate checks. The shared UI can improve
-before the full native client and terminal-free updater are ready.
+**Related work.** The [next build](#v018-next-build) includes Watch Together
+and removes the duplicate YouTube links (MEDIA-16). Check that stopped
+shares clear on both devices under MEDIA-06.
 
 ### Active blockers
 
@@ -91,7 +89,6 @@ requests when resolved. Keep device addresses, codes and keys out of this table.
 
 | Task or release | Who | Blocker | What would unblock it |
 | --- | --- | --- | --- |
-| REL-04 MEDIA-20 | Owner | Independent review before enabling public DM calls | Arrange an independent review of direct call session handling under REL-04. Work on the call screen and two-device checks can proceed in a preview build. |
 | FIX-09 | Owner | Make the disposable Windows VM reachable | The guest was unreachable before SSH login. Start it and check its network connection, or authorize a check of the VM host and startup of the Windows guest. The installer check needs no signing credentials. |
 | FIX-09 | Engineering | Run the Windows installer fixture on a Windows runner | Select Windows in the test package workflow on a branch containing the change. The disposable fixture needs no signing credentials. |
 | FIX-10 | Engineering | Check mobile and Home Assistant startup on their target systems | Verify Check passphrase on a phone and interrupt a fresh local installation on a disposable Home Assistant Supervisor host. Retain the existing device and identity checks. |
@@ -102,7 +99,7 @@ requests when resolved. Keep device addresses, codes and keys out of this table.
 | DAY-01 MEDIA-06 | Owner | Two Linux desktops with real screens | Make two Linux test computers available for menu launch, vault reopening and screen capture permission loss. A graphical Ubuntu VM can separately help with Firefox Snap pairing. |
 | NET-07 STORE-13 BETA-03 | Owner | Independent router operators | Arrange willing operators for a private trial across separate storage and power supplies. Include an independent host for setup, backup and upgrade checks. Public recommendations still require the exposure review and load results. |
 | NODE-10 PROD-08 | Owner | Home Assistant and NAS test hosts | Provide a disposable x86-64 Home Assistant OS VM with Supervisor and a test NAS for installation and upgrade checks. State which of Home Assistant and Linux ARM64 should be qualified for release. |
-| PROD-01 PROD-05 | Owner | Independent review and incident owners | Identify the independent security reviewers and who will own signing, security reports and incident response before production. |
+| PROD-05 | Owner | Incident response ownership | Identify who will own signing, security reports and incident response before production. |
 | MOB-02 MOB-03 MOB-07 | Engineering | Live device link verification | Run the ARM64 lab app on a physical Android phone with one pinned test router. Verify two-way messaging, catch-up and revocation without ADB. Check automatic paging, foreground and scheduled delivery, offline reading and reconnection. For MOB-02, repeat on physical GrapheneOS and scan the approval, separate account ID, encrypted updates in 1, 4 and 16 parts, router invitation and revocation. Standard builds still require loopback. |
 | DAY-06 MOB-07 | Engineering | One account on multiple devices | Repeat the 24-hour delivery check on independent physical hosts. Confirm the linked reply before starting the original, then check both desktops for duplicates. Repeat the emulator’s app vault rollback with a full physical phone backup after the owner and contact restart. Verify a physical Linux TPM. The single-disk cold boot without a TPM passed in KVM. |
 
@@ -247,8 +244,8 @@ Four checks remain open in the release view.
   can prepare or reopen a replacement on the configured Wayland desktop.
   It works with device-bound Linux profiles. Replacement enrollment for
   the regular browser account remains open.
-- **REL-04** — Direct calls stay disabled in the public packages until
-  independent review of the new session handling.
+- **REL-04** — The owner approved enabling DM calls in the v0.1.8 build.
+  The v0.1.7 packages do not support them.
 - **MEDIA-06** — Chromium and Firefox cleared channel screen sharing on
   stop, mute and peer leave with simulated capture. Check physical capture
   permission loss and stale frames across devices.
@@ -302,7 +299,7 @@ change approach or report the blocker. Never mark an item complete just for
 writing a plan, passing a library test or publishing a build. Record owner
 decisions on the existing board. The plan breaks down B-01, B-02 and P-01.
 [A-06](ALPHA_TRANSITION_REVIEW.md) covers the original Alpha candidate and
-P-02 covers initial publication. Independent review remains open.
+P-02 covers initial publication. The owner communicates external review decisions.
 The [earlier checklist](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.1/docs/PROJECT_PLAN.md)
 records the recovery and publication history.
 
@@ -440,7 +437,7 @@ browser access behind SSH. Review protocol changes independently.
 - [x] REL-01 [released] Propagate failed directory writes in service.rs. Only acknowledge durable storage after commit. Retry without duplicating a record.
 - [x] REL-02 [released] Bound relay_dht.rs by total and per-writer bytes and counts. Expire, renew and delete records, then reconcile usage at restart.
 - [x] REL-03 [released] Isolate browser sessions in ipc.rs so another loopback port cannot reuse authority. Preserve one-use pairing and revocation.
-- [ ] REL-04 [implemented] Replace fixed-epoch call keys in spaces.rs with fresh authenticated session keys. Retire old keys and obtain independent review.
+- [x] REL-04 Use fresh authenticated sessions for direct calls, retire ended sessions and enable calls in standard builds with owner approval.
 - [x] REL-05 [released] Apply the selected contact verification policy to text, attachments and calls. Show the effective policy before sending.
 - [x] REL-06 [released] Surface mailbox eviction, expiry and pending retries. Only a recipient receipt indicates delivery. Redeliver once after an outage.
 - [x] REL-07 [released] Replace private template substitutions with explicit public package profiles. Match installed help and launcher defaults to each role.
@@ -466,10 +463,11 @@ browser access behind SSH. Review protocol changes independently.
      Preserve the update schedule, vault, role and running services.
   3. Publish the signed packages. Confirm that a user upgrading from
      `0.1.5-1` can reopen Settings, find the button and cancel safely.
-- [ ] REL-22 Check for updates automatically when the UI starts and offer Yes or No.
-  Check once in the background without delaying chat. Use the existing signed
-  update check. Only prompt for a verified version newer than the installed
-  one. Show both versions and ask **Update Wobbegong now?**
+- [x] REL-22 Check for updates automatically when the UI starts and offer Yes or No.
+  Check once after the first unlock on a local Linux desktop using the
+  existing signed update check. Skip offline launches and remote browsers.
+  Only prompt for a verified version newer than the installed one. Show
+  both versions and ask **Update Wobbegong now?**
   **Yes** starts the Wobbegong-only update with system authorization when
   needed. **No** or dismissing the prompt skips this launch. Keep manual
   updates available in Settings. Preserve drafts, calls and update schedules.
@@ -4518,7 +4516,6 @@ keeps the same account through restarts, network changes and updates.
   require signed responses to the current join and rotate per-recipient
   media keys on a change to the [call audience](MEDIA.md#space-call-audience).
   A missed leave expires after 90 seconds without a fresh announcement.
-  This development protocol still needs independent review.
 
 - [x] MEDIA-11 Let users select a screen, application, audio and quality. Offer simultaneous shares, a visible stop button and privacy protection for presentations.
 - [x] MEDIA-12 Search authorized shared collections before contacting a provider. Strip known tracking from links without breaking signatures, offer the original and fetch previews only with permission.
@@ -4547,14 +4544,14 @@ apply to the joined call in the focused client. Any Space member can join
 a voice channel. Under local audio backlog, the sender skips pictures
 before encoding. Transport congestion control remains under MEDIA-05.
 
-- [ ] MEDIA-16 Delete the **YouTube Terms** and **Google Privacy Policy** links from Wobbegong’s UI.
+- [x] MEDIA-16 Delete the **YouTube Terms** and **Google Privacy Policy** links from Wobbegong’s UI.
   Remove the entire row from the video dialog and inline player. Check that
   no empty space remains on desktop or mobile. Do not move the links to
   Settings or the first-use prompt. Keep the short notice about contacting
   YouTube and leave the official player’s own controls untouched. Check the
   [YouTube developer policies](https://developers.google.com/youtube/terms/developer-policies)
   before release.
-- [ ] MEDIA-17 Watch Together on shared YouTube videos in DMs and Space channels.
+- [x] MEDIA-17 Watch Together on shared YouTube videos in DMs and Space channels.
   Put **Watch Together** beside the shared link. Let the sender start a
   session and others join it inline without finding separate player menus.
   Limit participation to the conversation’s members.
@@ -4568,7 +4565,7 @@ before encoding. Transport congestion control remains under MEDIA-05.
   and **Copy link** if embedding is unavailable.
 - [ ] MEDIA-18 [implemented] Offer Low, Medium, High and Paranoid in Settings. Apply the selected level to previews in DMs, Spaces, threads and search without changing the layout.
 - [ ] MEDIA-19 [implemented] Enforce High with authorized Wobbegong copies only and Paranoid with a per-item tap. Confirm that a cache miss, retry or watch party cannot bypass those choices.
-- [ ] MEDIA-20 Make voice calls work directly in DMs with a compact call bar on desktop and phones.
+- [x] MEDIA-20 Make voice calls work directly in DMs with a compact call bar on desktop and phones.
   1. Start with **Voice call** in the DM header. Show the caller’s name
      and **Answer** or **Decline** to the recipient. Respect blocks and
      contact verification. Voice needs no camera or screen permissions.
@@ -4579,8 +4576,8 @@ before encoding. Transport congestion control remains under MEDIA-05.
   3. On two devices, confirm two-way audio, decline, mute, reconnect and
      hangup. Check that reconnecting never unmutes the microphone and
      ending the call stops capture and clears the call bar on both devices.
-  4. Enable calls in public packages once REL-04 passes. Until then, make
-     the unavailable state clear before asking for microphone permission.
+  4. Include direct calls in normal builds. When an older host does not
+     support them, explain that an update is needed before requesting the microphone.
 
 ### Four embed privacy levels
 

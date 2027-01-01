@@ -54,6 +54,23 @@
     </div>
   </header>
 
+  <section id="startup-update" class="inline-row hidden" aria-labelledby="startup-update-title">
+    <div role="status">
+      <strong id="startup-update-title">Update Wobbegong now?</strong>
+      <span id="startup-update-versions"></span>
+    </div>
+    <button type="button" class="btn btn-primary" id="startup-update-yes">Yes</button>
+    <button type="button" class="btn btn-secondary" id="startup-update-no">No</button>
+  </section>
+
+  <section id="dm-incoming-call" class="hidden" aria-label="Incoming voice call">
+    <span role="status">Voice call from <bdi id="dm-caller-name"></bdi></span>
+    <button type="button" id="btn-dm-answer" class="btn btn-emerald">Answer</button>
+    <button type="button" id="btn-dm-decline" class="btn btn-secondary">Decline</button>
+  </section>
+
+  <div id="dm-call-slot"></div>
+
   <!-- Primary 4-Column Discord-by-Signal Workspace -->
   <div id="workspace-grid" class="workspace-grid" data-phone-pane="list">
     <!-- Column 1: Space Icon Rail -->
@@ -751,6 +768,7 @@
                   Encrypted Call Room: <code id="call-room-id">lobby</code>
                 </div>
                 <div id="call-destination"></div>
+                <div id="call-direct-status" role="status" class="hidden"></div>
                 <details id="call-audience-details" class="hidden">
                   <summary><span id="call-audience" role="status"></span></summary>
                   <p>Updated apps share new audio and pictures only with people listed as joined on the sender’s device.
@@ -758,9 +776,6 @@
                     a frame or recall a recording. Everyone needs an updated app for Space calls.</p>
                 </details>
                 <div id="call-voice-priority" class="hidden">Voice first · reducing video while audio catches up</div>
-                <div id="call-telemetry" class="call-telemetry">
-                  Idle · XChaCha20-Poly1305 E2EE Frames · TX 0 audio / 0 screen · RX 0 audio / 0 screen
-                </div>
               </div>
             </div>
 
@@ -772,14 +787,18 @@
                 </select>
               </label>
               <input type="text" id="call-custom-room-input" class="field-input field-input-sm" placeholder="Room ID..." aria-label="Encrypted Call Room ID">
-              <button type="button" id="btn-call-refresh" class="btn btn-xs btn-secondary" title="Refresh Active Calls">Sync</button>
               <button type="button" id="btn-call-join" class="btn btn-xs btn-emerald">Join Call</button>
-              <button type="button" id="btn-call-leave" class="btn btn-xs btn-danger hidden">Leave</button>
-              <button type="button" id="btn-call-push-to-talk" class="btn btn-xs btn-secondary" title="Hold with a pointer or Space. Release to stop the microphone." disabled>Hold to talk</button>
               <button type="button" id="btn-call-audio-toggle" class="btn btn-xs btn-secondary" disabled>Unmute microphone</button>
-              <button type="button" id="btn-call-deafen-toggle" class="btn btn-xs btn-secondary" aria-pressed="false" disabled>Deafen</button>
-              <button type="button" id="btn-call-camera-toggle" class="btn btn-xs btn-secondary" aria-pressed="false" disabled>Start camera</button>
-              <button type="button" id="btn-call-send-test-frame" class="btn btn-xs btn-primary" disabled title="Transmit Encrypted Test Screen Frame">Send Test Frame</button>
+              <button type="button" id="btn-call-leave" class="btn btn-xs btn-danger hidden">Leave</button>
+              <button type="button" id="btn-call-more" class="btn btn-xs btn-secondary hidden" aria-expanded="false"
+                      aria-controls="call-extra-actions call-transmit-controls call-presentation call-sidebar call-telemetry">More</button>
+              <div id="call-extra-actions">
+                <button type="button" id="btn-call-push-to-talk" class="btn btn-xs btn-secondary" title="Hold with a pointer or Space. Release to stop the microphone." disabled>Hold to talk</button>
+                <button type="button" id="btn-call-deafen-toggle" class="btn btn-xs btn-secondary" aria-pressed="false" disabled>Deafen</button>
+                <button type="button" id="btn-call-camera-toggle" class="btn btn-xs btn-secondary" aria-pressed="false" disabled>Start camera</button>
+                <button type="button" id="btn-call-refresh" class="btn btn-xs btn-secondary" title="Refresh Active Calls">Sync</button>
+                <button type="button" id="btn-call-send-test-frame" class="btn btn-xs btn-primary" disabled title="Transmit Encrypted Test Screen Frame">Send Test Frame</button>
+              </div>
             </div>
           </div>
 
@@ -835,7 +854,7 @@
             <p id="call-mode-help">In <strong>Hold to talk only</strong> mode, tab audio is off. <strong>Listen only</strong> stops all outgoing audio, camera and screen sharing. Wobbegong remembers each channel’s settings until the vault locks. Your microphone never unmutes automatically.</p>
             <p id="call-key-help">Shortcuts work only with the call deck open in the focused window, outside text fields and dialogs. The mute key only mutes. Wobbegong cannot detect conflicts with system or game shortcuts.</p>
           </details>
-          <div class="call-presentation" role="group" aria-label="Screen sharing">
+          <div id="call-presentation" class="call-presentation" role="group" aria-label="Screen sharing">
             <label for="call-screen-quality" class="field-label">Screen quality</label>
             <select id="call-screen-quality" class="field-input field-input-sm">
               <option value="standard" selected>Standard · 640 × 320 · up to 3 fps</option>
@@ -852,7 +871,7 @@
               Windows and full screens share video only.</p>
           </div>
           <div id="call-deck-body" class="call-deck-body">
-            <div class="call-sidebar-col">
+            <div id="call-sidebar" class="call-sidebar-col">
               <div class="call-meter-wrap">
                 <span class="call-meter-label">Encrypted Audio Level</span>
                 <div class="call-meter-track">
@@ -897,6 +916,7 @@
                 <summary>Other active rooms</summary>
                 <div id="call-room-list" class="call-participants"></div>
               </details>
+              <div id="call-telemetry" class="call-telemetry"></div>
             </div>
 
             <div id="screen-share-panel" class="call-canvas-wrap hidden">
@@ -920,6 +940,8 @@
             </figure>
           </div>
         </section>
+
+        <div id="youtube-inline"></div>
 
         <!-- Timeline -->
         <div id="dm-history-controls" class="inline-row dm-history-controls hidden">
@@ -2588,10 +2610,11 @@
         <button type="button" class="modal-close" data-close-modal aria-label="Close YouTube video">×</button>
       </div>
       <div class="modal-body stack-form">
-        <p>Opening or loading the video contacts YouTube. YouTube can receive your network address, device, player origin and playback activity and may show ads.</p>
+        <p id="youtube-session-note" class="hidden"></p>
+        <p class="youtube-disclosure">Opening or loading this video shares your IP address, device, player origin and playback activity with YouTube. You may see ads.</p>
         <div id="youtube-eligibility" class="hidden">
-          <p class="muted-note">Checking eligibility sends the video ID to YouTube and uses this installation’s API quota. Wobbegong keeps the result in memory for the request. The player streams directly from YouTube.</p>
-          <button type="button" id="btn-check-youtube" class="btn btn-sm btn-secondary">Check player eligibility</button>
+          <p class="muted-note">Checking sends the video ID to YouTube and uses this installation’s API quota. The video streams directly from YouTube.</p>
+          <button type="button" id="btn-check-youtube" class="btn btn-sm btn-primary">Check player eligibility</button>
           <p id="youtube-eligibility-status" role="status"></p>
         </div>
         <div id="youtube-player-view" class="hidden"></div>
@@ -2608,12 +2631,8 @@
         <p id="youtube-leaving" class="muted-note hidden">Opening your browser locks Wobbegong and clears drafts. Save your work first.</p>
         <div class="inline-row">
           <button type="button" id="btn-stop-youtube" class="btn btn-secondary hidden">Unload player</button>
-          <button type="button" id="btn-open-youtube" class="btn btn-primary">Open in browser</button>
+          <button type="button" id="btn-open-youtube" class="btn btn-secondary">Open in browser</button>
           <button type="button" id="btn-copy-youtube" class="btn btn-secondary">Copy link</button>
-        </div>
-        <div class="inline-row">
-          <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener noreferrer">YouTube Terms</a>
-          <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Google Privacy Policy</a>
         </div>
         <label id="youtube-player-preference" class="hidden"><input id="youtube-player-disabled" type="checkbox"> Disable YouTube integration on this device</label>
       </div>
