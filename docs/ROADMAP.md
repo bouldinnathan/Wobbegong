@@ -333,7 +333,7 @@ video replay, and searchable personal Discord channel archives are available
 on the development branches. Milestone acceptance remains open.
 
 Direct messages support [encrypted voice notes](MEDIA.md#voice-notes) with
-local recording and review before attaching. In the development build,
+local recording and review before attaching. In Linux v0.1.8,
 [Voice call](../clients/wobbegong-secure/README.md#voice-calls-in-dms)
 starts a one-to-one call from the DM header. The compact call bar keeps
 the conversation visible and puts device and sharing options under **More**.
@@ -631,7 +631,8 @@ uses its already opened copy. Short-lived signals travel through the encrypted
 DM session and are checked against the same message and attachment.
 
 For a YouTube link in a DM or Space channel, choose **Watch Together** on
-the message. Each viewer chooses whether to load the official player.
+the message. Each desktop needs a [YouTube eligibility check](MEDIA.md#hosted-media-provider-adapters).
+Each viewer chooses whether to load the official player.
 The sender hosts and other viewers follow. Wobbegong synchronizes playback
 state and timing for that video. Each viewer gets their own stream from YouTube.
 [Hosted watch party instructions](MEDIA.md#watch-parties)

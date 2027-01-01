@@ -17,7 +17,7 @@ doesn't contact a remote, change task counts or establish release readiness.
 In a source archive or without a local `dev` branch, use `--once` instead.
 
 Use `./watch-coverage --list PRIORITY` for Watch Together, the startup
-update prompt and DM voice calls. The [v0.1.8 checklist](PROJECT_PLAN.md#v018-next-build)
+update prompt and DM voice calls. The [v0.1.8 checklist](PROJECT_PLAN.md#linux-v018-release)
 in `./watch-coverage --list V018` also includes ten groups of reliability
 fixes covering twenty review findings. A fix can be implemented
 while its Windows, Android or Home Assistant check is still open.

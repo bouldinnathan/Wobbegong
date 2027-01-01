@@ -5,8 +5,9 @@ installed Linux client, invite one friend, talk in both directions, close
 the app and resume the same conversation. Send one message while the other
 person is offline. It should arrive once and stay visible after restart.
 
-[Linux v0.1.7](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.7)
-opens in Simple view. Choose the gear for **Settings → Update**.
+[Linux v0.1.8](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.8)
+opens in Simple view. Run `wobbegong` to reconnect to approved routers after
+unlock. Choose the gear for **Settings → Update**.
 On an earlier system package, [update Wobbegong once](../README.md#updates)
 and reopen the desktop. Start on a trusted LAN
 or VPN. Keep the browser interface on loopback. Use a known relay and
@@ -25,22 +26,23 @@ and `./watch_coverage --plan` for this file. Mark a verified
 result with `./watch_coverage --check DAY-01`. See the
 [tracker guide](PROJECT_TRACKER.md) for implementation, publication and blockers.
 
-### v0.1.8 next build
+### Linux v0.1.8 release
 
-Run `./watch-coverage --list PRIORITY` for the features targeting this build.
+Run `./watch-coverage --list PRIORITY` for the three features in this release.
 
 1. **Watch Together (MEDIA-17).** Start or join synchronized YouTube playback
-   directly from a shared link in a DM or Space channel.
-2. **Startup update prompt (REL-22).** Check automatically when the UI starts.
-   If a newer version is available, ask whether to update Wobbegong.
+   directly from a shared link in a DM or Space channel. Each desktop needs
+   [YouTube eligibility checks](MEDIA.md#hosted-media-provider-adapters).
+2. **Startup update prompt (REL-22).** The local Linux desktop checks after
+   unlock and asks whether to install a newer signed Wobbegong release.
 3. **DM voice calls (MEDIA-20).** Call a contact directly from chat and
    keep the conversation visible during the call. Both people need an
    updated client. Screen sharing is optional.
 
 Run `./watch-coverage --list V018` for these features and the [audit fixes](#fix--v018-reliability).
-Linux v0.1.7 remains the public release. The changes below are in development.
-The daily notice expiry check runs once the workflow reaches the default branch.
-The current native and portable notices expire on 31 January 2027 at 12:29 UTC.
+The signed Linux package is `0.1.8-1`. Both the native and portable update
+notices expire on 31 January 2027 at 15:16 UTC. [Renew or replace them](../packaging/wobbegong-secure-linux/RELEASE.md)
+before then. Windows, Android and Home Assistant checks remain open.
 
 ### v0.1.7 UI update
 
@@ -77,7 +79,7 @@ their full criteria are met.
 | 4. Reading and links · DAY-11, DAY-12 | Render Markdown safely, preserve exact source for copying and open chosen links in the default browser without losing the conversation. |
 | 5. Updates · EXT-08 | Show the installed version, one relevant action at a time and a clear result in Settings. Keep updates limited to Wobbegong. Use system authorization when needed and retain the manual fallback until the native updater works. |
 
-**Related work.** The [next build](#v018-next-build) includes Watch Together
+**Related work.** [Linux v0.1.8](#linux-v018-release) includes Watch Together
 and removes the duplicate YouTube links (MEDIA-16). Check that stopped
 shares clear on both devices under MEDIA-06.
 
@@ -282,8 +284,8 @@ verified work in this plan, never elapsed effort or security assurance.
 | DAILY | Daily usability | REL-21 DAY-01 DAY-09 DAY-13 DAY-02 DAY-03 REL-05 DAY-04 DAY-11 DAY-12 REL-06 NET-11 DAY-05 MOB-02 MOB-07 DAY-06 REL-03 |
 | UI | Layout and privacy | EXT-08 DAY-13 MEDIA-18 MEDIA-19 EXT-12 |
 | V017 | v0.1.7 UI priorities | UI DAY-11 DAY-12 |
-| PRIORITY | Next build priorities | MEDIA-17 REL-22 MEDIA-20 |
-| V018 | v0.1.8 next build | PRIORITY FIX |
+| PRIORITY | v0.1.8 features | MEDIA-17 REL-22 MEDIA-20 |
+| V018 | Linux v0.1.8 release | PRIORITY FIX |
 | RELEASE | Linux release v0.1.2 | DAY-01 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 REL-01 REL-02 REL-04 REL-09 REL-17 NET-02 NET-08 DAY-07 DAY-08 MEDIA-06 REL-16 REL-19 |
 | NETWORK | Networking | ROUTING NET |
 | MOBILE | Android app and GrapheneOS testing | MOB-07 MOB-02 DAY-13 MOB |
@@ -308,14 +310,14 @@ records the recovery and publication history.
 These groups follow the numbered review. Verification covers the stated
 regressions. Live release and physical-device qualification remain separate.
 
-- [x] FIX-01 Keep channel titles, contents and recipients together on failed switches. Preserve scroll position and signal new posts below the screen. (#1, #13)
-- [x] FIX-02 Preserve unreadable queued messages, skip blocked deliveries and prevent overlapping sends and retries. (#2, #7, #8)
-- [x] FIX-03 Catch up missed Wobbegong-only updates. Distinguish local failures from download and signature problems. (#3, #11)
-- [x] FIX-04 Resume a stopped offline save when queued again, keeping its saved bytes. (#4)
-- [x] FIX-05 Explain return forwarding and upstream approval at router setup. Keep disk cleanup off the live sender lock and report empty restored queues. (#5, #9, #10)
-- [x] FIX-06 Wait until a DM enters the visible timeline before marking it read. Preserve private reads. (#6)
-- [x] FIX-07 Drop obsolete link previews after edits and keep balanced parentheses in links. (#12, #16)
-- [x] FIX-08 Keep Discord save failures visible during searches and skip malformed channel descriptions without admitting DMs. (#14, #15)
+- [x] FIX-01 [released] Keep channel titles, contents and recipients together on failed switches. Preserve scroll position and signal new posts below the screen. (#1, #13)
+- [x] FIX-02 [released] Preserve unreadable queued messages, skip blocked deliveries and prevent overlapping sends and retries. (#2, #7, #8)
+- [x] FIX-03 [released] Catch up missed Wobbegong-only updates. Distinguish local failures from download and signature problems. (#3, #11)
+- [x] FIX-04 [released] Resume a stopped offline save when queued again, keeping its saved bytes. (#4)
+- [x] FIX-05 [released] Explain return forwarding and upstream approval at router setup. Keep disk cleanup off the live sender lock and report empty restored queues. (#5, #9, #10)
+- [x] FIX-06 [released] Wait until a DM enters the visible timeline before marking it read. Preserve private reads. (#6)
+- [x] FIX-07 [released] Drop obsolete link previews after edits and keep balanced parentheses in links. (#12, #16)
+- [x] FIX-08 [released] Keep Discord save failures visible during searches and skip malformed channel descriptions without admitting DMs. (#14, #15)
 - [ ] FIX-09 [implemented] Validate manual native storage checks and run the disposable Windows installer fixture on public builds. (#17, #18)
 - [ ] FIX-10 [implemented] Reveal the Android passphrase check and safely retry an interrupted local Home Assistant setup. (#19, #20)
 
@@ -437,7 +439,7 @@ browser access behind SSH. Review protocol changes independently.
 - [x] REL-01 [released] Propagate failed directory writes in service.rs. Only acknowledge durable storage after commit. Retry without duplicating a record.
 - [x] REL-02 [released] Bound relay_dht.rs by total and per-writer bytes and counts. Expire, renew and delete records, then reconcile usage at restart.
 - [x] REL-03 [released] Isolate browser sessions in ipc.rs so another loopback port cannot reuse authority. Preserve one-use pairing and revocation.
-- [x] REL-04 Use fresh authenticated sessions for direct calls, retire ended sessions and enable calls in standard builds with owner approval.
+- [x] REL-04 [released] Use fresh authenticated sessions for direct calls, retire ended sessions and enable calls in standard builds with owner approval.
 - [x] REL-05 [released] Apply the selected contact verification policy to text, attachments and calls. Show the effective policy before sending.
 - [x] REL-06 [released] Surface mailbox eviction, expiry and pending retries. Only a recipient receipt indicates delivery. Redeliver once after an outage.
 - [x] REL-07 [released] Replace private template substitutions with explicit public package profiles. Match installed help and launcher defaults to each role.
@@ -463,7 +465,7 @@ browser access behind SSH. Review protocol changes independently.
      Preserve the update schedule, vault, role and running services.
   3. Publish the signed packages. Confirm that a user upgrading from
      `0.1.5-1` can reopen Settings, find the button and cancel safely.
-- [x] REL-22 Check for updates automatically when the UI starts and offer Yes or No.
+- [x] REL-22 [released] Check for updates automatically when the UI starts and offer Yes or No.
   Check once after the first unlock on a local Linux desktop using the
   existing signed update check. Skip offline launches and remote browsers.
   Only prompt for a verified version newer than the installed one. Show
@@ -4544,14 +4546,14 @@ apply to the joined call in the focused client. Any Space member can join
 a voice channel. Under local audio backlog, the sender skips pictures
 before encoding. Transport congestion control remains under MEDIA-05.
 
-- [x] MEDIA-16 Delete the **YouTube Terms** and **Google Privacy Policy** links from Wobbegong’s UI.
+- [x] MEDIA-16 [released] Delete the **YouTube Terms** and **Google Privacy Policy** links from Wobbegong’s UI.
   Remove the entire row from the video dialog and inline player. Check that
   no empty space remains on desktop or mobile. Do not move the links to
   Settings or the first-use prompt. Keep the short notice about contacting
   YouTube and leave the official player’s own controls untouched. Check the
   [YouTube developer policies](https://developers.google.com/youtube/terms/developer-policies)
   before release.
-- [x] MEDIA-17 Watch Together on shared YouTube videos in DMs and Space channels.
+- [x] MEDIA-17 [released] Watch Together on shared YouTube videos in DMs and Space channels.
   Put **Watch Together** beside the shared link. Let the sender start a
   session and others join it inline without finding separate player menus.
   Limit participation to the conversation’s members.
@@ -4565,7 +4567,7 @@ before encoding. Transport congestion control remains under MEDIA-05.
   and **Copy link** if embedding is unavailable.
 - [ ] MEDIA-18 [implemented] Offer Low, Medium, High and Paranoid in Settings. Apply the selected level to previews in DMs, Spaces, threads and search without changing the layout.
 - [ ] MEDIA-19 [implemented] Enforce High with authorized Wobbegong copies only and Paranoid with a per-item tap. Confirm that a cache miss, retry or watch party cannot bypass those choices.
-- [x] MEDIA-20 Make voice calls work directly in DMs with a compact call bar on desktop and phones.
+- [x] MEDIA-20 [released] Make voice calls work directly in DMs with a compact call bar on desktop and phones.
   1. Start with **Voice call** in the DM header. Show the caller’s name
      and **Answer** or **Decline** to the recipient. Respect blocks and
      contact verification. Voice needs no camera or screen permissions.

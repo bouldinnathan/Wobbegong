@@ -6,22 +6,24 @@ and make every deliberate disclosure visible and scoped. Encryption is not
 anonymity: IP addresses, account identifiers, timing, traffic volume, packet
 size, service relationships, and endpoint behavior can still be identifying.
 
-## Development build
+<a id="development-build"></a>
 
-The following changes apply to v0.1.8 development builds.
+## Desktop privacy
 
 - **Updates.** On recognized Linux packages and stable portable installs,
   the desktop checks for a signed update once after the first unlock per
   launch unless you chose **Open offline**. GitHub sees the request's IP
-  address and timing. **No** dismisses
-  the prompt for this launch. It does not change scheduled updates.
+  address and timing. **Yes** opens the Wobbegong-only updater or manual
+  instructions. **No** dismisses the prompt for this launch. Neither
+  choice changes scheduled updates.
   A manually paired browser cannot start an installation on the host.
 - **DM calls.** Choosing **Voice call** or **Answer** requests microphone
   access in standard voice mode. Camera and screen sharing each require
   separate actions. **Mute** stops microphone capture. Reconnecting leaves
   the microphone muted.
-- **Watch Together.** On a YouTube link in a DM or Space channel, each
-  viewer chooses whether to load the official player. YouTube receives
+- **Watch Together.** Each desktop needs a [configured eligibility check](MEDIA.md#hosted-media-provider-adapters).
+  On a YouTube link in a DM or Space channel, each viewer chooses whether
+  to load the official player. YouTube receives
   player requests from each viewer. The conversation carries playback
   timing and controls. Wobbegong does not store or relay the YouTube stream.
 
@@ -30,11 +32,12 @@ The following changes apply to v0.1.8 development builds.
 
 <a id="what-linux-v015-ships"></a>
 <a id="what-linux-v016-ships"></a>
+<a id="what-linux-v017-ships"></a>
 
-## What Linux v0.1.7 ships
+## What Linux v0.1.8 ships
 
-The [experimental Linux release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.7)
-uses revision `0.1.7-1` from [`48c9cbbfa04f`](https://github.com/bouldinnathan/Wobbegong/commit/48c9cbbfa04fd84128fa88fcf244d8ad31f5ff3f)
+The [experimental Linux release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.8)
+uses revision `0.1.8-1` from [`db497d13d091`](https://github.com/bouldinnathan/Wobbegong/commit/db497d13d0910f08d5100a5a847650f74cc408ef)
 for signed native packages and the portable desktop. Use a trusted LAN or
 VPN and non-sensitive conversations.
 
@@ -43,7 +46,7 @@ VPN and non-sensitive conversations.
 | Browser access | Pairing uses a one-use ticket or code, an HTTP-only cookie and a second credential scoped to the tab's origin. Session storage must be available. A fresh tab may require pairing again. Keep the UI on loopback. |
 | [Linked devices](#linked-device-preview) | An optional link gives a fresh profile its own device key. Contacts, text history and inbox access require separate choices. Keep the original vault for recovery. |
 | Routing | Desktop and headless clients reconnect to approved routers after unlock. Automatic mode can look for nearby routers on UDP 19410. A host without a port uses TCP 19410. Check the first fingerprint independently. Routers see peer addresses, timing and traffic sizes. Keep listeners on trusted networks. |
-| Contact verification | Compare safety codes separately. The default lets you send to unverified contacts with a warning. Requiring verified contacts blocks new outgoing DMs and attachments to unverified contacts. Changing this setting does not recall a message already submitted. Direct calls are disabled in the packages. |
+| Contact verification | Compare safety codes separately. The default lets you send to unverified contacts with a warning. Requiring verified contacts blocks new outgoing DMs, attachments and calls to unverified contacts. Changing this setting does not recall a message already submitted. Sharing a camera in a DM requires mutual verification. |
 | Delivery | **Stored remotely** means a router reported saving encrypted mail. Only a recipient receipt confirms delivery. The router can evict old frames at 512 per destination, 1,024 destinations or 64 MiB overall. After 30 days without an enqueue to a destination, the entire idle queue expires. A busy queue has no individual 30-day deadline. |
 | Directory | A relay limits descriptors and signed values to 16,384 rows and 64 MiB of encoded payload, with 1,024 rows and 4 MiB per owner or writer key. Empty registrations last one hour. New signed writes renew a 30-day lease. Identical retries do not renew it. Existing entries get 30 days on migration. Database overhead is separate. |
 | Disk use | The client defaults to 256 MiB of encrypted attachment blocks. The managed router defaults to 64 MiB of blocks with 24-hour retention for new copies. Text, directory data, mailboxes, temporary files and database overhead use additional space. Removing a local copy leaves independently stored copies intact. |
@@ -51,7 +54,7 @@ VPN and non-sensitive conversations.
 | Queued saves | Choosing **Queue offline save** lets encrypted parts persist on this device through a lock or restart. The encrypted vault holds the message reference and progress. Unlocking resumes requests for missing parts. Cancelling removes unfinished parts for that job. Completed copies require separate removal. |
 | Local deletion | [DM timers](#local-dm-timers) start off. When enabled, they can delete unread and unsent messages from this vault across paired browsers. Copies on other devices, routers or backups may remain. |
 | Recovery | Restart locks the vault. Keep the original vault files and passphrase. A stopped-vault snapshot can be checked, but the app has no snapshot restore command or operator password reset. |
-| Updates | In **Settings → Update**, only **Check for updates** requests a signed status check. Opening the panel makes no network request. Installing requires separate confirmation. Online update checks reveal the requesting IP and timing to the distribution service. Signed update restrictions can persist in the Linux user's installer state outside the chat vault. A portable installation can also leave browser data on the host. |
+| Updates | In addition to the [startup check](#desktop-privacy), **Settings → Update → Check for updates** requests a signed status check. Installing requires separate confirmation. Signed update restrictions can persist in the Linux user's installer state outside the chat vault. A portable installation can also leave browser data on the host. |
 
 See the [media guide](MEDIA.md) and [Linux instructions](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md).
 The Android trial is internal. There is no public APK. The longer-term
@@ -61,7 +64,7 @@ The Android trial is internal. There is no public APK. The longer-term
 
 ## Preview privacy
 
-On Linux v0.1.7, open **Settings → Privacy → Preview privacy**.
+On Linux, open **Settings → Privacy → Preview privacy**.
 Choose a level and select **Save and apply**. The level
 controls message previews independently of the Simple or Advanced view.
 No website starts approved.
@@ -287,7 +290,7 @@ router's approval in place. A backup may contain a copy of the key.
 
 ## Browser layout
 
-In v0.1.7, open **Settings → View**. New profiles start in
+Open **Settings → View**. New profiles start in
 **Simple** with the desktop Inspector closed. An explicit choice of
 **Advanced** stays in place. Use **••• → Inspector** in a conversation
 to see threads, members or security. Advanced starts with technical details

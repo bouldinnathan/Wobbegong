@@ -1,8 +1,8 @@
 # Public limitations
 
 **Use Wobbegong for non-sensitive trials with people you know.** The
-[public Linux v0.1.7 release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.7)
-supports encrypted direct messages (DMs).
+[public Linux v0.1.8 release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.8)
+supports encrypted direct messages (DMs) and voice calls.
 Keep another way to reach your contact and keep original files elsewhere.
 
 1. [Install the desktop client](../README.md) on x86-64 Ubuntu 24.04 or 26.04,
@@ -14,7 +14,7 @@ Keep another way to reach your contact and keep original files elsewhere.
    disables discovery.
 3. Invite a friend and compare contact safety codes separately. The default
    allows sending after a warning. Enable **Require verified contacts** to
-   block new outgoing DMs and attachments until you verify.
+   block new outgoing DMs, attachments and calls until you verify.
 4. **Keep your vault files and passphrase.** You need both after restart.
    There is no operator reset. The separate native recovery tools cannot
    restore a browser account on a replacement device.
@@ -23,7 +23,8 @@ Keep another way to reach your contact and keep original files elsewhere.
 
 | Build | Distribution and evidence |
 | --- | --- |
-| [Public Linux v0.1.7](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.7) · `0.1.7-1` · [`48c9cbbfa04f`](https://github.com/bouldinnathan/Wobbegong/commit/48c9cbbfa04fd84128fa88fcf244d8ad31f5ff3f) | Signed APT and pacman packages and a signed portable desktop. Includes Simple view, Settings, customizable preview privacy and Wobbegong-only updates. |
+| [Public Linux v0.1.8](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.8) · `0.1.8-1` · [`db497d13d091`](https://github.com/bouldinnathan/Wobbegong/commit/db497d13d0910f08d5100a5a847650f74cc408ef) | Signed APT and pacman packages and a signed portable desktop. Includes DM voice calls, Watch Together and startup update prompts. Run `wobbegong` to reconnect to approved routers after unlock. |
+| [Previous Linux v0.1.7](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.7) · `0.1.7-1` · [`48c9cbbfa04f`](https://github.com/bouldinnathan/Wobbegong/commit/48c9cbbfa04fd84128fa88fcf244d8ad31f5ff3f) | Introduced Simple view, Settings and customizable preview privacy. Direct calls were disabled. |
 | [Previous Linux v0.1.6](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.6) · `0.1.6-1` · [`2827b6c86f3a`](https://github.com/bouldinnathan/Wobbegong/commit/2827b6c86f3ae8da3f9902d93664b23c9a2f0e35) | Introduced the Wobbegong-only Update action and collapsible long messages. |
 | [Previous Linux v0.1.5](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.5) · `0.1.5-1` · [`e52bd96a292b`](https://github.com/bouldinnathan/Wobbegong/commit/e52bd96a292b6d36709d26dd60c83dcd2a951f6d) | Signed APT and pacman packages and a signed portable desktop. Includes an opt-in linked-device preview. Earlier guest results cover their respective builds only. |
 | [Previous Linux v0.1.4](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.4) · `0.1.4-3` · `100fcc32a20d` | Shipped restricted device profiles, router linking, local `wbg doctor` checks and contact blocking. See the [v0.1.4 package checks](PROJECT_PLAN.md#linux-v014-release). |
@@ -59,8 +60,10 @@ Keep another way to reach your contact and keep original files elsewhere.
   nearby discovery. There is no default public router list.
   [Public exposure](ROUTER_LINKS.md#public-exposure-review) awaits
   independent operators and sustained-load evidence.
-- [Scheduled package updates](../README.md#updates) are optional. Arch and Manjaro
-  upgrade the whole system. Restart running programs to use new binaries.
+- [Scheduled package updates](../README.md#updates) are optional and separate
+  from the [startup prompt](../clients/wobbegong-secure/README.md#update-wobbegong).
+  An existing full-system schedule stays in effect until you change it.
+  Restart running programs to use new binaries.
   The [portable desktop](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#portable-desktop)
   requires manual updates in the same directory.
   Successful guest upgrades do not establish safe rollback after failure.
@@ -84,7 +87,7 @@ Keep another way to reach your contact and keep original files elsewhere.
 - Recipients and compromised devices can copy plaintext. Routers and
   providers may observe addresses, timing, sizes and relationships.
   Deletion cannot guarantee erasure from other devices, backups or
-  legally retained copies. See [release privacy limits](PRIVACY.md#what-linux-v017-ships).
+  legally retained copies. See [release privacy limits](PRIVACY.md#what-linux-v018-ships).
 - The plaintext local prototype and experimental native messaging
   components are separate from the encrypted Linux client. Their tests
   cannot establish the released client's confidentiality or authorize a
@@ -116,14 +119,16 @@ Keep another way to reach your contact and keep original files elsewhere.
   can buffer locally during playback. Saving a full encrypted copy is
   optional. Queued saves can leave partial data through a restart.
   Repair needs a surviving, authorized source.
-- YouTube opens externally by default. A configured official player needs
-  consent and eligibility checks. YouTube sees the request and controls ads
+- YouTube opens externally by default. For [Watch Together](MEDIA.md#watch-parties)
+  on a YouTube link, each desktop needs a [YouTube Data API key](MEDIA.md#hosted-media-provider-adapters)
+  and each viewer must choose to load the player. YouTube sees the request and controls ads
   and availability. Wobbegong does not archive the stream.
 - [Discord import](IMPORTS.md) covers selected server channels in authorized
   exports. It excludes private chats and cannot reconstruct missing history
   or keep a live server synchronized.
-- Linux v0.1.7 has no direct calls. Both people need an updated development
-  build to use [voice calls in DMs](../clients/wobbegong-secure/README.md#voice-calls-in-dms).
+- Both people need a compatible client such as Linux v0.1.8 to use
+  [voice calls in DMs](../clients/wobbegong-secure/README.md#voice-calls-in-dms).
+  Voice works without screen sharing or a camera.
   [Voice channel controls](../clients/wobbegong-secure/README.md#voice-channels-and-gaming-shortcuts)
   apply to your device. Older builds share the Space key with every member.
   On updated clients, [Space call media](MEDIA.md#space-call-audience)

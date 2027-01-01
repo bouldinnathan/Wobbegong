@@ -3,14 +3,15 @@
 Experimental end-to-end encrypted desktop/web client wired to a local `wbgd`
 (`crates/wbg-daemon`) endpoint over numeric IPv4 loopback
 (`127.0.0.1:<port>`). Use non-sensitive conversations for testing.
-Ordinary daemon builds also limit overlay binds and peer connections to
-`127.0.0.1`. Cross-VM development on disposable guests requires an explicit
-`wbg-daemon` build with `--features experimental-remote`; that build is not
-admitted for human or production use.
+Run `wobbegong` on Linux. After unlock, the desktop reconnects to approved
+routers. For a new router, enter the host in **Settings → Connections** and
+compare its fingerprint with the operator before trusting it. The default
+port is TCP 19410. Run `wobbegong --offline` to skip discovery, automatic
+connections and the startup update check.
 
 ## Find your way around chat
 
-The [Linux v0.1.7 desktop](../../README.md) opens
+The [Linux v0.1.8 desktop](../../README.md) opens
 in **Simple** unless you already chose a view. The gear opens **Settings**.
 Change **View** to **Advanced** to see more technical information. Your
 preview privacy level stays the same.
@@ -25,9 +26,11 @@ preview privacy level stays the same.
 | Manage linked devices, check a passphrase or disconnect a browser | Open **Settings → Account**. Older instructions call this panel **Account and Vault**. |
 | Manage routers or review failed sends | Open **Settings → Connections** or **Settings → Advanced → Pending delivery**. |
 
-The v0.1.8 development build also offers [voice calls in DMs](#voice-calls-in-dms)
-and [Watch Together](../../docs/MEDIA.md#watch-parties) beside shared YouTube
-links in DMs and Space channels.
+Use [Voice call](#voice-calls-in-dms) in the DM header or
+[Watch Together](../../docs/MEDIA.md#watch-parties) beside a shared YouTube
+link in a DM or Space channel. Each participating desktop needs a
+[YouTube Data API key](../../docs/MEDIA.md#hosted-media-provider-adapters)
+for embedded YouTube playback.
 
 ## Architecture & Files
 
@@ -135,8 +138,6 @@ links in DMs and Space channels.
 
 ## Choose what loads in a chat
 
-These controls are available in Linux v0.1.7.
-
 1. Open the **Settings** gear, choose **Privacy** and find **Preview privacy**.
 2. Leave **High** selected to use local previews and small authorized
    Wobbegong images and GIFs without automatically contacting websites.
@@ -197,7 +198,7 @@ on leaving the app. A blocked launch leaves the address available to copy.
 
 ## Update Wobbegong
 
-In the v0.1.8 development build, the Linux desktop checks for a signed
+The Linux v0.1.8 desktop checks for a signed
 update once after the first unlock of each launch on recognized packages
 and stable portable installations. If a newer version is available,
 **Update Wobbegong now?** shows the installed and offered versions.
@@ -211,7 +212,7 @@ and stable portable installations. If a newer version is available,
 see the result or retry. Manually paired
 browsers and headless sessions keep their manual update controls.
 
-On a supported system package with the v0.1.7 interface, go to
+To check manually on a supported system package from v0.1.7 onward, go to
 **Settings → Update → Check for updates**. If a newer signed release is
 available, choose **Update Wobbegong**. Review the indicated versions and
 confirm in the terminal. Reopen the app after it reports success.
@@ -275,8 +276,8 @@ normal sign-in and recovery method.
 
 ## Voice calls in DMs
 
-Both people need a build with direct calls, such as the v0.1.8 development
-build. Linux v0.1.7 does not support them.
+Both people need a client with direct calls. On Linux, update both
+desktops to v0.1.8 and restart.
 
 1. Open the DM and choose **Voice call**. The other person chooses **Answer**
    or **Decline**. In standard mode, allow microphone access when prompted.
@@ -370,7 +371,7 @@ Use a separate device request to try the link preview.
 
 ### Link a second device in the app preview
 
-Use Linux v0.1.7 or the private Android build with a disposable account.
+Use Linux v0.1.8 or the private Android build with a disposable account.
 An approval records a
 device key. The linked app still needs the original device for account
 recovery and regular chat. The [Linux inbox preview](#receive-ordinary-texts-while-the-desktop-is-off)
@@ -2836,7 +2837,7 @@ or [shared history router](#remember-a-shared-history-router) for the selected c
 #### Set up the linked inbox in the Linux app
 
 Launch each profile through the regular Linux desktop launcher. A manually
-paired browser cannot use the inbox. Public v0.1.7 linked inboxes require
+paired browser cannot use the inbox. Public v0.1.8 linked inboxes require
 a router pinned to `127.0.0.1`. Try this on one test machine with different
 profile directories and the same pinned router for all three profiles.
 Ordinary desktop DMs still support approved remote routers.

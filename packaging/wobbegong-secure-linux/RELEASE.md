@@ -1,20 +1,20 @@
 # Linux release packages
 
-Linux v0.1.7 installs package `wobbegong` revision `0.1.7-1` on Ubuntu
+Linux v0.1.8 installs package `wobbegong` revision `0.1.8-1` on Ubuntu
 24.04 and 26.04, Debian 13, Arch Linux and Manjaro on x86-64. The package contains the desktop
 launcher and the two systemd user services. The `--headless` and `--router`
 bootstrap options select which service to start at boot. A fresh router can
 use the suggested private address or a fixed local IP. It accepts a verified
 upstream or starts independently.
 
-The [v0.1.7 release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.7)
+The [v0.1.8 release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.8)
 includes signed APT and pacman feeds, signed stable system and portable
 notices, and a signed [release record](#verify-a-complete-linux-release).
 The signed packages use source commit
-[`48c9cbbfa04f`](https://github.com/bouldinnathan/Wobbegong/commit/48c9cbbfa04fd84128fa88fcf244d8ad31f5ff3f).
+[`db497d13d091`](https://github.com/bouldinnathan/Wobbegong/commit/db497d13d0910f08d5100a5a847650f74cc408ef).
 Check the source commit, version and revision together in that record.
 
-The previous public package was `0.1.6-1`. The earlier
+The previous public package was `0.1.7-1`. The earlier
 [installer refresh](#prepare-a-release) kept revision `0.1.5-1`.
 Public package `0.1.4-3` used source commit
 `100fcc32a20d156ca53b10bb11367a7585b7bb99`. The private `0.1.4-1`
@@ -60,8 +60,8 @@ If that channel has never issued a notice, replace its entire
 `--previous-portable-index` line with `--initial-portable-notice \`.
 
 Set `wbg_version` to the source version and `wbg_package_release` to the
-numeric package revision. For v0.1.7 use `0.1.7` and `1`, giving
-`wbg_package_version=0.1.7-1`. Always pass the revision explicitly because
+numeric package revision. For v0.1.8 use `0.1.8` and `1`, giving
+`wbg_package_version=0.1.8-1`. Always pass the revision explicitly because
 omitting it defaults to `1`. A new publication needs a higher version or
 revision than the previous offer and any withdrawal.
 
@@ -157,7 +157,7 @@ Linux `0.1.4-3` is the first public release with this record. Linux v0.1.3
 and the two earlier private v0.1.4 candidates predate it.
 Run the following from a trusted source checkout using the previously
 approved publisher fingerprint, full source commit and package version.
-The package version includes the revision, for example `0.1.7-1`.
+The package version includes the revision, for example `0.1.8-1`.
 
 ```sh
 python3 -B packaging/wobbegong-secure-linux/release_record.py \
@@ -270,7 +270,7 @@ python3 -B packaging/wobbegong-secure-linux/stage-release.py \
 Verify the signed result. With approval, update only those two files in
 one commit. Renew the portable notice separately. A login that has checked
 the signed system notice retains its highest withdrawn revision. The
-v0.1.7 installer enforces that restriction for native setup, repair
+v0.1.8 installer enforces that restriction for native setup, repair
 and offline transfers by that login. Continue to withdraw affected packages
 from both native indexes. Automatic update jobs and direct package manager
 commands use the system feeds independently.
@@ -425,10 +425,17 @@ then update the advisory. Do not clear a user's saved restriction.
 
 ## Manage updates
 
-On v0.1.7, open **Settings → Update → Check for updates** and choose
-**Update Wobbegong** when offered. Confirm in a local terminal. The equivalent
-package command is `wbg updates install`. Paired browsers and stable portable
-installations offer a command to copy. Users still on `0.1.5-1` need to
+Run `wobbegong` to reconnect to approved routers after unlock. On v0.1.8,
+the local Linux desktop checks for a signed update after the first unlock
+of each launch. Choose **Yes** for the Wobbegong-only update or **No**
+to skip this launch. Remote browsers and `wobbegong --offline` skip this
+check.
+
+On v0.1.7 or later, open **Settings → Update → Check for updates** and
+choose **Update Wobbegong** when offered. Confirm in a local terminal.
+The equivalent package command is `wbg updates install`. Paired browsers
+and stable portable installations offer a command to copy.
+Users still on `0.1.5-1` need to
 [update and restart](PUBLIC_INSTALL.md#update-only-wobbegong) before the
 button appears.
 

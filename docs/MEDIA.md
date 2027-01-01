@@ -1910,11 +1910,11 @@ and an explicit action to open YouTube. In a browser connected directly to
 the desktop gateway, **Load YouTube player** checks the selected video's
 eligibility and opens the official player for an eligible video after consent.
 Use **Unload player** to end playback. Closing the disclosure, hiding the
-app tab, or locking the vault also unloads it. In the development build,
+app tab, or locking the vault also unloads it. In Linux v0.1.8,
 [Watch Together](#watch-parties) synchronizes playback in DMs and Space
 channels. Membership sync remains planned.
 
-To enable eligibility checks for development, set
+To enable eligibility checks on each desktop, set
 `WBG_YOUTUBE_DATA_API_KEY_FILE` to an operator-owned file containing a YouTube
 Data API key. Keep the file under the account running the launcher. On Unix,
 remove group and other permissions with `chmod 600`. Restart the daemon to
@@ -1994,7 +1994,7 @@ video** to jump to the original attachment or YouTube link in saved history.
 Both shortcuts stay in the current conversation and disappear when the contact
 stops sharing or playback updates expire.
 
-In the v0.1.8 development build, start from a shared YouTube link.
+In Linux v0.1.8, start from a shared YouTube link.
 
 1. Choose **Watch Together** beside the link in a DM or Space channel.
    Each person chooses **Load YouTube player** to allow the provider request.

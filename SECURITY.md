@@ -10,22 +10,28 @@ There is no supported production release or security-maintenance branch.
 | Version | Security support |
 | --- | --- |
 | Current source snapshot | Development fixes only |
-| [Linux v0.1.7](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.7) | Current experimental release for trusted networks. Use signed revision `0.1.7-1` from [`48c9cbbfa04f`](https://github.com/bouldinnathan/Wobbegong/commit/48c9cbbfa04fd84128fa88fcf244d8ad31f5ff3f). |
-| Linux v0.1.0 through v0.1.6 | Superseded. Update and restart before pairing another browser or linking a device. |
+| [Linux v0.1.8](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.8) | Current experimental release for trusted networks. Use signed revision `0.1.8-1` from [`db497d13d091`](https://github.com/bouldinnathan/Wobbegong/commit/db497d13d0910f08d5100a5a847650f74cc408ef). |
+| Linux v0.1.0 through v0.1.7 | Superseded. Update and restart before pairing another browser or linking a device. |
 
-### Development build
+<a id="development-build"></a>
+
+### Desktop defaults
+
+Run `wobbegong` to reconnect to approved routers after unlock. No inbound
+port is required. Use `wobbegong --offline` to skip discovery, automatic
+connections and the [startup update check](docs/PRIVACY.md#desktop-privacy).
 
 Direct calls are enabled by default. Blocks and **Require verified contacts**
 apply to calls. Camera sharing in a DM requires mutual verification. See
-[call controls](clients/wobbegong-secure/README.md#voice-calls-in-dms) and
-[startup update checks](docs/PRIVACY.md#development-build).
+[call controls](clients/wobbegong-secure/README.md#voice-calls-in-dms).
 
 <a id="linux-v014-boundaries"></a>
 
 <a id="linux-v015-boundaries"></a>
 <a id="linux-v016-boundaries"></a>
+<a id="linux-v017-boundaries"></a>
 
-### Linux v0.1.7 boundaries
+### Linux v0.1.8 boundaries
 
 Use the [signed APT or pacman feed](README.md#updates) for installed packages.
 On a packaged desktop, **Settings → Update → Update Wobbegong**
@@ -44,7 +50,7 @@ shutdown procedure](docs/ROUTER_LINKS.md#public-exposure-review).
 Confirm the relay fingerprint through
 a separate channel before trusting a host. Stop on unexpected key changes.
 Compare contact safety codes and enable **Require verified contacts** for
-stricter sending. The signed v0.1.7 packages disable direct calls.
+stricter sending and calling.
 Keep the original vault files and passphrase safe. The release does not offer browser account recovery
 from another device.
 
@@ -57,7 +63,7 @@ on the original device and notify the affected contacts through another
 trusted channel. Offline devices can retain data and miss the notice.
 This Linux release includes no public Android or GrapheneOS APK.
 
-See [v0.1.7 privacy and storage limits](docs/PRIVACY.md#what-linux-v017-ships)
+See [v0.1.8 privacy and storage limits](docs/PRIVACY.md#what-linux-v018-ships)
 for discovery, receipt semantics, storage limits, media repair and streaming.
 
 The repository may change formats and APIs without migration compatibility
