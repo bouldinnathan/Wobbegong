@@ -1886,10 +1886,11 @@
     if (!btn) {
       return;
     }
-    btn.disabled = Boolean(state.call.screenCapture);
+    const mode = activityPrivacy().alerts;
+    btn.disabled = Boolean(state.call.screenCapture) || mode === "never";
     const now = new Date();
     const quiet = inQuietHours(now);
-    if (quiet || !state.notificationsEnabled) closeMessageNotifications();
+    if (quiet || !state.notificationsEnabled || mode === "never" || mode === "sound") closeMessageNotifications();
     if (!state.unlocked || !state.notificationsEnabled || !state.quietHours.enabled) {
       window.clearTimeout(state.quietTimer);
       state.quietTimer = null;
@@ -1904,10 +1905,13 @@
       });
       state.quietTimer = window.setTimeout(refreshQuietHours, Math.min(...next, 3600000));
     }
-    btn.textContent = btn.disabled && state.notificationsEnabled ? "Alerts: Paused" :
+    btn.textContent = mode === "never" ? "Alerts: Blocked by privacy settings" :
+      btn.disabled && state.notificationsEnabled ? "Alerts: Paused" :
       quiet && state.notificationsEnabled ? "Alerts: Quiet" :
+      mode === "sound" && state.notificationsEnabled ? "Alerts: Sound only" :
+      mode === "silent" && state.notificationsEnabled ? "Alerts: Silent" :
       choose(state.notificationsEnabled, "Alerts: On", "Alerts: Off");
-    btn.setAttribute("aria-pressed", String(state.notificationsEnabled));
+    btn.setAttribute("aria-pressed", String(state.notificationsEnabled && mode !== "never"));
     btn.className =
       "ribbon-btn" + choose(state.notificationsEnabled && !quiet && !btn.disabled, " btn-emerald", "");
   }
@@ -1944,13 +1948,15 @@
   }
 
   function toggleNotificationsPreference() {
-    if (state.call.screenCapture) return;
+    const mode = activityPrivacy().alerts;
+    if (state.call.screenCapture || mode === "never") return;
     state.notificationsEnabled = !state.notificationsEnabled;
     writeUiPref(PREF_KEY_NOTIFY, choose(state.notificationsEnabled, "1", "0"));
     renderNotifyToggleButton();
     if (state.notificationsEnabled) {
-      if (!inQuietHours()) playNotificationChime();
+      if (!inQuietHours() && mode !== "silent") playNotificationChime();
       if (
+        mode !== "sound" &&
         typeof window.Notification === "function" &&
         window.Notification.permission === "default" &&
         typeof window.Notification.requestPermission === "function"
@@ -1961,7 +1967,9 @@
           // Ignore permission error
         }
       }
-      showToast(inQuietHours() ? "Alerts will resume after quiet hours." : "Enabled sound and private desktop alerts.", "info");
+      showToast(inQuietHours() ? "Alerts will resume after quiet hours." :
+        mode === "silent" ? "Enabled silent, generic alerts." :
+        mode === "sound" ? "Enabled sound only." : "Enabled sound and private desktop alerts.", "info");
     } else {
       closeMessageNotifications();
       showToast("Muted background notification alerts.", "info");
@@ -2161,7 +2169,8 @@
     if (!msg || msg.deleted || (myId && msg.sender_id === myId)) {
       return;
     }
-    if (!state.notificationsEnabled || state.call.screenCapture || inQuietHours()) {
+    const mode = activityPrivacy().alerts;
+    if (mode === "never" || !state.notificationsEnabled || state.call.screenCapture || inQuietHours()) {
       return;
     }
     if (msg.scope_kind === "dm" && (!state.dmAlerts || state.dmAlerts.mutedContacts.has(msg.scope_id) ||
@@ -2170,14 +2179,16 @@
     }
     const isHidden = Boolean(document.hidden);
     if (!isCurrentActiveScope || isHidden) {
-      playNotificationChime();
+      if (mode !== "silent") playNotificationChime();
       if (
+        mode !== "sound" &&
         typeof window.Notification === "function" &&
         window.Notification.permission === "granted"
       ) {
         try {
           const note = new window.Notification("Wobbegong Secure", {
             body: "New message",
+            ...(mode === "silent" ? {silent: true} : {}),
           });
           if (msg.scope_kind === "dm") {
             linkDmNotification(note, msg.scope_id);
@@ -2313,7 +2324,7 @@
   }
 
   function maybeEmitTypingNotification() {
-    if (!state.unlocked || state.typingEndpointUnsupported) {
+    if (!state.unlocked || state.typingEndpointUnsupported || activityPrivacy().typing === "never") {
       return;
     }
     const scope = currentScope();
@@ -20488,10 +20499,13 @@
     youtube: ["YouTube checks and player", "tap", "never"],
     commons: ["Wikimedia and Openverse searches and imports", "tap", "never"],
     browser: ["Open links in browser", "tap", "never"],
+    typing: ["Share when I’m typing", "share", "never"],
+    alerts: ["Message alerts when enabled", "standard", "silent", "sound", "never"],
   };
   const previewTitles = {
     auto: "Auto", tap: "Tap", never: "Never", once: "Ask each time",
     chat: "Approved in this chat", all: "Approved across chats",
+    share: "Yes", standard: "Generic alert and sound", silent: "Silent generic alert", sound: "Sound only",
   };
   function previewPreset(base) {
     const settings = {base};
@@ -20525,6 +20539,11 @@
 
   function previewRules(profile = embedPrivacy) {
     return profile.level === "custom" ? profile.custom : previewPreset(profile.level);
+  }
+
+  // Media presets never turn on typing or alerts a person chose to suppress.
+  function activityPrivacy() {
+    return embedPrivacy.custom || {typing: "share", alerts: "standard"};
   }
 
   function previewOrigin(raw) {
@@ -20589,6 +20608,10 @@
             !site.origin || previewOrigin(site.origin) !== site.origin ||
             !/^(deny|all|[a-f0-9]{64})$/.test(site.scope))) throw new Error();
       if (profile.custom || profile.level === "custom") {
+        if (profile.custom) {
+          profile.custom.typing ??= "share";
+          profile.custom.alerts ??= "standard";
+        }
         if (!["low", "medium", "high", "paranoid"].includes(profile.custom?.base) ||
             Object.entries(previewOptions).some(([name, choices]) =>
               !choices.slice(1).includes(profile.custom[name]))) throw new Error();
@@ -20607,6 +20630,8 @@
     if (!force && key === previewStorageKey) return;
     previewStorageKey = key;
     embedPrivacy = readPreviewPreferences(key);
+    closeMessageNotifications();
+    renderNotifyToggleButton();
     previewDraft = null;
     resetPreviewSession();
     updatePreviewSummary();
@@ -20690,10 +20715,15 @@
       ["Message and device", ["embedded", "images", "gifs", "audio"]],
       ["Wobbegong network", ["lookup", "networkImages", "networkGifs"]],
       ["Outside sites", ["websites", "youtube", "commons", "browser"]],
+      ["Activity and alerts", ["typing", "alerts"]],
     ]) {
       const group = makeEl("details");
       group.open = !phoneLayout?.matches || changedOnly;
       group.appendChild(makeEl("summary", "", title));
+      if (fields.includes("typing")) {
+        group.appendChild(makeEl("p", "muted-note",
+          "These choices stay active across preview levels. Alerts hide names and text. Quiet hours, muted chats and screen sharing still take priority. Android mailbox alerts are separate."));
+      }
       for (const key of fields) {
         const [name, ...choices] = previewOptions[key];
         const row = makeEl("div", "embed-privacy-row");
@@ -20815,6 +20845,8 @@
       if (previewStorageKey) writeUiPref(previewStorageKey, serialized);
       const saved = previewStorageKey && readUiPref(previewStorageKey, "") === serialized;
       embedPrivacy = previewDraft;
+      closeMessageNotifications();
+      renderNotifyToggleButton();
       resetPreviewSession();
       refreshPreviewCards();
       editPreviewPreferences();
