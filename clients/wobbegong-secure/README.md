@@ -112,6 +112,40 @@ admitted for human or production use.
   reactions, tombstones, epoch revocation, and encrypted call frames with zero
   console/CSP/HTTP errors.
 
+## Read long messages
+
+DMs, Space messages and thread replies longer than eight lines or 800
+characters show up to four lines and 400 characters at first. Use the
+line count below the preview to expand it, then **Show less** to fold it
+again. **Copy full text** copies the original message, including Markdown
+and line breaks, even when the preview is collapsed. A single long
+Wobbegong code keeps its compact copy button.
+
+## Update from Account and Vault
+
+On Linux, unlock the vault and choose **Update** beside the close button in
+the upper-right corner of **Account and Vault**. If prompted, select how
+Wobbegong was installed on the computer running it. On recognized
+installations, **Check for updates** asks that computer to fetch a signed
+notice from GitHub. Opening the panel alone makes no update request.
+
+When you open a supported Linux system package from the desktop launcher,
+**Update now** opens a local terminal. Confirm the Wobbegong-only update
+there and enter your administrator password if prompted. Wait for the
+terminal to report success before restarting Wobbegong. Manually paired
+browsers and portable installations do not offer this action.
+
+Alternatively, choose **Copy update command** and paste it into a terminal on that computer.
+**Show command** lets you inspect it first. For APT or pacman, the command
+updates only Wobbegong. After it succeeds, finish calls and transfers, then
+reopen the app or restart the service. For the default stable portable
+installation, quit the app before running the command. Follow the
+[Linux update guide](../../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md)
+for custom paths and preview builds.
+
+On the signed Android trial, **Version & updates** opens a confirmation
+before leaving your vault. Save drafts and finish calls first.
+
 ## Transfer browser settings
 
 1. Unlock Wobbegong and open **Account and Vault → Transfer browser settings**.

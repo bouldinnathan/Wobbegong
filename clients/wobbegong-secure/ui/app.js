@@ -124,6 +124,9 @@
   let mobileLimitRequest = null;
   let mobileTransfers = null;
   let vaultPassphraseCheck = null;
+  let linuxUpdateRequest = null;
+  let linuxUpdateHold = "";
+  let desktopUpdateRequest = null;
   let publicHandleRequest = null;
   let requestLimitsView = null;
   let localMediaInventory = null;
@@ -447,6 +450,8 @@
     volatileCapability: "",
     pairedBrowser: false,
     browserSessionId: "",
+    linuxUpdateInstallation: "",
+    desktopUpdateTerminal: false,
     vaultLockGeneration: null,
     vaultViewRequiresUnlock: false,
     unlocked: false,
@@ -1307,9 +1312,11 @@
   function mergeMessageChange(row, change) {
     if (row.deleted || row.tombstoned) return;
     if (change.deleted) {
+      expandedMessages.delete(row);
       Object.assign(row, { deleted: true, body: "", attachments: [], embed: null, edited_at_ms: null,
         post_verified: false, edit_verified: false, localExpiry: null });
     } else if (!keepExistingEdit(row, change)) {
+      if (row.body !== change.body) expandedMessages.delete(row);
       row.body = change.body;
       row.edited_at_ms = change.edited_at_ms;
       row.post_verified = false;
@@ -1458,6 +1465,9 @@
         attachments: choose(mergedDeleted, [], msg.attachments),
         embed: choose(mergedDeleted, null, msg.embed),
       });
+      if (!mergedDeleted && prev.body === version.body && expandedMessages.has(prev)) {
+        expandedMessages.add(list[idx]);
+      }
     } else {
       isBrandNew = true;
       list.push(msg);
@@ -16415,6 +16425,7 @@
   function clearVaultPanel() {
     clearDeviceLinks();
     if (androidTrialUpdates) setUpdateReview(false);
+    if (state.linuxUpdateInstallation) setLinuxUpdatePanel(false);
     clearSettingsTransfer();
     el("settings-transfer").open = false;
     mediaStorageRequest?.abort();
@@ -17196,6 +17207,7 @@
   }
 
   function purgeUnlockedClientState() {
+    state.desktopUpdateTerminal = false;
     coveredScope = null;
     clearUnreadInbox();
     resetSignupForm?.();
@@ -17354,6 +17366,17 @@
     copyBuild.classList.toggle("hidden", !commit);
     copyBuild.dataset.commit = commit;
     copyBuild.textContent = commit ? "Build " + commit.slice(0, 12) : "";
+    if (!androidWebView && Object.hasOwn(status, "linux_update_installation")) {
+      const kind = status.linux_update_installation;
+      const installation = ["package", "portable", "unknown"].includes(kind) ? kind : "";
+      if (installation !== state.linuxUpdateInstallation) {
+        setLinuxUpdatePanel(false);
+        state.linuxUpdateInstallation = installation;
+      }
+    }
+    if (!androidWebView) {
+      el("vault-updates").classList.toggle("hidden", !state.unlocked || !state.linuxUpdateInstallation);
+    }
     state.youtubeCheckConfigured = status.youtube_check_configured === true;
     if (typeof status.offline_launch === "boolean") {
       state.offlineLaunch = status.offline_launch;
@@ -17450,6 +17473,14 @@
       const previousClient = privateInboxClient();
       if (!applyStatusFields(status)) {
         return;
+      }
+      // The authenticated desktop handoff is also a paired browser. Only
+      // /status can identify the local session allowed to open a terminal.
+      const terminal = state.unlocked && !androidWebView &&
+        status.linux_update_installation === "package" && status.desktop_update_terminal === true;
+      if (terminal !== state.desktopUpdateTerminal) {
+        state.desktopUpdateTerminal = terminal;
+        if (linuxUpdateVisible()) renderLinuxUpdateAction();
       }
 
       if (!state.unlocked && state.vaultStatus !== "checking" &&
@@ -26329,6 +26360,70 @@
     flushPlain();
   }
 
+  // Keep the disclosure local to loaded rows. Never save plaintext or
+  // accumulate message IDs after a vault closes or a conversation is evicted.
+  const expandedMessages = new WeakSet();
+
+  function longMessagePreview(source) {
+    // Existing copyable WBG0 tokens are already one short line on screen.
+    const text = source.replace(/WBG0:[A-Za-z0-9_-]{32,}/g, shortId);
+    const lines = text.split(/\r\n?|\n/);
+    if (lines.length <= 8 && (text.length <= 800 || Array.from(text).length <= 800)) return null;
+    const first = Array.from(lines.slice(0, 4).join("\n"));
+    const count = lines.length;
+    const label = first.length > 400
+      ? (count === 1 ? "Show full message · 1 line" : "Show all " + count + " lines")
+      : "Show " + (count - 4) + " more lines · " + count + " total";
+    return { text: first.slice(0, 400).join("") + "…", label };
+  }
+
+  function renderMessageBody(card, msg) {
+    const body = makeEl("div", "msg-body");
+    card.appendChild(body);
+    const preview = longMessagePreview(msg.body);
+    if (!preview) {
+      renderFormattedBody(body, msg.body, msg.message_id);
+      return;
+    }
+    const actions = makeEl("div", "msg-length-actions");
+    const toggle = makeEl("button", "btn btn-xs btn-secondary msg-expand");
+    const copy = makeEl("button", "btn btn-xs btn-secondary", "Copy full text");
+    toggle.type = copy.type = "button";
+    function paint() {
+      const expanded = expandedMessages.has(msg);
+      card.classList.toggle("msg-collapsed", !expanded);
+      toggle.setAttribute("aria-expanded", String(expanded));
+      toggle.textContent = expanded ? "Show less" : preview.label;
+      // A clipped URL or fenced block must never become an actionable link
+      // or a copy button for an incomplete command.
+      if (expanded) renderFormattedBody(body, msg.body, msg.message_id);
+      else body.textContent = preview.text;
+    }
+    toggle.addEventListener("click", () => {
+      const wasExpanded = expandedMessages.has(msg);
+      if (wasExpanded) expandedMessages.delete(msg);
+      else expandedMessages.add(msg);
+      paint();
+      if (wasExpanded) toggle.scrollIntoView({ block: "nearest" });
+    });
+    copy.addEventListener("click", () => copyToClipboard(msg.body, "full message", () => {
+      if (!copy.isConnected || !state.unlocked) return;
+      const field = makeEl("textarea", "field-textarea");
+      field.readOnly = true;
+      field.rows = 4;
+      field.setAttribute("aria-label", "Copy full message manually");
+      field.value = msg.body;
+      field.addEventListener("blur", () => field.remove(), { once: true });
+      actions.insertAdjacentElement("afterend", field);
+      field.focus();
+      field.select();
+      showToast("Copy the selected message text manually.", "info");
+    }));
+    actions.append(toggle, copy);
+    card.appendChild(actions);
+    paint();
+  }
+
   function renderFormattedBody(container, rawText, messageId) {
     container.replaceChildren();
     const source = String(rawText || "");
@@ -27229,9 +27324,7 @@
       editBox.appendChild(editActions);
       card.appendChild(editBox);
     } else if (msg.body) {
-      const bodyEl = makeEl("div", "msg-body");
-      renderFormattedBody(bodyEl, msg.body, msg.message_id);
-      card.appendChild(bodyEl);
+      renderMessageBody(card, msg);
     }
 
     const activeEmbed = msg.embed || state.consentedMessageEmbeds.get(msg.message_id);
@@ -32369,6 +32462,135 @@
     }
   }
 
+  // The copy fallback uses only these fixed instructions. Never interpolate
+  // host paths, service responses or free-form user input into a shell command.
+  function linuxUpdateCommand() {
+    if (linuxUpdateHold || linuxUpdateRequest) return "";
+    const installation = el("vault-update-installation").value;
+    if (installation !== "package" && installation !== "portable") return "";
+    const mode = installation === "package" ? "--update-only" : "--portable stable";
+    return String.raw`(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.5/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" c06d712f5b123b3347f2179184f8a5897b7ccb3669a3833731ab28bba542979c "$wbg_install" | sha256sum -c - && sh "$wbg_install" ${mode})`;
+  }
+
+  function renderLinuxUpdateAction() {
+    const installation = el("vault-update-installation").value;
+    const command = linuxUpdateCommand();
+    const terminal = Boolean(command) && desktopUpdateAllowed();
+    const now = el("vault-update-now");
+    now.classList.toggle("hidden", !terminal);
+    now.disabled = !terminal || Boolean(desktopUpdateRequest);
+    el("vault-update-copy").classList.toggle("btn-primary", !terminal);
+    el("vault-update-copy").classList.toggle("btn-secondary", terminal);
+    const guidance = el("vault-update-steps");
+    guidance.textContent = "";
+    if (terminal) {
+      guidance.textContent = "Update now opens a terminal on this computer. Confirm the Wobbegong-only update there and enter your administrator password if prompted. After it succeeds, finish calls and transfers, then reopen Wobbegong.";
+    } else if (command) {
+      guidance.textContent = installation === "package"
+        ? "Run this in a terminal on the Linux computer running Wobbegong. It updates only Wobbegong. After it succeeds, finish calls and transfers, then reopen the app or restart the service."
+        : "For the stable copy in ~/Wobbegong-portable, copy this command, quit Wobbegong and run it in a terminal on that computer. Reopen with ~/Wobbegong-portable/current/start.";
+    } else if (installation === "other") {
+      guidance.textContent = "For a custom folder, preview or source build, follow the update instructions for your original installation.";
+    }
+    el("vault-update-command").value = command;
+    el("vault-update-action").classList.toggle("hidden", !command);
+    el("vault-update-details").open = false;
+  }
+
+  function setLinuxUpdatePanel(open) {
+    linuxUpdateRequest?.abort();
+    linuxUpdateRequest = null;
+    desktopUpdateRequest?.abort();
+    desktopUpdateRequest = null;
+    el("vault-update-terminal-status").textContent = "";
+    const panel = el("vault-linux-update");
+    panel.classList.toggle("hidden", !open);
+    el("vault-updates").setAttribute("aria-expanded", String(open));
+    const choose = state.linuxUpdateInstallation === "unknown";
+    const installation = el("vault-update-installation");
+    installation.value = open ? state.linuxUpdateInstallation : "unknown";
+    el("vault-update-choose").classList.toggle("hidden", !choose);
+    el("vault-update-checks").classList.toggle("hidden", choose);
+    el("vault-update-result").textContent = open ? linuxUpdateHold : "";
+    el("vault-update-check").disabled = false;
+    renderLinuxUpdateAction();
+    if (open) {
+      (choose ? installation : el("vault-update-check")).focus();
+      panel.scrollIntoView({ block: "start" });
+    }
+  }
+
+  function linuxUpdateVisible() {
+    return state.unlocked && !androidWebView && state.linuxUpdateInstallation &&
+      activeModal === el("modal-vault") && !el("vault-linux-update").classList.contains("hidden");
+  }
+
+  function desktopUpdateAllowed() {
+    return state.desktopUpdateTerminal && state.linuxUpdateInstallation === "package" &&
+      el("vault-update-installation").value === "package" && !linuxUpdateRequest && !linuxUpdateHold &&
+      linuxUpdateVisible();
+  }
+
+  async function openDesktopUpdate(event) {
+    const button = event.currentTarget;
+    if (!event.isTrusted || !desktopUpdateAllowed() || desktopUpdateRequest ||
+        document.hidden || !document.hasFocus() || button.disabled ||
+        button.closest(".hidden, [inert]") || !button.getClientRects().length ||
+        getComputedStyle(button).visibility !== "visible") return;
+    const request = new AbortController();
+    desktopUpdateRequest = request;
+    button.disabled = true;
+    el("vault-update-check").disabled = true;
+    const feedback = el("vault-update-terminal-status");
+    feedback.textContent = "Opening the update terminal…";
+    let opened = false;
+    try {
+      const result = await apiRequest("POST", "/api/v1/desktop/update", {}, request.signal);
+      opened = result.opened === true;
+    } catch (_err) {
+      // A lost response cannot tell us whether the terminal opened.
+    }
+    if (desktopUpdateRequest !== request) return;
+    desktopUpdateRequest = null;
+    el("vault-update-check").disabled = false;
+    button.disabled = opened || !desktopUpdateAllowed();
+    feedback.textContent = opened
+      ? "Follow the prompts in the terminal. Check the result there before restarting Wobbegong."
+      : "If no terminal opened, copy the update command and run it in a terminal on this computer.";
+  }
+
+  async function checkLinuxUpdate() {
+    if (!linuxUpdateVisible() || state.linuxUpdateInstallation === "unknown" ||
+        linuxUpdateRequest || desktopUpdateRequest) return;
+    el("vault-update-terminal-status").textContent = "";
+    const request = new AbortController();
+    linuxUpdateRequest = request;
+    el("vault-update-check").disabled = true;
+    const status = el("vault-update-result");
+    status.textContent = "Checking the signed update notice…";
+    renderLinuxUpdateAction();
+    try {
+      const result = await apiRequest("POST", "/api/v1/updates/check", {}, request.signal);
+      if (request !== linuxUpdateRequest || !linuxUpdateVisible()) return;
+      if (result.state === "withdrawn") {
+        linuxUpdateHold = result.message || "The publisher paused this update. Check again later.";
+      } else if (["current", "newer", "available"].includes(result.state)) {
+        linuxUpdateHold = "";
+      }
+      status.textContent = linuxUpdateHold || result.message || "Update status unavailable. Try again later.";
+    } catch (_err) {
+      if (request === linuxUpdateRequest) {
+        status.textContent = linuxUpdateHold || "Could not check the signed update notice. Try again later.";
+      }
+    } finally {
+      if (request === linuxUpdateRequest) {
+        linuxUpdateRequest = null;
+        el("vault-update-check").disabled = false;
+        renderLinuxUpdateAction();
+      }
+    }
+  }
+
   function visibleAndroidTap(event) {
     const button = event.currentTarget;
     return androidWebView && event.isTrusted && document.visibilityState === "visible" &&
@@ -34788,6 +35010,31 @@
       for (const id of ["vault-updates-cancel", "vault-updates-check", "vault-updates-continue"]) {
         el(id).addEventListener("click", openAndroidUpdates);
       }
+    } else if (!androidWebView) {
+      const button = el("vault-updates");
+      button.textContent = "Update";
+      button.setAttribute("aria-controls", "vault-linux-update");
+      button.removeAttribute("aria-describedby");
+      button.addEventListener("click", () => {
+        if (state.unlocked && state.linuxUpdateInstallation && activeModal === el("modal-vault")) {
+          setLinuxUpdatePanel(!linuxUpdateVisible());
+        }
+      });
+      el("vault-update-installation").addEventListener("change", renderLinuxUpdateAction);
+      el("vault-update-check").addEventListener("click", checkLinuxUpdate);
+      el("vault-update-now").addEventListener("click", openDesktopUpdate);
+      el("vault-update-copy").addEventListener("click", () => {
+        if (!linuxUpdateVisible()) return;
+        const command = linuxUpdateCommand();
+        return copyToClipboard(command, "update command", () => {
+          if (!linuxUpdateVisible() || command !== linuxUpdateCommand()) return;
+          el("vault-update-details").open = true;
+          const field = el("vault-update-command");
+          field.focus();
+          field.select();
+          showToast("Copy the selected command manually.", "info");
+        });
+      });
     }
     if (androidMailboxTrial) {
       const button = el("vault-mailbox-notifications");

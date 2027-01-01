@@ -1865,6 +1865,18 @@ body.pairing {
   font-size: 14px;
 }
 
+.msg-length-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.35rem;
+}
+
+.msg-card.msg-collapsed > :is(.consent-unfurl-box, .embed-card) {
+  display: none;
+}
+
 .msg-tombstone-text {
   font-style: italic;
   color: var(--text-muted);
@@ -2984,6 +2996,59 @@ body.pairing {
 .modal-header h3 {
   margin: 0;
   font-size: 16px;
+}
+
+#modal-vault > .modal-header {
+  gap: 12px;
+  flex-shrink: 0;
+}
+#vault-updates {
+  margin-inline-start: auto;
+  white-space: normal;
+}
+#vault-updates[aria-expanded="true"] {
+  border-color: var(--accent-signal);
+}
+#vault-linux-update,
+#vault-updates-review {
+  flex-shrink: 0;
+  padding: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  font-size: 13px;
+  line-height: 1.45;
+}
+#vault-linux-update h4,
+#vault-updates-warning {
+  margin: 0;
+}
+#vault-linux-update .muted-note {
+  color: var(--text-secondary);
+}
+#vault-update-result:empty,
+#vault-update-terminal-status:empty,
+#vault-update-steps:empty {
+  display: none;
+}
+#vault-update-checks .inline-row {
+  flex-wrap: wrap;
+}
+#vault-update-privacy {
+  flex: 1 1 13em;
+}
+#vault-update-buttons {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+#vault-update-details summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+}
+#vault-update-command {
+  margin-top: 6px;
+  font-size: 12px;
+  resize: vertical;
 }
 
 .modal-close {

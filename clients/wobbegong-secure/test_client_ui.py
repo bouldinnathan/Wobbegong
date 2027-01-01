@@ -19843,6 +19843,183 @@ class WobbegongSecureClientTests(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    def test_long_messages_preview_and_copy_the_complete_source(self) -> None:
+        try:
+            from playwright.sync_api import expect, sync_playwright
+        except ImportError:
+            self.skipTest("Python Playwright is unavailable")
+        from test_real_browser_e2e import locate_chromium_executable
+
+        daemon = self.mock_daemon.state
+        daemon.account = {"account_id": "WBG0:reader", "alias": "Reader"}
+        daemon.unlocked = True
+        peer = "WBG0:writer"
+        daemon.contacts[peer] = {"contact_id": peer, "alias": "Writer"}
+        source = "\r\n".join(["**Start**", "Two", "Three", "Four", "Five", "Six", "Seven",
+                              "Eight", "https://example.org/hidden", "Last line"])
+        messages = [source, "🙂" * 801, "WBG0:" + "a" * 1000, "Short message"]
+        daemon.dm_messages[peer] = [
+            {"message_id": f"fold-{i}", "sender_id": peer, "scope_id": peer, "body": body,
+             "receipt_state": "ReadByRecipient", "created_at_ms": 10 + i}
+            for i, body in enumerate(messages)
+        ]
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=locate_chromium_executable())
+            page = browser.new_page()
+            page.set_default_timeout(3500)
+            page.add_init_script("""Object.defineProperty(navigator, "clipboard", {
+                value: {writeText: async value => { window.copied = value; }}
+            })""")
+            page.goto(self.gateway.ui_url)
+            cards = page.locator("#message-timeline .msg-card")
+            expect(cards).to_have_count(4)
+            card = page.locator('#message-timeline [data-message-id="fold-0"]')
+            toggle = card.locator(".msg-expand")
+            expect(toggle).to_have_text("Show 6 more lines · 10 total")
+            expect(card.locator(".msg-body")).not_to_contain_text("Last line")
+            expect(card.locator(".consent-unfurl-box")).to_be_hidden()
+            card.get_by_role("button", name="Copy full text").click()
+            self.assertEqual(page.evaluate("window.copied"), source)
+            toggle.click()
+            expect(toggle).to_have_attribute("aria-expanded", "true")
+            expect(card.locator(".md-bold")).to_have_text("Start")
+            expect(card.locator(".msg-body")).to_contain_text("Last line")
+            expect(card.locator(".consent-unfurl-box")).to_be_visible()
+            toggle.click()
+            expect(toggle).to_have_attribute("aria-expanded", "false")
+            expect(cards.nth(1).locator(".msg-expand")).to_contain_text("1 line")
+            expect(cards.nth(1).locator(".msg-body")).to_have_text("🙂" * 400 + "…")
+            expect(cards.nth(2).locator(".compact-code")).to_have_count(1)
+            expect(cards.locator(".msg-expand")).to_have_count(2)
+            browser.close()
+
+    def test_settings_updates_require_a_click_and_match_the_host(self) -> None:
+        try:
+            from playwright.sync_api import expect, sync_playwright
+        except ImportError:
+            self.skipTest("Python Playwright is unavailable")
+        from test_real_browser_e2e import locate_chromium_executable
+
+        daemon = self.mock_daemon.state
+        daemon.account = {"account_id": "WBG0:updates", "alias": "Updates"}
+        daemon.unlocked = True
+        installation = "package"
+        desktop_terminal = True
+        checks = []
+        launches = []
+        pending_checks = []
+
+        def status(route):
+            payload = route.fetch().json()
+            if installation:
+                payload["linux_update_installation"] = installation
+            payload["paired_browser"] = True
+            if desktop_terminal:
+                payload["desktop_update_terminal"] = True
+            route.fulfill(json=payload)
+
+        def check(route):
+            checks.append((route.request.method, route.request.post_data_json))
+            if len(checks) == 1:
+                pending_checks.append(route)
+                return
+            result = "withdrawn" if len(checks) == 2 else "available"
+            route.fulfill(json={"state": result, "message": "Test " + result})
+
+        def open_terminal(route):
+            launches.append((route.request.method, route.request.post_data_json))
+            route.fulfill(json={"opened": len(launches) == 2})
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=locate_chromium_executable())
+            page = browser.new_page()
+            page.set_default_timeout(4000)
+            page.add_init_script("""Object.defineProperty(navigator, "clipboard", {
+                value: {writeText: async value => { window.copied = value; }}
+            })""")
+            page.route("**/api/v1/status", status)
+            page.route("**/api/v1/updates/check", check)
+            page.route("**/api/v1/desktop/update", open_terminal)
+            page.goto(self.gateway.ui_url)
+            page.locator("#btn-footer-vault").click()
+            update = page.locator("#modal-vault .modal-header #vault-updates")
+            expect(update).to_have_text("Update")
+            self.assertTrue(update.evaluate("""button => {
+                const bounds = button.getBoundingClientRect();
+                const close = button.parentElement.querySelector(".modal-close").getBoundingClientRect();
+                return bounds.right <= close.left && close.left - bounds.right < 24;
+            }"""))
+            update.click()
+            copy = page.locator("#vault-update-copy")
+            now = page.get_by_role("button", name="Update now", exact=True)
+            expect(now).to_be_visible()
+            expect(page.locator("#vault-update-steps")).to_contain_text("administrator password")
+            now.evaluate("button => button.click()")
+            copy.click()
+            command = page.evaluate("window.copied")
+            self.assertTrue(command.endswith('&& sh "$wbg_install" --update-only)'))
+            self.assertRegex(command, r' [0-9a-f]{64} "\$wbg_install" \| sha256sum -c - ')
+            self.assertEqual(page.locator("#vault-update-command").input_value(), command)
+            self.assertEqual(checks, [])
+            self.assertEqual(launches, [])
+            check_button = page.locator("#vault-update-check")
+            with page.expect_request("**/api/v1/updates/check"):
+                check_button.click()
+            expect(now).to_be_hidden()
+            pending_checks.pop().fulfill(json={"state": "unavailable", "message": "Test unavailable"})
+            expect(page.locator("#vault-update-result")).to_have_text("Test unavailable")
+            expect(copy).to_be_visible()
+            now.click()
+            feedback = page.locator("#vault-update-terminal-status")
+            expect(feedback).to_contain_text("copy the update command")
+            expect(copy).to_be_visible()
+            check_button.click()
+            expect(page.locator("#vault-update-result")).to_have_text("Test withdrawn")
+            expect(copy).to_be_hidden()
+            expect(now).to_be_hidden()
+            update.click()
+            update.click()
+            expect(copy).to_be_hidden()
+            check_button.click()
+            expect(page.locator("#vault-update-result")).to_have_text("Test available")
+            expect(copy).to_be_visible()
+            self.assertEqual(checks, [("POST", {})] * 3)
+            now.click()
+            expect(feedback).to_contain_text("Follow the prompts in the terminal")
+            expect(now).to_be_disabled()
+            expect(copy).to_be_visible()
+            self.assertEqual(launches, [("POST", {})] * 2)
+
+            desktop_terminal = False
+            page.reload()
+            page.locator("#btn-footer-vault").click()
+            update.click()
+            expect(now).to_be_hidden()
+            expect(copy).to_be_visible()
+            desktop_terminal = True
+            installation = "portable"
+            page.reload()
+            page.locator("#btn-footer-vault").click()
+            update.click()
+            expect(now).to_be_hidden()
+            copy.click()
+            self.assertEqual(page.evaluate("window.copied"), command.replace("--update-only", "--portable stable"))
+            installation = "unknown"
+            page.reload()
+            page.locator("#btn-footer-vault").click()
+            update.click()
+            expect(copy).to_be_hidden()
+            expect(check_button).to_be_hidden()
+            page.locator("#vault-update-installation").select_option("package")
+            expect(copy).to_be_visible()
+            expect(now).to_be_hidden()
+            self.assertEqual(launches, [("POST", {})] * 2)
+            installation = None
+            page.reload()
+            page.locator("#btn-footer-vault").click()
+            expect(update).to_be_hidden()
+            browser.close()
+
     def test_04_full_rest_and_streaming_ndjson_workflow(self) -> None:
         cookie_hdr = self._obtain_ui_session_cookie()
 

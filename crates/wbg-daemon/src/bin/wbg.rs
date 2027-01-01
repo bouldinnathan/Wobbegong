@@ -4475,6 +4475,7 @@ fn usage_text() -> &'static str {
         "    After interrupted setup, run wbg --profile NAME vault list --selected. Keep partial files.\n",
         "    If you never created an account, retry with a different unused name.\n",
         "  updates                  Show Linux update settings, versions and restart instructions\n",
+        "  updates install          Confirm a Wobbegong-only package update in this terminal\n",
         "  updates check-activation  Check the installed Linux package and saved withdrawals locally\n",
         "  updates restart router WHEN                 Restart now or after 1–1440 minutes\n",
         "  updates restart headless WHEN --lock-vault  Restart now or after 1–1440 minutes and lock the vault\n",

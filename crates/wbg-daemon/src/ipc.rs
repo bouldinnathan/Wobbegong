@@ -1451,6 +1451,15 @@ async fn serve_ui_gateway_request(
         && state.has_session_cookie(&parsed.headers)
         && find_header(&parsed.headers, "x-wbg-ui-request") == Some("1");
     let mut response = match (mobile, parsed.method.as_str(), seg_refs.as_slice()) {
+        // Only the native desktop's own paired session can offer a terminal.
+        // A remote browser, phone or regular API client gets no launch route.
+        #[cfg(target_os = "linux")]
+        (false, "POST", ["api", "v1", "desktop", "update"]) => match desktop {
+            Some(generation) if crate::linux_updates::empty_request(&body.bytes) => {
+                core.open_update_terminal(generation).await
+            }
+            _ => Err(DaemonError::NotFound("desktop update".into())),
+        },
         #[cfg(target_os = "linux")]
         (false, "POST", ["api", "v1", "desktop", "resume-inboxes"]) => match desktop {
             Some(generation) => core.resume_inboxes(&body.bytes, Some(generation)).await,
@@ -1523,6 +1532,16 @@ async fn serve_ui_gateway_request(
     };
     drop(activation);
     drop(body);
+    #[cfg(target_os = "linux")]
+    if desktop.is_some()
+        && parsed.method == "GET"
+        && seg_refs.as_slice() == ["api", "v1", "status"]
+        && let Ok(status) = &mut response
+        && status["unlocked"] == true
+        && crate::linux_updates::desktop_terminal().is_some()
+    {
+        status["desktop_update_terminal"] = json!(true);
+    }
     #[cfg(target_os = "linux")]
     if parsed.method == "GET"
         && seg_refs.as_slice() == ["api", "v1", "status"]
@@ -3090,6 +3109,15 @@ async fn dispatch_json_route(
                 .await
         }
         ("GET", ["api", "v1", "status"]) => to_val(core.status().await),
+        #[cfg(target_os = "linux")]
+        ("POST", ["api", "v1", "updates", "check"]) => {
+            if !crate::linux_updates::empty_request(body) {
+                return Err(DaemonError::InvalidInput(
+                    "Expected an empty update check request.".into(),
+                ));
+            }
+            core.check_linux_update(paired_generation).await
+        }
         ("GET", ["api", "v1", "storage", "usage"]) => {
             let usage = crate::disk_usage::usage(core.config.data_dir.clone()).await?;
             if paired_generation.is_some_and(|g| g != *core.subscribe_vault_locks().borrow()) {

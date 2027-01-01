@@ -1052,6 +1052,29 @@ impl DaemonCore {
         Ok(runtime.session_lifetime.subscribe())
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn open_update_terminal(&self, generation: u64) -> Result<serde_json::Value> {
+        let vault = self.unlocked.lock().await;
+        if vault.is_none() || *self.vault_lock_generation.borrow() != generation {
+            return Err(DaemonError::VaultLocked);
+        }
+        Ok(json!({"opened": crate::linux_updates::open_terminal()}))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn check_linux_update(
+        &self,
+        paired_generation: Option<u64>,
+    ) -> Result<serde_json::Value> {
+        let mut session = self.vault_session().await?;
+        if paired_generation.is_some_and(|g| g != *self.vault_lock_generation.borrow()) {
+            return Err(DaemonError::VaultLocked);
+        }
+        let report = during_vault_session(&mut session, crate::linux_updates::check()).await?;
+        require_vault_session(&session)?;
+        Ok(report)
+    }
+
     pub(crate) async fn preview_in_vault<T>(
         &self,
         user_consented: bool,
@@ -1299,6 +1322,8 @@ impl DaemonCore {
                 && !self.config.relay_enabled
                 && self.config.overlay_interface.is_none(),
             build_version: Some(crate::BUILD_VERSION.to_owned()),
+            #[cfg(target_os = "linux")]
+            linux_update_installation: Some(crate::linux_updates::installation().to_owned()),
             build_source_commit: crate::BUILD_SOURCE_COMMIT.map(str::to_owned),
             public_handle_publication_enabled: publishing,
             unlocked: account.is_some(),

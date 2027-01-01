@@ -629,7 +629,52 @@ pub(super) fn launch_desktop(
     ))
 }
 
+fn install_update() -> Result<(), &'static str> {
+    use std::io::{self, IsTerminal, Write};
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err("Run wbg updates install from an interactive terminal.");
+    }
+    println!(
+        "Update only Wobbegong from its signed repository. Your automatic update schedule stays unchanged."
+    );
+    print!("Continue? [y/N] ");
+    io::stdout()
+        .flush()
+        .map_err(|_| "Cannot display confirmation.")?;
+    let mut answer = String::new();
+    io::stdin()
+        .read_line(&mut answer)
+        .map_err(|_| "Cannot read confirmation.")?;
+    if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        println!("Cancelled. No packages were changed.");
+        return Ok(());
+    }
+    let result = Command::new("/bin/sh")
+        .args([
+            "-c",
+            include_str!("../../../../../packaging/wobbegong-secure-linux/install-release.sh"),
+            "wobbegong-update",
+            "--update-only",
+        ])
+        .status();
+    let ok = matches!(result, Ok(status) if status.success());
+    if !ok {
+        eprintln!(
+            "Wobbegong could not finish the update. Review the message above before retrying."
+        );
+    }
+    println!("Press Enter to close this update prompt.");
+    let _ = io::stdin().read_line(&mut answer);
+    if ok { Ok(()) } else { Err("Update failed.") }
+}
+
 pub(super) fn manage_updates(action: &str, args: &[String]) -> Result<(), &'static str> {
+    if action == "install" {
+        if !args.is_empty() {
+            return Err("Usage: wbg updates install");
+        }
+        return install_update();
+    }
     // ExecCondition runs in the user service itself. Do not query systemd,
     // start another service or connect to the daemon here.
     if action == "check-activation" {

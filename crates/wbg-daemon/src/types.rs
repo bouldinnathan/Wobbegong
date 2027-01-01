@@ -300,6 +300,10 @@ pub struct StatusResponse {
     /// Version of the running binary. Older daemons omit this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_version: Option<String>,
+    /// Recognized local installation, without checking the publisher's feed.
+    #[cfg(target_os = "linux")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linux_update_installation: Option<String>,
     /// Exact source commit when supplied by the build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_source_commit: Option<String>,

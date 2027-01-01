@@ -270,6 +270,8 @@ records the recovery and publication history.
 - [x] DAY-08 [released] Collapse long encoded values to one line. Copy the full value deliberately and keep private codes out of logs and notifications.
 - [x] DAY-09 [released] Match browser pairing to Wobbegong’s saved theme from the first frame. Fall back to the system light or dark setting. Use the app’s typography, spacing and controls. Check automatic and manual pairing in both modes, including the transition into the app, for any bright flash.
 - [ ] DAY-11 Render Markdown safely in DMs and Space channels. Support emphasis, lists, links, inline code and fenced code blocks. Keep the original message and offer **Copy source**.
+  Development builds now [fold long messages](../clients/wobbegong-secure/README.md#read-long-messages)
+  and copy the complete source even from a collapsed preview.
   Show escaped text, raw HTML and code literally. Preserve code indentation.
   Show the destination before opening an HTTP or HTTPS link and block
   unsafe URL schemes. Rendering a message must never fetch remote images
@@ -4841,6 +4843,10 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
   setup or repair. Daily package-only updates require a separate opt-in.
   The refreshed v0.1.5 installer uses a limited transaction when you decline
   a full system upgrade. The application package remains at 0.1.5-1.
+  Development builds add [Update in Account and Vault](../clients/wobbegong-secure/README.md#update-from-account-and-vault)
+  to check signed notices on request. **Update now** opens a confirmation
+  in a local terminal on supported Linux desktops. Paired browsers and
+  headless installations can copy a package-only update command.
 
 - [ ] EXT-03 Transfer selected settings and encrypted backups across devices without reviving deleted content, cloning node identities or exposing recovery secrets.
 

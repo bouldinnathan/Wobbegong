@@ -20,6 +20,8 @@ mod dm_route;
 pub mod error;
 pub mod ipc;
 mod lan_discovery;
+#[cfg(target_os = "linux")]
+mod linux_updates;
 mod media_inventory;
 mod media_repair;
 pub(crate) mod media_seeds;
