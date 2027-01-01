@@ -285,7 +285,7 @@ records the recovery and publication history.
 - [x] DAY-08 [released] Collapse long encoded values to one line. Copy the full value deliberately and keep private codes out of logs and notifications.
 - [x] DAY-09 [released] Match browser pairing to Wobbegong’s saved theme from the first frame. Fall back to the system light or dark setting. Use the app’s typography, spacing and controls. Check automatic and manual pairing in both modes, including the transition into the app, for any bright flash.
 - [ ] DAY-11 Render Markdown safely in DMs and Space channels. Support emphasis, lists, links, inline code and fenced code blocks. Keep the original message and offer **Copy source**.
-  Development builds now [fold long messages](../clients/wobbegong-secure/README.md#read-long-messages)
+  Linux v0.1.6 can [fold long messages](../clients/wobbegong-secure/README.md#read-long-messages)
   and copy the complete source even from a collapsed preview.
   Show escaped text, raw HTML and code literally. Preserve code indentation.
   Show the destination before opening an HTTP or HTTPS link and block
@@ -4959,7 +4959,7 @@ separate native v1 carrier still needs production integration and review.
   inaccessible through a stale row. At 360 pixels wide, opening a DM
   left an older unseen message unread until **First unread** displayed
   it. Other providers, identity linking and independent clients remain open.
-- [ ] EXT-08 Build a light native desktop experience with optional browser access. Offer simple and advanced layouts, declarative themes, search, quiet hours and per-device privacy controls.
+- [ ] EXT-08 Simplify chat with one Settings gear and a shorter Wobbegong-only update flow. Build a light native desktop with optional browser access, Simple and Advanced layouts, declarative themes, search, quiet hours and per-device privacy controls.
 
   The shared UI has [Simple and Advanced layouts](PRIVACY.md#browser-layout)
   and [quiet hours](PRIVACY.md#development-build-after-v014--quiet-hours)
@@ -4969,6 +4969,70 @@ separate native v1 carrier still needs production integration and review.
   three accents across all four themes. The full native tools now include
   separate Setup, Open and Recovery menu entries. A daily native chat
   client and more flexible custom themes remain open.
+
+### A simpler chat screen and updates
+
+**Proposed for EXT-08.** Start with the shared interface people use today.
+The first change should let someone open a conversation, add a friend and
+send a message without having to understand the vault, router or event log.
+Keep the current [Linux update instructions](../README.md#updates) until
+the new updater ships. REL-21 records the original v0.1.6 button.
+
+1. **Make Simple the default.** Honor saved layout choices. Show chats
+   and Spaces, search, unread counts, the conversation and the composer.
+   Leave the Inspector closed until requested. Keep a quick lock control
+   and one labeled Settings gear beside the profile. Make the gear
+   reachable from a phone conversation without first leaving the chat.
+2. **Give each action one home.** Replace INV, handle lookup and the
+   separate invitation buttons with **Add contact**. Offer find, invite
+   and accept there. Keep mute, members, threads and contact verification
+   in the conversation menu. Put Space administration under **Manage Space**.
+   Keep active call, microphone, camera and **Stop sharing** controls in view.
+3. **Replace the long Account and Vault panel with Settings.** Open one
+   section at a time. Returning to chat restores the draft, scroll position
+   and keyboard focus. Keep important actions reachable in Simple.
+
+   | Settings section | What belongs here |
+   | --- | --- |
+   | Account and devices | Profile, linked devices, sessions, recovery and sign out |
+   | Appearance and notifications | Layout, theme, text size, sounds and quiet hours |
+   | Privacy and safety | Automatic locking, verification preferences, blocked contacts and external media |
+   | Connections | Router setup, trusted routers and connection problems |
+   | Storage and media | Downloads, retention, disk use and playback |
+   | Updates | Installed version, available update, schedule and last result |
+   | Advanced | Routing details, WBG0, event status and diagnostics appropriate to this session |
+
+4. **Ask for attention only when a decision is needed.** Retire the
+   permanent technical ribbon, KEY and NET shortcuts. Keep a compact
+   contact trust indicator. Show a failed send beside its message with
+   **Retry**. Explain a changed identity before sending, a changed router
+   key before reconnecting and a new device before approval. Keep the
+   comparison and blocking rules intact. Put long values behind **Details**
+   with full-value copy. Never hide active sharing or a destructive action.
+5. **Give Updates one primary action at a time.** Use the last verified
+   result and its date. When unknown or stale, show **Check for updates**.
+   Keep network checks on request unless the user opted into a schedule.
+   A verified offer can add a small dot to the gear and a direct shortcut.
+   Show **Update Wobbegong** with the old and new versions, progress, then
+   **Restart now** or **Later**. If current, say so. If offline, offer
+   **Retry**. Block withdrawn or unverifiable offers. Opening Settings
+   or checking must never lock the vault, discard a draft or end a call.
+6. **Remove the terminal from normal desktop updates.** Use a fixed local
+   updater with the operating system's authorization prompt when required.
+   Accept no browser-provided commands, package names or credentials.
+   Recheck signatures and the proposed transaction before installing.
+   Stop if any package besides Wobbegong would change. Leave schedules,
+   roles and services alone. Report the actual installed version before
+   offering restart. Defer restart during active work and explain any
+   unlock needed afterward. Keep **Manual update** for portable, paired
+   browser and headless users without granting remote installation rights.
+
+**Review before shipping.** On desktop and a narrow phone screen, open a
+chat, add a contact, find Settings, return to a draft and stop a share.
+Check that a changed key still interrupts the affected action. On APT
+and pacman, confirm an update changes only Wobbegong and that cancellation
+leaves the installed version alone. The UI changes can ship independently
+while the native updater is being built.
 
 - [ ] EXT-09 Measure idle CPU, memory and battery use. Reduce background work under load. Verify keyboard, screen-reader, touch, contrast, motion and localization support.
 
