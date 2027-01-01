@@ -4095,6 +4095,8 @@ async fn read_receipt_reaches_sender_after_recipient_restart_with_relay_offline(
     let sender_api = IpcTestClient::from_handle(&sender);
     let receiver_api = IpcTestClient::from_handle(&receiver);
     let passphrase = "receipt-restart-fixture";
+    let privacy_path = "/api/v1/account/device-privacy";
+    let default_privacy = json!({"level":"high","custom":null});
     let mut ids = Vec::new();
     for (client, alias) in [(&sender_api, "Sender"), (&receiver_api, "Receiver")] {
         let (status, account) = client
@@ -4104,6 +4106,7 @@ async fn read_receipt_reaches_sender_after_recipient_restart_with_relay_offline(
             )
             .await;
         assert_eq!(status, 200);
+        assert_eq!(account["device_privacy"], default_privacy);
         ids.push(pct_seg(account["account_id"].as_str().unwrap()));
         assert_eq!(
             client
@@ -4220,6 +4223,43 @@ async fn read_receipt_reaches_sender_after_recipient_restart_with_relay_offline(
     let (status, read) = receiver_api.post(&read_path, read_body).await;
     assert_eq!(status, 200);
     assert_eq!(read["updated"], true);
+    // Changing a media preset must not turn previously disabled activity
+    // signals back on. No site grant or free-form data belongs in the vault.
+    let privacy = json!({"level":"medium","custom":{
+        "base":"high","embedded":"auto","images":"tap","gifs":"auto",
+        "audio":"never","lookup":"tap","networkImages":"auto","networkGifs":"tap",
+        "websites":"once","youtube":"tap","commons":"never","browser":"tap",
+        "typing":"never","readReceipts":"never","alerts":"silent"
+    }});
+    assert_eq!(
+        receiver_api.post(privacy_path, privacy.clone()).await,
+        (200, privacy.clone())
+    );
+    let change = recv_matching_event(&mut receiver_events, Duration::from_secs(2), |event| {
+        event["event"] == "device_privacy_changed"
+    })
+    .await;
+    assert_eq!(change["data"], json!({}));
+    let mut with_site = privacy.clone();
+    with_site["custom"]["sites"] = json!(["https://example.invalid"]);
+    let mut bad_choice = privacy.clone();
+    bad_choice["custom"]["typing"] = json!("sometimes");
+    for invalid in [
+        with_site,
+        bad_choice,
+        json!({"level":"custom","custom":null}),
+        json!({"level":"high"}),
+    ] {
+        assert_eq!(receiver_api.post(privacy_path, invalid).await.0, 400);
+    }
+    assert_eq!(
+        receiver_api.get("/api/v1/status").await.1["account"]["device_privacy"],
+        privacy
+    );
+    assert_eq!(
+        sender_api.get("/api/v1/status").await.1["account"]["device_privacy"],
+        default_privacy
+    );
     assert!(
         sender_api.get(&format!("{sender_scope}/messages")).await.1["messages"]
             .as_array()
@@ -4256,12 +4296,27 @@ async fn read_receipt_reaches_sender_after_recipient_restart_with_relay_offline(
     assert_eq!(receiver_api.post(alerts_path, mute_alerts).await.0, 403);
     assert_eq!(receiver_api.get(unread).await.0, 403);
     assert_eq!(
-        receiver_api
-            .post("/api/v1/account/unlock", json!({"passphrase": passphrase}))
-            .await
-            .0,
-        200
+        receiver_api.post(privacy_path, default_privacy).await.0,
+        403
     );
+    let (status, unlocked) = receiver_api
+        .post("/api/v1/account/unlock", json!({"passphrase": passphrase}))
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(unlocked["device_privacy"], privacy);
+    for scope in ["dm", "channel"] {
+        assert_eq!(
+            receiver_api
+                .post(
+                    "/api/v1/typing",
+                    json!({
+                        "scope_kind":scope, "scope_id":contact_id
+                    })
+                )
+                .await,
+            (200, json!({"sent":false}))
+        );
+    }
     assert_eq!(
         receiver_api.get("/api/v1/contacts").await.1["dm_alerts"],
         json!({ "revision": 0, "muted_contacts": [contact_id] })
@@ -4309,6 +4364,17 @@ async fn read_receipt_reaches_sender_after_recipient_restart_with_relay_offline(
         (200, json!({"unread_counts": {}}))
     );
     receiver.shutdown().await;
+    // A stale browser requested /read for the second message after the
+    // restart. Its read must remain local, including on sender retries.
+    let vault = wbg_vault::VaultDb::open_existing(&receiver_dir, passphrase.as_bytes()).unwrap();
+    let second_id = second_id.as_str().unwrap();
+    assert!(vault.dm_read_is_private(second_id).unwrap());
+    assert!(
+        vault
+            .get_outbox_entry(&format!("ack-3:{second_id}"))
+            .unwrap()
+            .is_none()
+    );
     sender.shutdown().await;
     relay.shutdown().await;
 }

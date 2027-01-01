@@ -330,6 +330,7 @@ impl UnlockedRuntime {
             alias: self.alias.clone(),
             identity_pk: self.descriptor.to_wbg0_string()?,
             media_preference_scope: self.media_preference_scope.map(hex::encode),
+            device_privacy: Some(crate::types::DevicePrivacy::load(&self.vault)),
             address: home_domain
                 .filter(|_| {
                     publish_public_handles && !self.vault.handles_withdrawn().unwrap_or(true)
@@ -2011,6 +2012,7 @@ impl DaemonCore {
         // A missing local preference disables automatic saving. It must
         // never prevent the user from opening the vault.
         let media_preference_scope = vault.media_preference_scope().ok();
+        let device_privacy = crate::types::DevicePrivacy::load(&vault);
         let runtime = UnlockedRuntime {
             members: Arc::clone(&self.members),
             local_device_id,
@@ -2081,6 +2083,7 @@ impl DaemonCore {
                 alias,
                 identity_pk,
                 media_preference_scope: media_preference_scope.map(hex::encode),
+                device_privacy: Some(device_privacy),
                 address,
             },
             vault_lock_generation,
@@ -2302,6 +2305,7 @@ impl DaemonCore {
         let publish_address = self.config.publish_public_handles && !vault.handles_withdrawn()?;
 
         let media_preference_scope = vault.media_preference_scope().ok();
+        let device_privacy = crate::types::DevicePrivacy::load(&vault);
         let runtime = UnlockedRuntime {
             members: Arc::clone(&self.members),
             local_device_id,
@@ -2357,6 +2361,7 @@ impl DaemonCore {
             alias: local.alias.clone(),
             identity_pk,
             media_preference_scope: media_preference_scope.map(hex::encode),
+            device_privacy: Some(device_privacy),
             address,
         })
     }
@@ -4889,6 +4894,26 @@ impl DaemonCore {
     // 1:1 Double Ratchet DMs, Outbox Journal & Honest 4-Stage Receipts
     // -------------------------------------------------------------------------
 
+    pub(crate) async fn set_device_privacy(
+        &self,
+        body: &[u8],
+        paired_generation: Option<u64>,
+    ) -> Result<crate::types::DevicePrivacy> {
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        if paired_generation.is_some_and(|g| g != *self.vault_lock_generation.borrow()) {
+            return Err(DaemonError::VaultLocked);
+        }
+        let profile = crate::types::DevicePrivacy::parse(body)
+            .ok_or_else(|| DaemonError::InvalidInput("invalid device privacy settings".into()))?;
+        // Serialize only validated fields. The browser keeps its separate
+        // site permissions and chat-specific exceptions on its own origin.
+        rt.vault
+            .set_device_privacy(&serde_json::to_vec(&profile)?)?;
+        self.emit_event("device_privacy_changed", json!({}));
+        Ok(profile)
+    }
+
     pub(crate) async fn set_verification_policy(
         &self,
         policy: crate::types::VerificationPolicy,
@@ -5611,7 +5636,10 @@ impl DaemonCore {
                     "only a received, undeleted DM can be marked read".to_string(),
                 ));
             }
-            let ack = if share_read && !rt.vault.dm_read_is_private(&req.message_id)? {
+            let ack = if share_read
+                && crate::types::DevicePrivacy::load(&rt.vault).share_read_receipts()
+                && !rt.vault.dm_read_is_private(&req.message_id)?
+            {
                 Self::dm_receipt_ack(
                     &rt.vault,
                     rt.account_id.to_bytes(),
