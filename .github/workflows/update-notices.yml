@@ -1,0 +1,39 @@
+name: Linux update notice expiry
+
+on:
+  schedule:
+    - cron: '37 12 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  expiry:
+    if: github.repository == 'bouldinnathan/Wobbegong'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: packages
+          persist-credentials: false
+          sparse-checkout: |
+            native/stable
+            portable/stable
+      - name: Warn the publisher one week before either notice expires
+        shell: python3 -I {0}
+        run: |
+          import json, time
+          from pathlib import Path
+
+          deadline = time.time() + 7 * 86400
+          due = []
+          for kind in ("native", "portable"):
+              notice = json.loads(Path(kind, "stable", "index.json").read_bytes())
+              if notice["expires_at"] <= deadline:
+                  due.append(kind)
+          if due:
+              raise SystemExit("The following Linux notices expire within seven days or have expired. "
+                               "Renew or replace " + " and ".join(due)
+                               + ". See packaging/wobbegong-secure-linux/RELEASE.md on main.")

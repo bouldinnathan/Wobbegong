@@ -252,7 +252,12 @@ offer and the withdrawn range. A pause must cover the last offer.
 Only use `--initial-native-notice` if no system notice has ever been issued.
 If history is missing, recover it before signing.
 
-System notices expire after 30 days. To refresh the dates on the same
+System notices expire after 30 days. The [daily expiry check](../../.github/workflows/update-notices.yml)
+reads both stable notices from the published `packages` branch. It fails
+when either has seven days or less left. Renew each affected notice before
+its own deadline. The check has no signing key or write access.
+
+To refresh the dates on the same
 approved offer or pause, check the signing clock and run the following.
 
 ```sh
