@@ -17,9 +17,12 @@ At the separate scheduling prompt, **Enter** keeps your existing schedule,
 even a full-system one. After choosing Wobbegong only, type `y` there to
 switch to daily Wobbegong-only updates.
 
-The v0.1.5 installer was refreshed. Commands with its earlier checksum stop
-before running the new download. Copy the entire current command and keep
-the checksum check.
+Already have Wobbegong? Use the [one-time package update](#updates)
+to get the new button. Then open **Account and Vault → Update** in the
+upper-right corner. **Update Wobbegong only** opens a local terminal
+for confirmation on supported Linux desktops. Other packages and your
+update schedule stay unchanged. Paired browsers can copy the update
+command to run on the host.
 
 Keep or edit the suggested name and set your vault passphrase. The desktop
 launcher pairs its window automatically on supported browsers. If asked, run
@@ -117,8 +120,8 @@ installs this replaces `--accept-system-upgrade`. Keep portable and
 offline commands unchanged.
 
 Run `wbg updates` to compare installed and running versions and check
-system-managed updates. The v0.1.5 CLI cannot show the new timer. Check
-it with `systemctl status wobbegong-only-updates.timer`.
+Wobbegong-only and system-wide schedules. Run `wbg updates install`
+to confirm a Wobbegong-only update in a terminal.
 After an upgrade, reopen the desktop or restart your
 service. A headless restart locks the vault. Restarting a router briefly
 interrupts forwarding.
@@ -149,10 +152,6 @@ Disable the system-managed option on Ubuntu or Debian with
 `sudo systemctl disable --now wobbegong-arch-updates.timer`.
 
 ## Removal
-
-If you use the v0.1.5 uninstaller and enabled Wobbegong-only updates, first
-run the update command with `--update-only --manual-updates`. This removes
-the timer and service that this uninstaller does not recognize.
 
 Close Wobbegong and run `wobbegong-uninstall --check` to preview removal.
 Run `wobbegong-uninstall` as the service user to remove the package and
