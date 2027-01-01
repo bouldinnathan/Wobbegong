@@ -19912,6 +19912,7 @@ class WobbegongSecureClientTests(unittest.TestCase):
             self.assertEqual(post.locator("pre code").text_content(), "    indented  ")
             expect(cards.nth(4).locator(".md-safe-link, img, .consent-unfurl-box")).to_have_count(0)
             expect(cards.nth(4).locator(".msg-body")).to_contain_text('<img src=')
+            post.get_by_role("button", name="Message options").click()
             post.get_by_role("button", name="Copy source").click()
             self.assertEqual(page.evaluate("window.copied"), markdown)
             post.get_by_role("button", name="Visit", exact=True).click()
@@ -19924,6 +19925,7 @@ class WobbegongSecureClientTests(unittest.TestCase):
             visit.click()
             self.assertEqual(page.evaluate("window.visited"), [[link, "_blank", "noopener,noreferrer"]])
             self.assertEqual(requests, [])
+            post.get_by_role("button", name="Message options").click()
             post.get_by_role("button", name="Edit", exact=True).click()
             editor = post.locator(".msg-edit-textarea")
             expect(editor).to_have_value(markdown)
@@ -19936,6 +19938,7 @@ class WobbegongSecureClientTests(unittest.TestCase):
             page.route("**/api/v1/status", desktop)
             page.route("**/api/v1/desktop/open-browser", lambda route: route.fulfill(json={"opened": False}))
             page.reload()
+            post.get_by_role("button", name="Message options").click()
             post.get_by_role("button", name="Copy source").click()
             self.assertEqual(page.evaluate("window.copied"), revised)
             toggle.click()
@@ -20127,7 +20130,8 @@ class WobbegongSecureClientTests(unittest.TestCase):
         from test_real_browser_e2e import locate_chromium_executable
 
         daemon = self.mock_daemon.state
-        daemon.account = {"account_id": "WBG0:preview", "alias": "Reader", "media_preference_scope": "a" * 32}
+        daemon.account = {"account_id": "WBG0:preview", "alias": "Reader", "media_preference_scope": "a" * 32,
+                          "device_privacy": {"level": "high", "custom": None}}
         daemon.unlocked = True
         peer = "WBG0:viewer"
         daemon.contacts[peer] = {"contact_id": peer, "alias": "Viewer"}
@@ -20146,7 +20150,13 @@ class WobbegongSecureClientTests(unittest.TestCase):
 
         def observe(route):
             request = route.request
-            if request.url.endswith(("/read", "/read-local")):
+            if request.url.endswith("/account/device-privacy"):
+                saved = request.post_data_json
+                self.assertEqual(set(saved), {"level", "custom"})
+                self.assertNotIn("example.org", json.dumps(saved))
+                daemon.account["device_privacy"] = saved
+                route.fulfill(json=saved)
+            elif request.url.endswith(("/read", "/read-local")):
                 reads.append((request.url.rsplit("/", 1)[-1], request.post_data_json["message_id"]))
                 route.continue_()
             elif request.url.endswith("/embeds/unfurl"):
@@ -20180,14 +20190,15 @@ class WobbegongSecureClientTests(unittest.TestCase):
 
             def apply():
                 page.locator("#embed-privacy-save").click()
+                expect(page.locator("#embed-privacy-effective")).to_contain_text("Saved")
                 page.locator("#modal-vault .modal-close").click()
 
             expect(preview).to_be_visible()
             expect(card).to_be_visible()
             self.assertEqual(requests, ["wobbegong"])
             privacy()
-            expect(level).to_have_value("high")
-            level.select_option("paranoid")
+            expect(level.locator("input:checked")).to_have_value("high")
+            level.locator('input[value="paranoid"]').check()
             apply()
             expect(card).to_be_hidden()
             expect(preview).to_be_hidden()
@@ -20202,8 +20213,8 @@ class WobbegongSecureClientTests(unittest.TestCase):
             expect(preview).to_be_hidden()
             expect(card).to_be_hidden()
             privacy()
-            expect(level).to_have_value("paranoid")
-            level.select_option("custom")
+            expect(level.locator("input:checked")).to_have_value("paranoid")
+            level.locator('input[value="custom"]').check()
             page.locator("#embed-privacy-base").select_option("high")
             page.locator("#embed-privacy-lookup").select_option("never")
             page.locator("#embed-privacy-websites").select_option("never")
@@ -20217,7 +20228,7 @@ class WobbegongSecureClientTests(unittest.TestCase):
             self.assertEqual(requests, ["wobbegong", "device"])
             expect(page.get_by_text("example.org · Preview blocked by privacy settings")).to_be_visible()
             privacy()
-            level.select_option("low")
+            level.locator('input[value="low"]').check()
             page.locator("#embed-privacy-sites summary").click()
             page.locator("#embed-privacy-site").fill("example.org")
             page.locator("#embed-privacy-all").click()
@@ -20225,26 +20236,32 @@ class WobbegongSecureClientTests(unittest.TestCase):
             expect(page.get_by_text("Verified site", exact=True)).to_be_visible()
             self.assertEqual(requests.count("website"), 1)
             privacy()
-            level.select_option("medium")
+            level.locator('input[value="medium"]').check()
             apply()
             expect(page.get_by_text("Verified site", exact=True)).to_be_hidden()
             privacy()
             page.locator("#embed-privacy-sites summary").click()
             page.locator("#embed-privacy-list button").click()
-            level.select_option("custom")
+            level.locator('input[value="custom"]').check()
             expect(page.locator("#embed-privacy-lookup")).to_have_value("never")
+            expect(page.locator("#embed-privacy-typing")).to_have_value("never")
+            page.locator("#embed-privacy-base").select_option("medium")
+            expect(page.locator("#embed-privacy-readReceipts")).to_have_value("never")
             expect(page.locator("#embed-privacy-typing")).to_have_value("never")
             page.locator("#embed-privacy-reset").click()
             expect(page.locator("#embed-privacy-lookup")).to_have_value("auto")
             page.locator("#embed-privacy-cancel").click()
-            expect(level).to_have_value("medium")
+            expect(level.locator("input:checked")).to_have_value("medium")
             page.locator("#embed-privacy-list button").click()
-            level.select_option("low")
+            level.locator('input[value="low"]').check()
             apply()
             private = dict(row, message_id="read-privately", created_at_ms=4, body="Private",
                            receipt_state="DeliveredToRecipient")
             daemon.dm_messages[peer].append(private)
             daemon.messages_index[private["message_id"]] = private
+            # A new loopback port has no localStorage. The vault still
+            # supplies the level and activity rules before the first read.
+            page.evaluate("localStorage.clear()")
             with page.expect_response("**/read-local"):
                 page.reload()
             self.assertEqual(reads, [("read-local", "read-privately")])
@@ -20254,7 +20271,7 @@ class WobbegongSecureClientTests(unittest.TestCase):
             page.locator("#compose-input").fill("Still private after switching presets")
             self.assertEqual(daemon.typing_events, [])
             privacy()
-            level.select_option("custom")
+            level.locator('input[value="custom"]').check()
             page.locator("#embed-privacy-typing").select_option("share")
             page.locator("#embed-privacy-readReceipts").select_option("share")
             page.locator("#embed-privacy-alerts").select_option("standard")
@@ -23512,6 +23529,8 @@ const mobileGrid = byId.get("workspace-grid");
     await layout.dispatch("change", { currentTarget: layout });
     if (localStore.get("wbg_ui_pref_layout") !== mode) throw new Error("The browser must remember its layout");
   };
+  checkLayout("simple", false);
+  await chooseLayout("advanced");
   checkLayout("advanced", true);
   await chooseLayout("simple");
   checkLayout("simple", false);
@@ -23523,7 +23542,7 @@ const mobileGrid = byId.get("workspace-grid");
 const inspectorWasCollapsed = mobileGrid.classList.contains("inspector-collapsed");
 phoneMediaQuery.matches = true;
 await byId.get("btn-toggle-inspector").click();
-await byId.get("vault-status-pill").click();
+await byId.get("btn-footer-vault").click();
 async function androidBack() {
   let handled = false;
   await document.dispatch("wbg-android-back", { preventDefault() { handled = true; } });
@@ -23984,8 +24003,11 @@ expectSafetyDialogCleared();
 if (document.activeElement !== byId.get("compose-input")) {
   throw new Error("A delayed clipboard denial should leave the dismissed safety code clear");
 }
+const verifyContactButton = byId.get("btn-verify-contact");
+const unverifiedContact = () => verifyContactButton.textContent === "Verify" &&
+  verifyContactButton.getAttribute("aria-label") === "Unverified contact. Verify 60-digit safety code";
 if (!byId.get("modal-verify").classList.contains("hidden") ||
-    !byId.get("btn-verify-contact").textContent.includes("Unverified") ||
+    !unverifiedContact() ||
     contactVerifyCalls.length) {
   throw new Error("Deferring verification must leave the contact unverified");
 }
@@ -24023,7 +24045,7 @@ if (contactVerifyCalls.length || !safetyFeedback.textContent.includes("60 digits
   throw new Error("An unexpected character among 60 digits must be rejected locally");
 }
 await submitSafetyCode("00000-".repeat(11) + "00000");
-if (!byId.get("btn-verify-contact").textContent.includes("Unverified") ||
+if (!unverifiedContact() ||
     byId.get("modal-verify").classList.contains("hidden") || safetySubmit.disabled ||
     !safetyFeedback.textContent.includes("don’t match") || !byId.get("btn-send-message").disabled) {
   throw new Error("A wrong peer code must leave the contact unverified and the form open");
@@ -24034,7 +24056,8 @@ await new Promise((r) => setTimeout(r, 60));
 
 if (contactVerifyCalls.length !== beforeCorrectedCode + 1 || contactVerifyCalls.at(-1).safety_code !== exchangedCode ||
     contactVerifyCalls.some(call => call.contact_id !== "WBG0:peer_bob_99") ||
-    !byId.get("btn-verify-contact").textContent.includes("Verified Shield")) {
+    verifyContactButton.textContent !== "✓ Verified" ||
+    verifyContactButton.getAttribute("aria-label") !== "Contact verified. View safety code") {
   throw new Error("A corrected space-separated code must verify once in the daemon's canonical format");
 }
 if (!composePolicy.textContent.startsWith("Verified contact ·") || byId.get("btn-send-message").disabled) {
@@ -24463,8 +24486,8 @@ const alertsFixturePost = (path, body) => window.fetch(path, {
 });
 await alertsFixturePost("/api/v1/fixture/peer-status", { connected: false });
 await waitForUi(() => !composerConnection.classList.contains("hidden") &&
-  composerConnectionStatus.textContent.includes("Encrypted DMs queue here"),
-  "A disconnected mesh must explain encrypted DM queuing");
+  composerConnectionStatus.textContent.includes("Offline. Messages will retry when connected."),
+  "A disconnected mesh must explain that messages retry once connected");
 if (composerPendingDms.classList.contains("hidden") || byId.get("btn-send-message").disabled) {
   throw new Error("With no peers, sending and opening the pending queue must still be available");
 }
@@ -31095,7 +31118,7 @@ process.exit(0);
             page.get_by_role("textbox", name="Alt text for gif-coffee.gif").fill(draft_description)
             with page.expect_request(lambda request: "/api/v1/dms/" in request.url
                                      and request.url.endswith(("/send", "/send-once"))) as queued:
-                page.get_by_role("button", name="Send Sealed", exact=True).click()
+                page.get_by_role("button", name="Send", exact=True).click()
             self.assertEqual(queued.value.post_data_json["attachments"][0]["alt_text"], draft_description)
             expect(page.get_by_role("img", name=draft_description)).to_be_visible()
 
@@ -31629,6 +31652,7 @@ process.exit(0);
             expect(chats).to_have_text("Chats (1)")
             self.assertEqual(old_unread["receipt_state"], "DeliveredToRecipient")
             self.assertTrue(page.locator("#compose-form").evaluate("(form) => form.scrollWidth <= form.clientWidth"))
+            page.locator("#compose-add").tap()
             page.get_by_role("button", name="Find an image").tap()
             image_picker = page.get_by_role("dialog", name="Find an image")
             expect(image_picker.get_by_role("searchbox", name="Search images")).to_be_focused()
@@ -31645,9 +31669,10 @@ process.exit(0);
             compose = page.get_by_role("textbox", name="Message", exact=True)
             assert compose.bounding_box()["width"] >= 200
             compose.fill("Reply from the phone layout")
-            page.get_by_role("button", name="Send Sealed", exact=True).tap()
+            page.get_by_role("button", name="Send", exact=True).tap()
             expect(page.get_by_text("Reply from the phone layout", exact=True)).to_be_visible()
 
+            page.locator("#chat-more").tap()
             page.get_by_role("button", name="Inspector", exact=True).tap()
             expect(page.get_by_role("button", name="Close inspector")).to_be_focused()
             expect(page.get_by_role("log")).to_be_hidden()
@@ -31673,6 +31698,7 @@ process.exit(0);
             expect(page.get_by_role("log")).to_be_visible()
             chats.tap()
             expect(sidebar).to_be_visible()
+            page.locator("#btn-rail-invites").tap()
             page.locator("#btn-create-invite-open").tap()
             page.locator("#btn-generate-invite").tap()
             invite_code = page.locator("#generated-invite-code")

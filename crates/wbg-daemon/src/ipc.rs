@@ -1470,6 +1470,12 @@ async fn serve_ui_gateway_request(
         // Only the native desktop's own paired session can offer a terminal.
         // A remote browser, phone or regular API client gets no launch route.
         #[cfg(target_os = "linux")]
+        (false, "POST", ["api", "v1", "updates", "check"])
+            if desktop.is_some() && crate::linux_updates::empty_request(&body.bytes) =>
+        {
+            core.check_linux_update(desktop, true).await
+        }
+        #[cfg(target_os = "linux")]
         (false, "POST", ["api", "v1", "desktop", "update"]) => match desktop {
             Some(generation) if crate::linux_updates::empty_request(&body.bytes) => {
                 core.open_update_terminal(generation).await
@@ -3134,7 +3140,7 @@ async fn dispatch_json_route(
                     "Expected an empty update check request.".into(),
                 ));
             }
-            core.check_linux_update(paired_generation).await
+            core.check_linux_update(paired_generation, false).await
         }
         ("GET", ["api", "v1", "storage", "usage"]) => {
             let usage = crate::disk_usage::usage(core.config.data_dir.clone()).await?;

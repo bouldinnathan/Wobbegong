@@ -1123,19 +1123,22 @@ impl DaemonCore {
         if vault.is_none() || *self.vault_lock_generation.borrow() != generation {
             return Err(DaemonError::VaultLocked);
         }
-        Ok(json!({"opened": crate::linux_updates::open_terminal()}))
+        Ok(json!({"opened": crate::linux_updates::open_terminal(generation)}))
     }
 
     #[cfg(target_os = "linux")]
     pub(crate) async fn check_linux_update(
         &self,
         paired_generation: Option<u64>,
+        allow_terminal_review: bool,
     ) -> Result<serde_json::Value> {
         let mut session = self.vault_session().await?;
         if paired_generation.is_some_and(|g| g != *self.vault_lock_generation.borrow()) {
             return Err(DaemonError::VaultLocked);
         }
-        let report = during_vault_session(&mut session, crate::linux_updates::check()).await?;
+        let desktop = paired_generation.filter(|_| allow_terminal_review);
+        let report =
+            during_vault_session(&mut session, crate::linux_updates::check(desktop)).await?;
         require_vault_session(&session)?;
         Ok(report)
     }

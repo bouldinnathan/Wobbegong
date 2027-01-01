@@ -1566,18 +1566,9 @@
             Require verified contacts for direct messages, files and calls
           </label>
           <section id="embed-privacy-settings" class="stack-form" aria-labelledby="embed-privacy-title">
-            <h4 id="embed-privacy-title">Preview privacy</h4>
-            <div class="embed-privacy-row">
-              <label for="embed-privacy-level" class="field-label">Privacy level</label>
-              <select id="embed-privacy-level" class="field-input">
-                <option value="low">Low</option>
-                <option value="medium">Medium</option>
-                <option value="high" selected>High</option>
-                <option value="paranoid">Paranoid</option>
-                <option value="custom">Custom</option>
-              </select>
-            </div>
-            <p id="embed-privacy-description" class="muted-note"></p>
+            <fieldset id="embed-privacy-level">
+              <legend id="embed-privacy-title">Preview privacy</legend>
+            </fieldset>
             <div id="embed-privacy-custom" class="stack-form hidden">
               <div class="embed-privacy-row">
                 <label for="embed-privacy-base">Start from</label>
@@ -1590,7 +1581,7 @@
               </div>
               <label><input type="checkbox" id="embed-privacy-changes"> Show changes only</label>
               <div id="embed-privacy-options"></div>
-              <button type="button" class="btn btn-sm btn-secondary" id="embed-privacy-reset">Reset to starting preset</button>
+              <button type="button" class="btn btn-sm btn-secondary" id="embed-privacy-reset">Reset all rules, including activity and alerts</button>
             </div>
             <details id="embed-privacy-sites">
               <summary>Allowed and blocked websites</summary>
@@ -1612,7 +1603,7 @@
               <button type="button" id="embed-privacy-cancel" class="btn btn-secondary btn-sm">Cancel</button>
             </div>
             <p id="embed-privacy-effective" role="status" class="muted-note"></p>
-            <p class="muted-note" id="embed-privacy-storage">Saved for this vault in this browser at this address. A different browser or port has separate settings.</p>
+            <p class="muted-note" id="embed-privacy-storage"></p>
           </section>
           <details id="removed-contacts" class="hidden">
             <summary>Removed contacts</summary>
@@ -1819,7 +1810,6 @@
           </p>
           <button type="button" class="btn btn-secondary btn-sm" id="settings-inspector">Open security inspector</button>
           <button type="button" class="btn btn-secondary btn-sm" id="settings-pending">Pending delivery</button>
-          <div id="settings-technical"></div>
         </section>
         </div>
       </div>

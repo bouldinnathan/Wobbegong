@@ -45,6 +45,26 @@ LOCAL_CLIENT_BIN = REPO_ROOT / "clients" / "wobbegong-local" / "wobbegong-local"
 VIEWPORT = {"width": 1440, "height": 900}
 
 
+def open_settings(page, section="account"):
+    page.locator("#btn-footer-vault").click()
+    page.locator(f'#modal-vault [data-section="{section}"]').click()
+
+
+def open_inspector(page):
+    page.locator("#chat-more").click()
+    page.locator("#btn-toggle-inspector").click()
+
+
+def message_action(page, label):
+    """Open the options on the first message offering this exact action."""
+    action = page.locator(".msg-action-btn, .reaction-chip", has_text=re.compile(f"^{re.escape(label)}$"))
+    card = page.locator("#message-timeline .msg-card").filter(has=action).first
+    more = card.get_by_role("button", name="Message options")
+    if more.get_attribute("aria-expanded") != "true":
+        more.click()
+    card.locator(action).click()
+
+
 def locate_wbg_binary(name: str) -> Path:
     """Locate `wbgd` or `wbg` in shared cargo `target/{release,debug}` or PATH."""
     for profile in ("debug", "release"):
@@ -575,7 +595,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             device_code = "WBG-LINK-DEVICE-1:" + key
             check_qr(new, "device-source", device_code)
             self.assertTrue(new.locator("#link-new").evaluate("e => e.scrollWidth <= e.clientWidth"))
-            owner.locator("#vault-status-pill").click()
+            open_settings(owner)
             owner.locator("#link-owner > summary").click()
             expect(owner.locator("#link-roster-label")).to_contain_text("0 of 16")
             owner.locator("#link-owner-request").fill(request)
@@ -687,7 +707,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             expect(reopened.locator("#history-target-pass")).to_have_value("")
             history.click()
             expect(code).to_have_value("")
-            owner.locator("#vault-status-pill").click()
+            open_settings(owner)
             owner.locator("#link-owner > summary").click()
             owner.locator("#history-owner > summary").click()
             owner.locator("#history-approved > summary").click()
@@ -882,7 +902,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             expect(page.locator("#message-timeline")).to_contain_text(message)
 
         def open_links(page):
-            page.locator("#vault-status-pill").click()
+            open_settings(page)
             if not page.locator("#link-owner[open]").count():
                 page.locator("#link-owner > summary").click()
 
@@ -1325,7 +1345,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             for page in (owner, peer):
                 page.locator("#verify-safety-input").fill(safety)
                 page.locator('#verify-contact-form button[type="submit"]').click()
-                expect(page.locator("#btn-verify-contact")).to_contain_text("Verified Shield")
+                expect(page.locator("#btn-verify-contact")).to_have_text("✓ Verified")
             return contact_process, peer, peer_id
 
         def review_received(page, password, contact, action, duration=None, other=None, missed=False):
@@ -2970,7 +2990,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                     phone.step("ownerverify", safety=safety, peer=contact_id)
                     page.locator("#verify-safety-input").fill(safety)
                     page.locator('#verify-contact-form button[type="submit"]').click()
-                    expect(page.locator("#btn-verify-contact")).to_contain_text("Verified Shield")
+                    expect(page.locator("#btn-verify-contact")).to_have_text("✓ Verified")
                     phone.step("ownerfirst")
 
                 other_id = None
@@ -4359,7 +4379,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                     # Exercise a name-only update through the original desktop.
                     # No new DM, new grant or activation of the other chat.
                     if not reopened.locator("#tab-btn-security").is_visible():
-                        reopened.locator("#btn-toggle-inspector").click()
+                        open_inspector(reopened)
                     reopened.locator("#tab-btn-security").click()
                     reopened.locator("#contact-name-panel > summary").click()
                     expect(reopened.locator("#contact-name-id")).to_have_text(peer_id)
@@ -4900,7 +4920,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             warning = source.locator("#recovery-warning summary")
             people = source.locator("#recovery-warning-contacts")
             progress = source.locator("#recovery-warning-progress")
-            source.locator("#vault-status-pill").click()
+            open_settings(source)
             source.locator("#vault-recover-access").click()
             warning.click()
             expect(source.locator("#recovery-warning-list")).to_be_hidden()
@@ -4909,7 +4929,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             source.locator("#btn-verify-contact").click()
             source.locator("#verify-safety-input").fill(api(contact, "contacts")["contacts"][0]["safety_code"])
             source.locator("#verify-code-submit").click()
-            expect(source.locator("#btn-verify-contact")).to_contain_text("Verified Shield")
+            expect(source.locator("#btn-verify-contact")).to_have_text("✓ Verified")
 
             # A separate browser pairing shares the open vault, never the source cookie.
             observer = pair(browser, "source")
@@ -4918,7 +4938,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             self.assertTrue(observed["browser_session_id"] != original["browser_session_id"])
             self.assertTrue(observed["account"]["account_id"] == original["account"]["account_id"])
             observer.locator("#contacts-list").get_by_text("diver", exact=True).click()
-            source.locator("#vault-status-pill").click()
+            open_settings(source)
             field = source.locator("#modal-unlock-passphrase")
             feedback = source.locator("#vault-passphrase-status")
             for attempt, code, result in (
@@ -4943,7 +4963,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             field.fill(passphrase)
             source.locator("#modal-vault [data-close-modal]").click()
             self.assertTrue(field.evaluate("input => !input.value"))
-            source.locator("#vault-status-pill").click()
+            open_settings(source)
             expect(feedback).to_be_empty()
             source.locator("#vault-recover-access").click()
             expect(source.locator("#recovery-status")).to_contain_text("before locking")
@@ -4972,14 +4992,14 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             warning.click()
             expect(progress).to_have_text("0 of 1 marked as warned.")
             people.get_by_role("checkbox").check()
-            observer.locator("#vault-status-pill").click()
+            open_settings(observer)
             observer.locator("#vault-recover-access").click()
             observer.locator("#recovery-warning summary").click()
             expect(observer.locator("#recovery-warning-progress")).to_have_text("0 of 1 marked as warned.")
             source.keyboard.press("Escape")
             expect(people).to_be_empty()
             expect(progress).to_be_empty()
-            expect(source.locator("#vault-status-pill")).to_be_focused()
+            expect(source.locator("#btn-footer-vault")).to_be_focused()
             source.locator("#btn-quick-lock").click()
             expect(source.locator("#vault-status-label")).to_have_text("Vault Locked")
             expect(observer.locator("#vault-status-label")).to_have_text("Vault Locked")
@@ -5786,7 +5806,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                     expect(page.locator("#conversation-panel")).to_be_visible()
                     if page is page_alice:
                         expect(page.locator("#local-account-address")).to_be_hidden()
-                        page.locator("#mesh-status-pill").click()
+                        open_settings(page, "network")
                         page.locator("#server-domain-input").fill(relay_addr)
                         page.locator('#server-domain-form button[type="submit"]').click()
                         expect(page.locator("#local-account-address")).to_have_text(
@@ -5801,6 +5821,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                     )
 
                 # 3. Connect by `handle@domain` WITHOUT copying any `WBG0:` invite blob + Verify 60-Digit Code
+                page_bob.locator("#btn-rail-invites").click()
                 page_bob.locator("#btn-add-handle-open").click()
                 expect(page_bob.locator("#modal-invites")).to_be_visible()
                 page_bob.locator("#resolve-handle-input").fill(kestrel_handle)
@@ -5818,7 +5839,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                     "```"
                 )
                 page_bob.locator("#compose-input").fill(md_initial)
-                page_bob.locator("#btn-send-message").click()
+                page_bob.locator("#compose-form").get_by_role("button", name="Send", exact=True).click()
 
                 # Verify Kestrel's contact list auto-populates via NDJSON and renders Markdown + code block
                 alice_bob_contact = page_alice.locator("#contacts-list .nav-item").first
@@ -5839,9 +5860,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 ).to_have_text("Direct X3DH")
 
                 # Inline author-signed message edit on Marlin -> live `(edited)` sync on Kestrel!
-                page_bob.locator(
-                    "#message-timeline .msg-action-btn", has_text="Edit"
-                ).first.click()
+                message_action(page_bob, "Edit")
                 expect(page_bob.locator("#message-timeline .msg-edit-textarea")).to_be_visible()
                 md_edited = (
                     "Verified **Direct X3DH** + inline author-signed edit:\n"
@@ -5870,10 +5889,15 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 for width in (1280, 412):
                     page_alice.set_viewport_size({"width": width, "height": 800})
                     if width == 1280:
+                        expect(page_alice.locator("#right-inspector")).to_be_hidden()
+                        open_inspector(page_alice)
                         expect(page_alice.locator("#right-inspector")).to_be_visible()
+                    expect(page_alice.locator("#chat-more")).to_be_visible()
+                    expect(page_alice.locator("#btn-toggle-call-deck")).to_be_visible()
                     clipped = page_alice.locator("#conv-header").evaluate("""header => {
                         const bounds = header.getBoundingClientRect();
                         return [...header.querySelectorAll(".conv-header-actions button")]
+                            .filter(button => button.getClientRects().length)
                             .filter(button => {
                                 const r = button.getBoundingClientRect();
                                 const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
@@ -5883,6 +5907,10 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                     self.assertEqual(clipped, [], f"Clipped conversation controls at width {width}")
 
                 # Open from the phone-size view before comparing codes.
+                page_alice.locator("#chat-more").click()
+                expect(page_alice.locator("#chat-tools #btn-open-search")).to_be_visible()
+                expect(page_alice.locator("#chat-tools #btn-quick-lock")).to_be_visible()
+                page_alice.locator("#chat-more").click()
                 page_alice.get_by_role("button", name="Unverified contact. Verify 60-digit safety code").click()
                 expect(page_alice.locator("#modal-verify")).to_be_visible()
                 page_alice.set_viewport_size(VIEWPORT)
@@ -5903,11 +5931,11 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 page_alice.locator('#verify-contact-form button[type="submit"]').click()
                 page_bob.locator('#verify-contact-form button[type="submit"]').click()
 
-                expect(page_alice.locator("#btn-verify-contact")).to_contain_text(
-                    "Verified Shield", timeout=10000
+                expect(page_alice.locator("#btn-verify-contact")).to_have_text(
+                    "✓ Verified", timeout=10000
                 )
-                expect(page_bob.locator("#btn-verify-contact")).to_contain_text(
-                    "Verified Shield", timeout=10000
+                expect(page_bob.locator("#btn-verify-contact")).to_have_text(
+                    "✓ Verified", timeout=10000
                 )
                 expect(page_alice.locator("#contacts-list .trust-verified")).to_contain_text(
                     "Verified"
@@ -5983,6 +6011,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
 
                 # 4. Live 1:1 Double Ratchet DM + Multi-Chunk Encrypted PNG Upload
                 with page_alice.expect_file_chooser() as fc_info:
+                    page_alice.locator("#compose-add").click()
                     page_alice.locator("#btn-attach-media").click()
                 fc_info.value.set_files(str(png_upload_path))
                 expect(page_alice.locator("#compose-attachments-list")).to_be_visible(
@@ -6059,6 +6088,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 record_note = page_alice.get_by_role("button", name="Record a voice note")
                 stop_note = page_alice.get_by_role("button", name="Stop recording")
                 note_preview = page_alice.locator("#voice-note-preview")
+                page_alice.locator("#compose-add").click()
                 record_note.click()
                 expect(stop_note).to_be_visible()
                 self.assertEqual(page_alice.evaluate("window.testMicTrack.readyState"), "live")
@@ -6067,6 +6097,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 self.assertEqual(page_alice.evaluate("window.testMicTrack.readyState"), "ended")
                 self.assertEqual(voice_requests, [], "Discarded audio must stay on the device")
 
+                page_alice.locator("#compose-add").click()
                 record_note.click()
                 expect(stop_note).to_be_visible()
                 # Let the fake microphone supply audio for the real encoder.
@@ -6098,7 +6129,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                     timeout=15000,
                 )
                 expect(page_bob.locator("#message-timeline")).to_contain_text("voice-note.webm")
-                page_alice.locator("#vault-status-pill").click()
+                open_settings(page_alice, "storage")
                 page_alice.get_by_role("button", name="Manage local copies").click()
                 local_files = page_alice.locator("#local-media-inventory-results")
                 expect(local_files.locator(".attachment-filename", has_text="wbg0-reef-telemetry.png")).to_have_count(1)
@@ -6146,9 +6177,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 expect(page_alice.locator("#message-timeline")).to_contain_text(
                     chan_root_text, timeout=15000
                 )
-                page_alice.locator(
-                    "#message-timeline .reaction-chip", has_text="+ 🔒"
-                ).first.click()
+                message_action(page_alice, "+ 🔒")
                 expect(
                     page_alice.locator("#message-timeline .reaction-chip", has_text="🔒 1")
                 ).to_be_visible(timeout=15000)
@@ -6200,17 +6229,13 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 ).to_be_visible(timeout=15000)
 
                 # Marlin reacts with ⚡ -> verify live sync back to Kestrel
-                page_bob.locator(
-                    "#message-timeline .reaction-chip", has_text="+ ⚡"
-                ).first.click()
+                message_action(page_bob, "+ ⚡")
                 expect(
                     page_alice.locator("#message-timeline .reaction-chip", has_text="⚡ 1")
                 ).to_be_visible(timeout=15000)
 
                 # Open Thread drawer in Kestrel & send a thread reply -> verify live sync in Marlin
-                page_alice.locator(
-                    "#message-timeline .msg-action-btn", has_text="Thread"
-                ).first.click()
+                message_action(page_alice, "Thread")
                 expect(page_alice.locator("#thread-active-wrap")).to_be_visible()
                 thread_reply_alice = "Focused side-thread reply encrypted under Space Epoch #1."
                 page_alice.locator("#thread-compose-input").fill(thread_reply_alice)
@@ -6339,9 +6364,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 page_alice.locator("#compose-input").fill("")
 
                 #    (b) Cryptographic delete tombstone live sync across blind relay
-                page_alice.locator(
-                    "#message-timeline .msg-action-danger", has_text="Delete"
-                ).first.click()
+                message_action(page_alice, "Delete")
                 expect(page_alice.locator("#message-timeline")).to_contain_text(
                     "Message deleted", timeout=15000
                 )
@@ -6367,6 +6390,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
 
                 #    (d) Vault Lock zeroizes decrypted blob URLs in RAM & Unlock restores session
                 with page_alice.expect_file_chooser() as unused_file_chooser:
+                    page_alice.locator("#compose-add").click()
                     page_alice.locator("#btn-attach-media").click()
                 unused_file_chooser.value.set_files({
                     "name": "unused-draft.txt",
@@ -6389,7 +6413,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 expect(page_alice.locator("#vault-status-label")).to_have_text(
                     "SQLCipher Unlocked", timeout=15000
                 )
-                page_alice.locator("#vault-status-pill").click()
+                open_settings(page_alice, "storage")
                 page_alice.get_by_role("button", name="Manage local copies").click()
                 page_alice.get_by_role("button", name="Review unused copies").click()
                 cleanup_status = page_alice.locator("#unused-media-status")

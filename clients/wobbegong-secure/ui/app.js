@@ -17567,7 +17567,8 @@
       }
       state.account = state.unlocked ? status.account || null : null;
       syncDmVideoPreference(state.account);
-      syncPreviewPreferences(state.account);
+      const changed = syncPreviewPreferences(state.account);
+      if (changed) refreshPrivacyViews();
     }
     const hasQolStatus =
       Object.prototype.hasOwnProperty.call(status, "home_domain") ||
@@ -19930,6 +19931,8 @@
       }
     } else if (eventName === "message_deleted") {
       applyMessageChange(data, true);
+    } else if (eventName === "device_privacy_changed" && state.unlocked) {
+      if (!savingPrivacy) void refreshDaemonStatus();
     } else if (eventName === "verification_policy" && state.unlocked &&
         typeof data.require_verified_contacts === "boolean") {
       state.requireVerifiedContacts = data.require_verified_contacts;
@@ -20587,14 +20590,14 @@
     }
   }
 
-  // Preferences belong to one vault at this browser origin. Keep message text,
-  // private URLs, account identifiers and raw chat identifiers out of storage.
+  // The vault stores the profile so a changing loopback port cannot turn
+  // sharing back on. A website grant belongs only to this browser origin.
   const previewLevels = {
-    low: "Allow approved websites across accepted chats when no preview is included.",
-    medium: "Only websites approved for this chat may supply a missing preview automatically.",
-    high: "Use this device and authorized Wobbegong copies. Ask before contacting a website.",
-    paranoid: "Show text and filenames. Ask for each preview, even on this device.",
-    custom: "Choose how to load previews. Tap applies to one item. Never blocks that preview.",
+    low: "Allow approved sites across accepted chats.",
+    medium: "Allow sites approved for this chat.",
+    high: "Use this device and Wobbegong. Ask before contacting a site.",
+    paranoid: "Wait for a tap on every preview, even saved copies.",
+    custom: "Choose individual rules for media, links, activity and alerts.",
   };
   const previewOptions = {
     embedded: ["Included link cards", "auto", "tap", "never"],
@@ -20627,6 +20630,8 @@
   }
   let embedPrivacy = {level: "high", custom: null, sites: []};
   let previewStorageKey = null;
+  let devicePrivacySnapshot = null;
+  let savingPrivacy = false;
   let previewDraft = null;
   let previewChat = "";
   let previewChatToken = "";
@@ -20709,20 +20714,17 @@
         ((mode === "all" && site.scope === "all") || (previewChatToken && site.scope === previewChatToken)));
   }
 
-  function readPreviewPreferences(key) {
-    if (!key) return {level: "high", custom: null, sites: []};
+  function readPreviewPreferences(key, device) {
     try {
-      const profile = JSON.parse(readUiPref(key, '{"level":"high","sites":[],"custom":null}'));
+      const stored = key ? JSON.parse(readUiPref(key, '{"level":"high","sites":[],"custom":null}')) :
+        {level: "high", custom: null, sites: []};
+      const profile = device === undefined ? stored :
+        {level: device.level, custom: device.custom, sites: stored.sites};
       if (!Object.hasOwn(previewLevels, profile.level) || !Array.isArray(profile.sites) ||
           profile.sites.length > 100 || profile.sites.some(site =>
             !site.origin || previewOrigin(site.origin) !== site.origin ||
             !/^(deny|all|[a-f0-9]{64})$/.test(site.scope))) throw new Error();
       if (profile.custom || profile.level === "custom") {
-        if (profile.custom) {
-          profile.custom.typing ??= "share";
-          profile.custom.readReceipts ??= "share";
-          profile.custom.alerts ??= "standard";
-        }
         if (!["low", "medium", "high", "paranoid"].includes(profile.custom?.base) ||
             Object.entries(previewOptions).some(([name, choices]) =>
               !choices.slice(1).includes(profile.custom[name]))) throw new Error();
@@ -20730,7 +20732,8 @@
       return profile;
     } catch (_) {
       // A damaged setting cannot authorize a lookup on any network.
-      return {level: "custom", custom: {...previewPreset("paranoid"), websites: "never", browser: "never"}, sites: []};
+      return {level: "custom", custom: {...previewPreset("paranoid"), websites: "never", browser: "never",
+        typing: "never", readReceipts: "never", alerts: "never"}, sites: []};
     }
   }
 
@@ -20738,14 +20741,25 @@
     const scope = account?.media_preference_scope;
     const key = state.unlocked && typeof scope === "string" && /^[0-9a-f]{32}$/.test(scope)
       ? "wbg.preview.v1." + scope : "";
-    if (!force && key === previewStorageKey) return;
+    const device = state.unlocked ? account?.device_privacy : undefined;
+    const snapshot = JSON.stringify(device);
+    if (!force && key === previewStorageKey && devicePrivacySnapshot === snapshot) return false;
+    const changed = !force && key === previewStorageKey && devicePrivacySnapshot !== null;
     previewStorageKey = key;
-    embedPrivacy = readPreviewPreferences(key);
+    devicePrivacySnapshot = snapshot;
+    embedPrivacy = readPreviewPreferences(key, device);
     closeMessageNotifications();
     renderNotifyToggleButton();
     previewDraft = null;
     resetPreviewSession();
     updatePreviewSummary();
+    return changed;
+  }
+
+  function refreshPrivacyViews() {
+    if (activeModal === el("modal-vault")) editPreviewPreferences();
+    else if (["modal-youtube", "modal-gifs", "modal-lightbox", "modal-watch"].includes(activeModal?.id)) closeModals();
+    refreshPreviewCards();
   }
 
   function resetPreviewSession() {
@@ -20789,9 +20803,10 @@
     const quick = document.getElementById("settings-privacy-level");
     if (quick) quick.textContent = label;
     el("embed-privacy-effective").textContent = "Active · " + label + (note ? " · " + note : "");
-    el("embed-privacy-storage").textContent = previewStorageKey
-      ? "Saved for this vault in this browser at this address. A different browser or port has separate settings."
-      : "This vault has no browser preference ID. Changes last until you lock or close this tab.";
+    el("embed-privacy-storage").textContent = state.account?.device_privacy !== undefined
+      ? "Your level and Custom settings apply to this vault. Approved and blocked sites stay in this browser at this address."
+      : previewStorageKey ? "This older version saves settings only in this browser at this address."
+      : "This browser can only keep changes until you lock or close this tab.";
   }
 
   function refreshPreviewCards() {
@@ -20805,14 +20820,15 @@
     previewDraft.custom ??= previewPreset(embedPrivacy.level);
     el("embed-privacy-site").value = "";
     el("embed-privacy-changes").checked = false;
-    el("embed-privacy-level").value = previewDraft.level;
+    for (const radio of el("embed-privacy-level").querySelectorAll("input")) {
+      radio.checked = radio.value === previewDraft.level;
+    }
     renderPreviewEditor();
     updatePreviewSummary();
   }
 
   function renderPreviewEditor() {
     const custom = previewDraft.level === "custom";
-    el("embed-privacy-description").textContent = previewLevels[previewDraft.level];
     el("embed-privacy-custom").classList.toggle("hidden", !custom);
     el("embed-privacy-base").value = previewDraft.custom.base;
     renderPreviewSites();
@@ -20934,12 +20950,26 @@
   }
 
   function setupPreviewSettings() {
-    el("embed-privacy-level").addEventListener("change", event => {
-      previewDraft.level = event.target.value;
-      renderPreviewEditor();
-    });
+    for (const [name, description] of Object.entries(previewLevels)) {
+      const option = makeEl("label", "privacy-choice");
+      const radio = makeEl("input");
+      radio.type = "radio";
+      radio.name = "preview-level";
+      radio.value = name;
+      radio.addEventListener("change", () => {
+        if (!radio.checked || !previewDraft) return;
+        previewDraft.level = name;
+        renderPreviewEditor();
+        updatePreviewSummary("Save and apply to confirm changes.");
+      });
+      option.appendChild(radio);
+      option.appendChild(makeEl("strong", "", name[0].toUpperCase() + name.slice(1)));
+      option.appendChild(makeEl("span", "muted-note", description));
+      el("embed-privacy-level").appendChild(option);
+    }
     el("embed-privacy-base").addEventListener("change", event => {
-      previewDraft.custom = previewPreset(event.target.value);
+      const {typing, readReceipts, alerts} = previewDraft.custom;
+      previewDraft.custom = {...previewPreset(event.target.value), typing, readReceipts, alerts};
       renderPreviewEditor();
     });
     el("embed-privacy-changes").addEventListener("change", renderPreviewEditor);
@@ -20951,19 +20981,50 @@
     el("embed-privacy-all").addEventListener("click", () => changePreviewSite("all"));
     el("embed-privacy-here").addEventListener("click", () => changePreviewSite(previewChatToken));
     el("embed-privacy-cancel").addEventListener("click", editPreviewPreferences);
-    el("embed-privacy-save").addEventListener("click", () => {
-      if (!previewDraft || !state.unlocked) return;
-      if (previewDraft.level !== "custom") previewDraft.custom = embedPrivacy.custom;
-      const serialized = JSON.stringify(previewDraft);
-      if (previewStorageKey) writeUiPref(previewStorageKey, serialized);
-      const saved = previewStorageKey && readUiPref(previewStorageKey, "") === serialized;
-      embedPrivacy = previewDraft;
+    el("embed-privacy-save").addEventListener("click", async () => {
+      if (!previewDraft || !state.unlocked || savingPrivacy) return;
+      const session = state.mediaSession;
+      const key = previewStorageKey;
+      const next = JSON.parse(JSON.stringify(previewDraft));
+      if (next.level !== "custom") next.custom = embedPrivacy.custom;
+      const durable = state.account?.device_privacy !== undefined;
+      if (durable) {
+        savingPrivacy = true;
+        el("embed-privacy-settings").inert = true;
+        updatePreviewSummary("Saving…");
+        try {
+          const saved = await apiRequest("POST", "/api/v1/account/device-privacy", {
+            level: next.level, custom: next.custom,
+          });
+          if (session !== state.mediaSession || !state.unlocked || key !== previewStorageKey) return;
+          if (saved.level !== next.level || Object.keys(next.custom || {}).some(k =>
+            saved.custom?.[k] !== next.custom[k])) throw new Error("privacy_save_mismatch");
+          state.account.device_privacy = saved;
+          devicePrivacySnapshot = JSON.stringify(saved);
+        } catch (_) {
+          if (session === state.mediaSession && state.unlocked) {
+            updatePreviewSummary("Could not save. Review the active settings and try again.");
+            void refreshDaemonStatus();
+          }
+          return;
+        } finally {
+          savingPrivacy = false;
+          el("embed-privacy-settings").inert = false;
+        }
+      }
+      const serialized = JSON.stringify(durable ? {sites: next.sites} : next);
+      if (key) writeUiPref(key, serialized);
+      const local = key && readUiPref(key, "") === serialized;
+      const sitesChanged = JSON.stringify(next.sites) !== JSON.stringify(embedPrivacy.sites);
+      embedPrivacy = next;
       closeMessageNotifications();
       renderNotifyToggleButton();
       resetPreviewSession();
       refreshPreviewCards();
       editPreviewPreferences();
-      updatePreviewSummary(saved ? "Saved" : "Applied to this session only. This browser could not save the change.");
+      updatePreviewSummary(local || (durable && !sitesChanged) ? "Saved" :
+        durable ? "Profile saved. Site changes apply only to this session." :
+        "Applied to this session only. This browser could not save the change.");
     });
   }
 
@@ -27109,6 +27170,7 @@
     copy.title = "Copy source with Markdown and original spacing";
     copy.addEventListener("click", () => {
       if (!copy.isConnected || !state.unlocked || msg.deleted) return;
+      if (workspaceMenu?.panel === card) closeWorkspaceMenu(true);
       copyToClipboard(msg.body, "message source", () => {
         if (!copy.isConnected || !state.unlocked || msg.deleted) return;
         const field = makeEl("textarea", "field-textarea");
@@ -36109,9 +36171,7 @@
     window.addEventListener("storage", event => {
       if (previewStorageKey && (event.key === previewStorageKey || event.key === null)) {
         syncPreviewPreferences(state.account, true);
-        if (activeModal === el("modal-vault")) editPreviewPreferences();
-        else if (["modal-youtube", "modal-gifs", "modal-lightbox", "modal-watch"].includes(activeModal?.id)) closeModals();
-        refreshPreviewCards();
+        refreshPrivacyViews();
       }
       if (!savedPhoneDisplay && (event.key === PREF_KEY_QUIET_HOURS || event.key === null)) loadQuietHours();
       if (dmVideoPrefKey && (event.key === dmVideoPrefKey || event.key === null)) {

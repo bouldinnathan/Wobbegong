@@ -20,10 +20,12 @@ static CHECK_SLOT: Semaphore = Semaphore::const_new(1);
 const FRESH_SECONDS: u64 = 300;
 
 // Only the fixed local terminal can consume this hint. No revision, path or
-// command comes from a browser. A later check invalidates the previous offer.
+// command comes from a browser. Paired browsers can check for updates but
+// cannot replace the desktop's decision, including during a vault lock.
 static REVIEW: Mutex<Option<Review>> = Mutex::new(None);
 
 struct Review {
+    generation: u64,
     installed: String,
     offered: String,
     until: u64,
@@ -61,7 +63,7 @@ pub(crate) fn desktop_terminal() -> Option<(&'static str, &'static str)> {
     })
 }
 
-pub(crate) fn open_terminal() -> bool {
+pub(crate) fn open_terminal(generation: u64) -> bool {
     static LAST_OPEN: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
     let Some((terminal, separator)) = desktop_terminal() else {
         return false;
@@ -76,7 +78,9 @@ pub(crate) fn open_terminal() -> bool {
         return false;
     };
     let Some(review) = pending.as_ref().filter(|r| {
-        r.checked.elapsed().as_secs() < FRESH_SECONDS && now().is_some_and(|t| t < r.until)
+        r.generation == generation
+            && r.checked.elapsed().as_secs() < FRESH_SECONDS
+            && now().is_some_and(|t| t < r.until)
     }) else {
         return false;
     };
@@ -242,13 +246,15 @@ fn checked_report(code: Option<i32>, output: &[u8], time: Option<u64>) -> Option
     }))
 }
 
-pub(crate) async fn check() -> crate::Result<Value> {
+pub(crate) async fn check(desktop: Option<u64>) -> crate::Result<Value> {
     let Ok(permit) = CHECK_SLOT.try_acquire() else {
         return Ok(
             json!({"state":"unavailable", "message":"An update check is already running. Try again shortly."}),
         );
     };
-    if let Ok(mut pending) = REVIEW.lock() {
+    if desktop.is_some()
+        && let Ok(mut pending) = REVIEW.lock()
+    {
         *pending = None;
     }
     let (tx, rx) = oneshot::channel();
@@ -258,11 +264,13 @@ pub(crate) async fn check() -> crate::Result<Value> {
     });
     match tokio::time::timeout(Duration::from_secs(44), rx).await {
         Ok(Ok((Some(result), _permit))) => {
-            if result["state"] == "available"
+            if let Some(generation) = desktop
+                && result["state"] == "available"
                 && installation() == "package"
                 && let Ok(mut pending) = REVIEW.lock()
             {
                 *pending = Some(Review {
+                    generation,
                     installed: result["installed"].as_str().unwrap_or_default().to_owned(),
                     offered: result["offered"].as_str().unwrap_or_default().to_owned(),
                     until: result["valid_until"].as_u64().unwrap_or_default(),
