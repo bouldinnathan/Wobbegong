@@ -1,8 +1,9 @@
 # Private Linux package for Wobbegong Secure
 
 Build the desktop launcher, headless daemon, and CLI into one unsigned test
-archive. The build uses Cargo's lockfile and the default loopback-only
-configuration. It records its source commit, architecture, toolchain, and
+archive. The build uses Cargo's lockfile. The desktop can reconnect to
+approved routers while the browser UI stays on loopback.
+The archive records its source commit, architecture, toolchain, and
 payload hashes. Archive metadata is deterministic for identical binaries.
 Native compatibility across Linux distributions requires separate testing.
 

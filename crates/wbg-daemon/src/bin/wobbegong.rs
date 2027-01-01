@@ -310,7 +310,9 @@ where
     config.reconnect_saved_relays = !offline;
     config.automatic_relay_discovery = !(offline || no_relay_discovery);
     config.publish_public_handles = publish_public_handles;
-    config.allow_pinned_remote_relays = allow_pinned_remote_relays;
+    // The daemon uses the same switch for outbound pins and a non-local listener.
+    config.allow_pinned_remote_relays =
+        !offline && (allow_pinned_remote_relays || listen_addr.ip() == Ipv4Addr::LOCALHOST);
     if let Some(quota) = quota_bytes {
         config.media_quota_bytes = quota;
     }
@@ -335,6 +337,7 @@ fn usage_text() -> &'static str {
     concat!(
         "Usage: wobbegong [OPTIONS]\n\n",
         "Launches the self-contained Wobbegong E2EE desktop app (embedded WBG0 daemon + UI).\n\n",
+        "After unlock, Wobbegong reconnects to approved routers by default.\n\n",
         "Options:\n",
         "  --profile <NAME>          Isolated local account profile (e.g. --profile work)\n",
         "  --existing-profile        Linux: require a complete --profile vault\n",
@@ -343,8 +346,8 @@ fn usage_text() -> &'static str {
         "  --choose-vault            Pick an existing vault folder on Linux or Windows\n",
         "  --media-quota-mib <MiB>   Override the saved block limit (default: 256)\n",
         "  --media-relay-limit <0-32> Limit relays contacted per new attachment (default: all)\n",
-        "  --relay <HOST[:PORT]>     Connect to an additional blind relay (repeatable)\n",
-        "  --allow-pinned-remote-relays  Allow non-loopback overlay and explicitly #KEY-pinned remote relays\n",
+        "  --relay <HOST:PORT#KEY>   Connect to an additional pinned router (repeatable)\n",
+        "  --allow-pinned-remote-relays  Also allow a non-loopback --listen-addr\n",
         "  --offline                 Skip relay discovery and automatic bootstrap or saved-relay connections\n",
         "  --no-relay-discovery      Reconnect to saved relays without discovering additional endpoints\n",
         "  --publish-public-handles  Publish guessable user@domain identity and route cards\n",
@@ -677,7 +680,7 @@ async fn main() -> ExitCode {
                 }
                 Err(DaemonError::RemoteTransportDisabled) => {
                     eprintln!(
-                        "wobbegong error: remote overlay requires --allow-pinned-remote-relays with #KEY-pinned relays (or an experimental-remote disposable-test build)"
+                        "wobbegong error: use HOST:PORT#KEY for a remote --relay or approve the router in Settings. Keep --listen-addr on 127.0.0.1 unless explicitly allowing a network listener."
                     );
                     return ExitCode::from(1);
                 }
@@ -771,12 +774,26 @@ mod tests {
         assert!(default_opts.config.reconnect_saved_relays);
         assert!(default_opts.config.automatic_relay_discovery);
         assert!(!default_opts.config.publish_public_handles);
-        assert!(!default_opts.config.allow_pinned_remote_relays);
+        assert!(default_opts.config.allow_pinned_remote_relays);
+        assert_eq!(default_opts.config.listen_addr.ip(), Ipv4Addr::LOCALHOST);
+
+        let Ok(CliAction::Run(profile_opts)) = parse_cli_args(["--profile=work".to_string()])
+        else {
+            panic!("expected named profile");
+        };
+        assert!(profile_opts.config.allow_pinned_remote_relays);
+
+        let Ok(CliAction::Run(listen_opts)) =
+            parse_cli_args(["--listen-addr=0.0.0.0:0".to_string()])
+        else {
+            panic!("expected explicit listener");
+        };
+        assert!(!listen_opts.config.allow_pinned_remote_relays);
 
         let Ok(CliAction::Run(pinned_opts)) =
             parse_cli_args(["--allow-pinned-remote-relays".to_string()])
         else {
-            panic!("expected pinned remote relay opt-in");
+            panic!("expected legacy pinned relay option");
         };
         assert!(pinned_opts.config.allow_pinned_remote_relays);
 
@@ -804,6 +821,7 @@ mod tests {
         };
         assert!(!offline_opts.config.reconnect_saved_relays);
         assert!(!offline_opts.config.automatic_relay_discovery);
+        assert!(!offline_opts.config.allow_pinned_remote_relays);
     }
 
     #[cfg(unix)]

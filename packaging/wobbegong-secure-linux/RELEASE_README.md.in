@@ -16,16 +16,28 @@ At the separate scheduling prompt, **Enter** keeps your existing schedule,
 even a full-system one. After choosing Wobbegong only, type `y` there to
 switch to daily Wobbegong-only updates.
 
-**Already installed?** Use the [one-time package update](#updates).
-On v0.1.6 you can also choose **Account and Vault → Update → Update
-Wobbegong only**. Confirm in the terminal and reopen after success.
-Other packages and your update schedule stay unchanged.
+**Already installed with APT or pacman?** Run `wbg updates install` or
+use the [one-time package update](#updates). Confirm in the terminal and
+reopen after success. Other packages and your update schedule stay unchanged.
 
-Choose **Voice call** in a DM to talk without sharing a screen. Both
-people need a version with direct calls. For a shared YouTube link in
-a DM or Space channel, choose **Watch Together**. Each viewer chooses
-whether to load the official player. Embedded playback requires a
-configured YouTube eligibility check.
+## What's new in v0.1.8
+
+- **Start with `wobbegong`.** The desktop reconnects to approved routers
+  after unlock. Use `wobbegong --offline` to skip discovery and reconnection.
+- **Voice calls in DMs.** Update both clients, choose **Voice call** and
+  have your contact select **Answer**. Allow microphone access. No camera
+  or screen sharing is needed. The call bar keeps **Mute** and **End call**
+  beside your chat. After reconnecting, choose **Unmute** to speak.
+- **Watch Together.** Choose it beside a YouTube link in a DM or Space
+  channel. Each viewer chooses **Load YouTube player**. The person who
+  posted the link controls play, pause and seek. Each desktop needs a
+  [YouTube Data API key for eligibility checks](https://github.com/bouldinnathan/Wobbegong/blob/main/docs/MEDIA.md#hosted-media-provider-adapters).
+  Without one, use **Open in browser** or **Copy link**.
+- **Update prompts.** After the first unlock, the Linux desktop checks
+  for a signed update. Choose **Yes** to start a Wobbegong-only update or
+  see manual instructions. **No** skips this launch.
+
+## Getting started
 
 Simple view starts with a single Settings gear.
 Use **+** for attachments and **•••** for message actions. Markdown keeps

@@ -805,7 +805,7 @@
       } else if (detail === "remote_transport_disabled") {
         message = androidWebView
           ? "In Chats → NET, choose Router only, save and restart. Unlock your vault and connect to your router."
-          : "Remote relays are disabled for this launch. Open the installed Wobbegong app or start with --allow-pinned-remote-relays.";
+          : "Remote routers are disabled for this launch. Quit and reopen Wobbegong from the app menu or run wobbegong in a terminal.";
       } else if (detail === "mesh_access_denied") {
         message = "Check Mesh for a disconnected or blocked router. On a private mesh, confirm the invitation and both profiles’ access lists with the administrator.";
       } else if (detail === "relay_pins_unavailable") {

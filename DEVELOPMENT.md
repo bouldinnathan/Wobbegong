@@ -12,7 +12,7 @@ archives. Use only the section that matches the build you have.
 
 ## Try the development build
 
-The v0.1.7 preview starts in **Simple**. Choose the gear and change **View**
+The desktop starts in **Simple**. Choose the gear and change **View**
 to **Advanced** to keep technical details visible. Choose **Privacy** to
 change how previews, read receipts and typing indicators work. See the
 [chat controls](clients/wobbegong-secure/README.md#find-your-way-around-chat).
@@ -27,19 +27,20 @@ account with non-sensitive messages.
 profile already exists, use the reopen command instead.
 
 ```sh
-cargo build --locked -p wbg-daemon --bins && ./target/debug/wobbegong --profile preview --new-profile --allow-pinned-remote-relays
+cargo build --locked -p wbg-daemon --bins && ./target/debug/wobbegong --profile preview --new-profile
 ```
 
 Leave the host blank. After you unlock, **Review nearby router** lets you
 check a local router’s fingerprint with its operator and choose **Trust and
 connect**. You can also enter a host under **Mesh**. Wobbegong reconnects to
-approved routers automatically. A first router can run on its own.
+approved routers automatically. Add `--offline` to skip discovery and
+automatic connections for this launch. A first router can run on its own.
 
 **Reopen the same account** after closing the desktop. This stops if
 the original vault is missing.
 
 ```sh
-./target/debug/wobbegong --profile preview --existing-profile --allow-pinned-remote-relays
+./target/debug/wobbegong --profile preview --existing-profile
 ```
 
 **Update and reopen** from a clean checkout tracking `origin/dev`.
@@ -47,7 +48,7 @@ Close the preview first. Package updates follow the published release
 and do not update this checkout.
 
 ```sh
-git switch dev && git pull --ff-only origin dev && cargo build --locked -p wbg-daemon --bins && ./target/debug/wobbegong --profile preview --existing-profile --allow-pinned-remote-relays
+git switch dev && git pull --ff-only origin dev && cargo build --locked -p wbg-daemon --bins && ./target/debug/wobbegong --profile preview --existing-profile
 ```
 
 **If a DM is pending**, keep the preview open and run this in a second
@@ -383,7 +384,7 @@ the `wbg ui access-code` command.
 
 ### Account control and contribution credit
 
-The vault links the desktop and headless sessions to the same local identity. The CLI uses a private control file in the vault directory. Keep that directory on a machine you trust. The ordinary build uses loopback only. A publicly reachable relay and separate VPS enrollment both need further development and review. Running a node today earns no service credit.
+The vault links the desktop and headless sessions to the same local identity. The CLI uses a private control file in the vault directory. Keep that directory on a machine you trust. The browser UI and local control interface use loopback only. Running a node today earns no service credit.
 
 When you choose a relay in the app or via `wbg peers connect`, Wobbegong
 saves the relay's public key and uses it to reconnect after restarting and
@@ -392,10 +393,9 @@ unlocked vault even if another relay or a contact advertises them. Entering
 the address again keeps the saved key. If the
 operator has changed the key, confirm the full `host:port#key` with them and
 enter it in the relay form or pass it to `wbg peers connect`. Use `--offline`
-to skip startup connections and relay discovery. You can still connect to a
-relay explicitly, including when the packaged Linux service starts in offline
-mode. If an invite needs a new relay, get its pinned address from the sender
-and connect to it before accepting.
+to skip startup connections and relay discovery. In the desktop’s offline
+mode, manual connections are limited to local relays. To use a remote
+router, reopen with `wobbegong` and verify its fingerprint with the operator.
 
 To reconnect to saved relays after unlock with additional relay discovery
 turned off, start `wobbegong --no-relay-discovery` or `wbgd --no-relay-discovery`.

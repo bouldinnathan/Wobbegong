@@ -14,8 +14,11 @@ desktop app on Linux:
 
 ```sh
 ./install.sh &&
-  "$HOME/.local/wobbegong-secure-private/bin/wobbegong" --offline
+  "$HOME/.local/wobbegong-secure-private/bin/wobbegong"
 ```
+
+Plain `wobbegong` reconnects to approved routers after unlock. Add
+`--offline` to skip discovery and automatic connections for this launch.
 
 To reinstall or update from another approved archive, stop Wobbegong with
 Ctrl+C, then paste the same block from that archive's extracted directory.
@@ -217,14 +220,12 @@ WBG_HEADLESS_OFFLINE_FLAG=--no-relay-discovery
 ```
 
 Use an empty value to enable both saved reconnection and discovery, or
-`WBG_HEADLESS_OFFLINE_FLAG=--offline` for manual connections.
+`WBG_HEADLESS_OFFLINE_FLAG=--offline` for manual connections to local relays only.
 Use the relay dialog or `wbg peers connect` to save a relay first. The vault
-still starts locked. By default the ordinary package permits only loopback
-relay connections (`127.0.0.1`). To connect to explicitly pinned remote relays
-across hosts, pass `--allow-pinned-remote-relays` to `wobbegong` or `wbgd` and
-supply each remote relay with its operator key pin (`HOST:PORT#KEY`). Unpinned
-non-loopback relay addresses are rejected, and the local browser UI and owner
-IPC remain bound strictly to `127.0.0.1`.
+still starts locked. For the standalone `wbgd` daemon, pass
+`--allow-pinned-remote-relays` and supply each remote relay with its operator
+key pin (`HOST:PORT#KEY`). The desktop accepts approved remote routers by
+default. The local browser UI and owner IPC stay on `127.0.0.1`.
 
 Third-party dependency copyright notices and license texts for this build are
 included in `THIRD_PARTY_NOTICES.txt`.
