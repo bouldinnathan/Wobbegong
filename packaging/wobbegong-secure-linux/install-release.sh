@@ -1846,12 +1846,24 @@ case "$mode" in
                 'This router does not search for other networks. To connect another router later, see:' \
                 'https://github.com/bouldinnathan/Wobbegong/blob/main/packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#set-up-a-router'
         else
-            upstream=$(/usr/bin/wbg --data-dir "$state" status | awk -F'"' '/^[[:space:]]*"relay_addr": "/ {print $4;exit}')
-            if [ -n "$upstream" ]; then
-                printf 'Connected to another Wobbegong router at %s.\n' "$upstream"
-            else
-                printf '%s\n' 'Still connecting to the other Wobbegong router. The service will retry automatically.'
-            fi
+            # Keep peer fingerprints and unrelated incoming links out of the setup summary.
+            links=$(/usr/bin/wbg --data-dir "$state" router links) || links=
+            summary=$(printf '%s\n' "$links" | awk '
+                /^Waiting for the pinned upstream\./ {print "Still connecting to the other router. This router retries automatically."}
+                /^The mesh policy blocks the pinned upstream\./ {print}
+                $3 == "outgoing" && $4 == "connected" && NF > 4 {
+                    address=$1
+                    $1=$2=$3=$4=""
+                    sub(/^ +/, "")
+                    print "Connected to " address " · " $0
+                }')
+            printf '%s\n' "${summary:-Could not confirm the upstream connection or return forwarding.}"
+            case "$summary" in
+                *'ask the upstream operator to approve'*|*'Still connecting to the other router.'*)
+                    printf '%s\n' 'For replies, share this router’s fingerprint above over a trusted channel.' \
+                        'The upstream operator should run wbg router links, compare the incoming fingerprint, then run wbg router approve only for a match.' ;;
+            esac
+            printf '%s\n' 'Run wbg router links again here to check return forwarding before testing DMs both ways.'
         fi
         printf '%s\n' 'Allow its TCP port only from trusted LAN or VPN peers.' \
             'Listening alone does not mean traffic has been forwarded. To see connections and forwarding counts, run:' \

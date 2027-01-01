@@ -125,7 +125,7 @@ case "${0##*/} $*" in
     'wobbegong '*) ;;
     'wbg ui url') echo http://127.0.0.1:28421/ ;;
     'wbg relay trust '*) exit 1 ;;
-    'wbg '*' status') echo '  "relay_addr": "10.1.0.3:19410",' ;;
+    'wbg '*' router links') [ -f "$HOME/links" ] && cat "$HOME/links" ;;
     'wbg '*' relay fingerprint'|'wbgd '*|'systemctl '*|'sudo '*|'curl '*) ;;
     *) exit 2 ;;
 esac
@@ -207,6 +207,7 @@ class RouterInstallerTests(unittest.TestCase):
              "WBG_ROUTER_INTERFACE=wlan0"],
         )
         self.assertNotIn("wbg relay trust", calls)
+        self.assertNotIn("router links", calls)
         self.assertIn("--check-router-config", calls)
         self.assertIn("systemctl --user enable --now wobbegong-router.service", calls)
         self.assertIn("Running independently", self.output)
@@ -244,6 +245,31 @@ class RouterInstallerTests(unittest.TestCase):
         calls = self.install("\n192.168.1.60\nr\ni\n")
         self.assertEqual(calls.count("wbg relay trust 192.168.1.60"), 2)
         self.assertIn("WBG_ROUTER_BOOTSTRAP=none\n", self.config.read_text())
+
+    def test_upstream_connection_and_return_approval_are_separate(self):
+        self.config.parent.mkdir(parents=True)
+        self.config.write_text("WBG_ROUTER_LISTEN=10.1.0.2:19410\n"
+                               "WBG_ROUTER_BOOTSTRAP=10.1.0.3:19410#AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\n")
+        connected = "10.1.0.3:19410  SHA256:upstream  outgoing  connected  "
+        for links, expected, approval in (
+            ("Waiting for the pinned upstream. The router retries automatically.", "Still connecting", True),
+            (connected + "ask the upstream operator to approve this router", "Connected to 10.1.0.3:19410", True),
+            (connected + "return forwarding available", "return forwarding available", False),
+            (connected + "return check timed out", "return check timed out", False),
+            (None, "Could not confirm", False),
+        ):
+            with self.subTest(links=links):
+                report = self.home / "links"
+                if links is None:
+                    report.unlink()
+                else:
+                    report.write_text("10.1.0.4:19410  SHA256:other  incoming  connected\n" + links + "\n")
+                calls = self.install("")
+                self.assertIn(expected, self.output)
+                self.assertIn("wbg router links", self.output)
+                self.assertEqual("wbg router approve" in self.output, approval)
+                self.assertNotIn("router approve", calls)
+                self.assertNotIn("SHA256:", self.output)
 
     def test_rerun_preserves_saved_settings_and_blank_keeps_update_preference(self):
         saved = (
