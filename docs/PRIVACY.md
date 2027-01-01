@@ -164,9 +164,10 @@ authenticated receipt from the recipient can mark a message delivered or read.
 
 A new DM stays unread while an app dialog covers the chat, the tab is
 hidden, a different chat is open or the phone's conversation pane is
-closed. By default, displaying the conversation marks messages read and
-sends a read receipt. This records what the app displayed. It cannot tell
-whether someone read the words.
+closed. If you scroll up, messages below the screen stay unread until
+they come into view. By default, the app marks a DM read and sends a
+receipt when part of its message card is visible. This records what the
+app displayed. It cannot tell whether someone read the words.
 
 In the [preview privacy settings](#preview-privacy), select
 **Custom → Activity and alerts** and set **Share DM read receipts** to

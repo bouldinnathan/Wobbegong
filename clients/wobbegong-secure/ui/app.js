@@ -1288,6 +1288,11 @@
       }
     } else {
       if (history.deferredMessages) renderTimeline();
+      if (history.openAtLatest) {
+        const timeline = el("message-timeline");
+        timeline.scrollTop = timeline.scrollHeight;
+        history.openAtLatest = false;
+      }
       await acknowledgeUnreadDmMessages(scope.id, state.messagesByScope.get(key) || []);
     }
   }
@@ -19404,6 +19409,8 @@
         timeline.scrollTop = 0;
       }
       if (before === null && !anchor) {
+        // A phone's hidden conversation pane cannot scroll when history first arrives.
+        history.openAtLatest = timeline.clientHeight === 0;
         await markVisibleConversationRead();
       } else {
         await acknowledgeUnreadDmMessages(contactId, messages);
@@ -19422,11 +19429,17 @@
     }
   }
 
+  const dmReadObserver = typeof IntersectionObserver === "function" ? new IntersectionObserver(entries => {
+    if (entries.some(entry => entry.isIntersecting && entry.target.isConnected)) void markVisibleConversationRead();
+  }, { threshold: 0.001 }) : null;
+
   async function acknowledgeUnreadDmMessages(contactId, messages) {
     const privateBatch = activityPrivacy().readReceipts === "never";
     const myId = state.account && state.account.account_id;
     const history = state.dmHistory;
     const session = state.mediaSession;
+    const timeline = el("message-timeline");
+    let cards;
     let updated = false;
     for (const msg of messages) {
       const scope = viewedScope();
@@ -19441,6 +19454,14 @@
         msg.receipt_state !== "ReadByRecipient" &&
         !state.readAckSent.has(msg.message_id)
       ) {
+        // Recheck after each awaited receipt. Scrolling or a redraw can hide the next row.
+        cards ??= new Map(Array.from(timeline.children, card => [card.dataset.messageId, card]));
+        const card = cards.get(msg.message_id);
+        if (!card?.isConnected) continue;
+        const row = card.getBoundingClientRect();
+        const view = timeline.getBoundingClientRect();
+        if (Math.min(row.bottom, view.bottom, window.innerHeight) <= Math.max(row.top, view.top, 0) ||
+            Math.min(row.right, view.right, window.innerWidth) <= Math.max(row.left, view.left, 0)) continue;
         state.readAckSent.add(msg.message_id);
         if (privateBatch || activityPrivacy().readReceipts === "never") {
           state.pendingPrivateReads.add(msg.message_id);
@@ -28343,6 +28364,7 @@
   }
 
   function renderTimeline(prepending = false, emptyText = "No messages yet.") {
+    dmReadObserver?.disconnect();
     syncPreviewChat();
     if (state.videoExport && !state.videoExport.current()) cancelVideoExport();
     if (dmReport && !currentReportMessage(dmReport)) closeModals();
@@ -28416,6 +28438,8 @@
         return missing;
       }
       const card = buildMessageCard(msg, allMsgs, { threadCount: threadCounts.get(msg.message_id) });
+      if (history && !msg.deleted && msg.sender_id !== state.account?.account_id &&
+          msg.receipt_state !== "ReadByRecipient") dmReadObserver?.observe(card);
       const previous = visibleMsgs[index - 1];
       if (previous && !previous.deleted && !previous.thread_root_id && !msg.deleted &&
           previous.sender_id && previous.sender_id === msg.sender_id &&
@@ -35954,6 +35978,11 @@
       showPhonePane(pane === "list" ? "conversation" : "list");
     });
     phoneLayout?.addEventListener("change", markVisibleConversationRead);
+    if (!dmReadObserver) {
+      const checkDm = () => { if (currentScope()?.kind === "dm") void markVisibleConversationRead(); };
+      el("message-timeline").addEventListener("scroll", checkDm);
+      window.addEventListener("resize", checkDm);
+    }
     phoneLayout?.addEventListener("change", syncPhoneHeader);
     reducedMotion?.addEventListener("change", pauseOpenGifs);
     phoneLayout?.addEventListener("change", syncInspectorButton);

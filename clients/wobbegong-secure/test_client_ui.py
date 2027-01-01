@@ -21123,6 +21123,7 @@ class FakeElement {
   }
   contains(node) { return this === node || this.children.some((child) => child.contains?.(node)); }
   scrollIntoView(options) { this.scrolledIntoView = options; }
+  getBoundingClientRect() { return {top: 0, bottom: 100, left: 0, right: 100}; }
   querySelector(sel) {
     if (sel === ".receipt-badge" || sel === ".msg-actions" || sel === ".msg-footer-bar" || sel === ".msg-local-expiry") {
       return findNodes(this, node => node.classList?.contains(sel.slice(1)))[0] || null;
@@ -21589,6 +21590,7 @@ const browserNavigations = [];
 const phoneMediaQuery = { matches: false, addEventListener() {} };
 globalThis.window = {
   btoa: (s) => Buffer.from(s, "binary").toString("base64"),
+  innerHeight: 720, innerWidth: 1280,
   atob: (s) => Buffer.from(s, "base64").toString("binary"),
   AudioContext: FakeAudioContext,
   matchMedia: query => query.includes("prefers-color-scheme") ? {matches: false} : phoneMediaQuery,
@@ -31764,6 +31766,21 @@ process.exit(0);
             expect(chats).to_have_text("Chats")
             page.get_by_role("button", name="Go to latest", exact=True).tap()
             expect(page.get_by_text(incoming["body"], exact=True)).to_be_visible()
+            timeline = page.locator("#message-timeline")
+            timeline.evaluate("list => list.scrollTop = 0")
+            below = dict(saved, message_id="phone-below", body="Below the screen",
+                         receipt_state="DeliveredToRecipient", created_at_ms=103)
+            daemon.dm_messages[contact_id].append(below)
+            daemon.messages_index[below["message_id"]] = below
+            daemon.publish_event("dm_message", {"contact_id": contact_id, "message": below})
+            card = page.locator('[data-message-id="phone-below"]')
+            expect(card).to_be_attached()
+            expect(card).not_to_be_in_viewport()
+            expect(chats).to_have_text("Chats (1)")
+            self.assertEqual(below["receipt_state"], "DeliveredToRecipient")
+            with page.expect_response(read_for(below["message_id"])):
+                card.scroll_into_view_if_needed()
+            expect(chats).to_have_text("Chats")
             compose = page.get_by_role("textbox", name="Message", exact=True)
             assert compose.bounding_box()["width"] >= 200
             compose.fill("Reply from the phone layout")
