@@ -1894,10 +1894,11 @@
     if (!btn) {
       return;
     }
-    btn.disabled = Boolean(state.call.screenCapture);
+    const mode = activityPrivacy().alerts;
+    btn.disabled = Boolean(state.call.screenCapture) || mode === "never";
     const now = new Date();
     const quiet = inQuietHours(now);
-    if (quiet || !state.notificationsEnabled) closeMessageNotifications();
+    if (quiet || !state.notificationsEnabled || mode === "never" || mode === "sound") closeMessageNotifications();
     if (!state.unlocked || !state.notificationsEnabled || !state.quietHours.enabled) {
       window.clearTimeout(state.quietTimer);
       state.quietTimer = null;
@@ -1912,10 +1913,13 @@
       });
       state.quietTimer = window.setTimeout(refreshQuietHours, Math.min(...next, 3600000));
     }
-    btn.textContent = btn.disabled && state.notificationsEnabled ? "Alerts: Paused" :
+    btn.textContent = mode === "never" ? "Alerts: Blocked by privacy settings" :
+      btn.disabled && state.notificationsEnabled ? "Alerts: Paused" :
       quiet && state.notificationsEnabled ? "Alerts: Quiet" :
+      mode === "sound" && state.notificationsEnabled ? "Alerts: Sound only" :
+      mode === "silent" && state.notificationsEnabled ? "Alerts: Silent" :
       choose(state.notificationsEnabled, "Alerts: On", "Alerts: Off");
-    btn.setAttribute("aria-pressed", String(state.notificationsEnabled));
+    btn.setAttribute("aria-pressed", String(state.notificationsEnabled && mode !== "never"));
     btn.className =
       "ribbon-btn" + choose(state.notificationsEnabled && !quiet && !btn.disabled, " btn-emerald", "");
   }
@@ -1952,13 +1956,15 @@
   }
 
   function toggleNotificationsPreference() {
-    if (state.call.screenCapture) return;
+    const mode = activityPrivacy().alerts;
+    if (state.call.screenCapture || mode === "never") return;
     state.notificationsEnabled = !state.notificationsEnabled;
     writeUiPref(PREF_KEY_NOTIFY, choose(state.notificationsEnabled, "1", "0"));
     renderNotifyToggleButton();
     if (state.notificationsEnabled) {
-      if (!inQuietHours()) playNotificationChime();
+      if (!inQuietHours() && mode !== "silent") playNotificationChime();
       if (
+        mode !== "sound" &&
         typeof window.Notification === "function" &&
         window.Notification.permission === "default" &&
         typeof window.Notification.requestPermission === "function"
@@ -1969,7 +1975,9 @@
           // Ignore permission error
         }
       }
-      showToast(inQuietHours() ? "Alerts will resume after quiet hours." : "Enabled sound and private desktop alerts.", "info");
+      showToast(inQuietHours() ? "Alerts will resume after quiet hours." :
+        mode === "silent" ? "Enabled silent, generic alerts." :
+        mode === "sound" ? "Enabled sound only." : "Enabled sound and private desktop alerts.", "info");
     } else {
       closeMessageNotifications();
       showToast("Muted background notification alerts.", "info");
@@ -2169,7 +2177,8 @@
     if (!msg || msg.deleted || (myId && msg.sender_id === myId)) {
       return;
     }
-    if (!state.notificationsEnabled || state.call.screenCapture || inQuietHours()) {
+    const mode = activityPrivacy().alerts;
+    if (mode === "never" || !state.notificationsEnabled || state.call.screenCapture || inQuietHours()) {
       return;
     }
     if (msg.scope_kind === "dm" && (!state.dmAlerts || state.dmAlerts.mutedContacts.has(msg.scope_id) ||
@@ -2178,14 +2187,16 @@
     }
     const isHidden = Boolean(document.hidden);
     if (!isCurrentActiveScope || isHidden) {
-      playNotificationChime();
+      if (mode !== "silent") playNotificationChime();
       if (
+        mode !== "sound" &&
         typeof window.Notification === "function" &&
         window.Notification.permission === "granted"
       ) {
         try {
           const note = new window.Notification("Wobbegong Secure", {
             body: "New message",
+            ...(mode === "silent" ? {silent: true} : {}),
           });
           if (msg.scope_kind === "dm") {
             linkDmNotification(note, msg.scope_id);
@@ -2321,7 +2332,7 @@
   }
 
   function maybeEmitTypingNotification() {
-    if (!state.unlocked || state.typingEndpointUnsupported) {
+    if (!state.unlocked || state.typingEndpointUnsupported || activityPrivacy().typing === "never") {
       return;
     }
     const scope = currentScope();
@@ -2673,6 +2684,7 @@
     setModalBackground(true);
     if (modalId === "modal-vault") {
       showSettingsPage(settingsPage);
+      editPreviewPreferences();
       renderRemovedContacts();
       return refreshMediaStorageUsage();
     }
@@ -16512,6 +16524,11 @@
 
   function clearVaultPanel() {
     el("settings-profile-name").textContent = "";
+    previewDraft = null;
+    el("embed-privacy-site").value = "";
+    el("embed-privacy-list").replaceChildren();
+    el("embed-privacy-options").replaceChildren();
+    el("embed-privacy-sites").open = false;
     clearDeviceLinks();
     if (androidTrialUpdates) setUpdateReview(false);
     if (state.linuxUpdateInstallation) setLinuxUpdatePanel(false);
@@ -17181,6 +17198,7 @@
     if (dmOpener && state.unlocked) {
       (dmOpener.isConnected ? dmOpener : el("compose-input")).focus();
     }
+    if (visiblePreviews.size) window.setTimeout(resumePreviewJobs, 0);
     resumeCoveredConversation();
   }
 
@@ -17313,6 +17331,7 @@
     state.mediaSession += 1;
     androidShareTarget = null;
     syncDmVideoPreference(null);
+    syncPreviewPreferences(null, true);
     state.offlineDmCodes = false;
     state.deviceTextMode = "";
     state.savedLinkPresent = false;
@@ -17546,6 +17565,7 @@
       }
       state.account = state.unlocked ? status.account || null : null;
       syncDmVideoPreference(state.account);
+      syncPreviewPreferences(state.account);
     }
     const hasQolStatus =
       Object.prototype.hasOwnProperty.call(status, "home_domain") ||
@@ -20498,6 +20518,7 @@
   }
 
   async function fetchDecryptedAttachment(att, {
+    automatic = false,
     keepOffline = false,
     localOnly = false,
     isCurrent = () => true,
@@ -20537,7 +20558,7 @@
       renderThreadDrawer();
       return entry;
     } catch (err) {
-      if (!localOnly && state.mediaSession === mediaSession && isCurrent()) {
+      if (!automatic && !localOnly && state.mediaSession === mediaSession && isCurrent()) {
         if (mediaReadBusy(err)) {
           showToast(err.message, "info");
         } else if (err.status === 404 || err.code === "media_provider_unavailable") {
@@ -20554,8 +20575,504 @@
     }
   }
 
+  // Preferences belong to one vault at this browser origin. Keep message text,
+  // private URLs, account identifiers and raw chat identifiers out of storage.
+  const previewLevels = {
+    low: "Allow approved websites across accepted chats when no preview is included.",
+    medium: "Only websites approved for this chat may supply a missing preview automatically.",
+    high: "Use this device and authorized Wobbegong copies. Ask before contacting a website.",
+    paranoid: "Show text and filenames. Ask for each preview, even on this device.",
+    custom: "Choose how to load previews. Tap applies to one item. Never blocks that preview.",
+  };
+  const previewOptions = {
+    embedded: ["Included link cards", "auto", "tap", "never"],
+    images: ["Images on this device", "auto", "tap", "never"],
+    gifs: ["GIFs on this device", "auto", "tap", "never"],
+    audio: ["Audio on this device", "auto", "tap", "never"],
+    lookup: ["Wobbegong preview requests", "auto", "tap", "never"],
+    networkImages: ["Images from Wobbegong", "auto", "tap", "never"],
+    networkGifs: ["GIFs from Wobbegong", "auto", "tap", "never"],
+    websites: ["Website previews", "once", "chat", "all", "never"],
+    youtube: ["YouTube checks and player", "tap", "never"],
+    commons: ["Wikimedia and Openverse searches and imports", "tap", "never"],
+    browser: ["Open links in browser", "tap", "never"],
+    typing: ["Share when I’m typing", "share", "never"],
+    alerts: ["Message alerts when enabled", "standard", "silent", "sound", "never"],
+  };
+  const previewTitles = {
+    auto: "Auto", tap: "Tap", never: "Never", once: "Ask each time",
+    chat: "Approved in this chat", all: "Approved across chats",
+    share: "Yes", standard: "Generic alert and sound", silent: "Silent generic alert", sound: "Sound only",
+  };
+  function previewPreset(base) {
+    const settings = {base};
+    for (const [name, [, first]] of Object.entries(previewOptions)) {
+      settings[name] = first === "auto" && base === "paranoid" ? "tap" : first;
+    }
+    settings.websites = base === "low" ? "all" : base === "medium" ? "chat" : "once";
+    return settings;
+  }
+  let embedPrivacy = {level: "high", custom: null, sites: []};
+  let previewStorageKey = null;
+  let previewDraft = null;
+  let previewChat = "";
+  let previewChatToken = "";
+  let previewGeneration = new AbortController();
+  const openedPreviews = new Set();
+  const attemptedPreviews = new Set();
+  const visiblePreviews = new Map();
+  const previewObserver = typeof IntersectionObserver === "function" && new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      const job = visiblePreviews.get(entry.target);
+      if (job) job.visible = entry.isIntersecting;
+    }
+    resumePreviewJobs();
+  });
+
+  function embedPrivacyLabel() {
+    const level = embedPrivacy.level;
+    return level[0].toUpperCase() + level.slice(1);
+  }
+
+  function previewRules(profile = embedPrivacy) {
+    return profile.level === "custom" ? profile.custom : previewPreset(profile.level);
+  }
+
+  // Media presets never turn on typing or alerts a person chose to suppress.
+  function activityPrivacy() {
+    return embedPrivacy.custom || {typing: "share", alerts: "standard"};
+  }
+
+  function previewOrigin(raw) {
+    try {
+      const url = new URL(raw);
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
+          !url.hostname || url.hostname.endsWith(".")) return "";
+      return url.origin;
+    } catch (_) { return ""; }
+  }
+
+  function providerGroup(origin) {
+    if (!origin) return "";
+    const host = new URL(origin).hostname;
+    if (youtubeLink(origin)) return "youtube";
+    if (host === "wikimedia.org" || host.endsWith(".wikimedia.org")) return "wikimedia";
+    if (host === "openverse.org" || host.endsWith(".openverse.org")) return "openverse";
+    return "";
+  }
+
+  function blockedSite(url) {
+    const origin = previewOrigin(url);
+    const group = providerGroup(origin);
+    return !origin || embedPrivacy.sites.some(entry => entry.scope === "deny" &&
+      (entry.origin === origin || (group && group === providerGroup(entry.origin))));
+  }
+
+  function externalLinksAllowed(url) {
+    return previewRules().browser !== "never" && !blockedSite(url);
+  }
+
+  function externalPreviewAllowed(url) {
+    if (blockedSite(url)) return false;
+    const settings = previewRules();
+    if (settings.websites === "never") return false;
+    const group = providerGroup(previewOrigin(url));
+    return group === "youtube" ? settings.youtube !== "never" :
+      !group || settings.commons !== "never";
+  }
+
+  function commonsAllowed(openverse = false) {
+    return externalPreviewAllowed("https://commons.wikimedia.org") &&
+      (!openverse || externalPreviewAllowed("https://openverse.org"));
+  }
+
+  function approvedPreviewSite(url) {
+    const origin = previewOrigin(url);
+    const mode = previewRules().websites;
+    // Provider-specific checks and players always need their own gesture.
+    return (mode === "all" || mode === "chat") && origin.startsWith("https://") &&
+      !providerGroup(origin) && !state.offlineLaunch && externalPreviewAllowed(url) &&
+      embedPrivacy.sites.some(site => site.origin === origin &&
+        ((mode === "all" && site.scope === "all") || (previewChatToken && site.scope === previewChatToken)));
+  }
+
+  function readPreviewPreferences(key) {
+    if (!key) return {level: "high", custom: null, sites: []};
+    try {
+      const profile = JSON.parse(readUiPref(key, '{"level":"high","sites":[],"custom":null}'));
+      if (!Object.hasOwn(previewLevels, profile.level) || !Array.isArray(profile.sites) ||
+          profile.sites.length > 100 || profile.sites.some(site =>
+            !site.origin || previewOrigin(site.origin) !== site.origin ||
+            !/^(deny|all|[a-f0-9]{64})$/.test(site.scope))) throw new Error();
+      if (profile.custom || profile.level === "custom") {
+        if (profile.custom) {
+          profile.custom.typing ??= "share";
+          profile.custom.alerts ??= "standard";
+        }
+        if (!["low", "medium", "high", "paranoid"].includes(profile.custom?.base) ||
+            Object.entries(previewOptions).some(([name, choices]) =>
+              !choices.slice(1).includes(profile.custom[name]))) throw new Error();
+      }
+      return profile;
+    } catch (_) {
+      // A damaged setting cannot authorize a lookup on any network.
+      return {level: "custom", custom: {...previewPreset("paranoid"), websites: "never", browser: "never"}, sites: []};
+    }
+  }
+
+  function syncPreviewPreferences(account, force = false) {
+    const scope = account?.media_preference_scope;
+    const key = state.unlocked && typeof scope === "string" && /^[0-9a-f]{32}$/.test(scope)
+      ? "wbg.preview.v1." + scope : "";
+    if (!force && key === previewStorageKey) return;
+    previewStorageKey = key;
+    embedPrivacy = readPreviewPreferences(key);
+    closeMessageNotifications();
+    renderNotifyToggleButton();
+    previewDraft = null;
+    resetPreviewSession();
+    updatePreviewSummary();
+  }
+
+  function resetPreviewSession() {
+    previewGeneration.abort();
+    previewGeneration = new AbortController();
+    previewObserver?.disconnect?.();
+    visiblePreviews.clear();
+    openedPreviews.clear();
+    attemptedPreviews.clear();
+    state.consentedMessageEmbeds.clear();
+    state.localMediaPreviewAttempts = new WeakSet();
+    previewChat = "";
+    previewChatToken = "";
+  }
+
+  function syncPreviewChat() {
+    const scope = currentScope();
+    const chat = scope ? scopeKey(scope.kind, scope.id) : "";
+    if (chat === previewChat) return;
+    resetPreviewSession();
+    previewChat = chat;
+    if (!chat || !previewStorageKey || !window.crypto?.subtle) return;
+    const generation = previewGeneration;
+    const input = new TextEncoder().encode(previewStorageKey + "\n" + chat);
+    window.crypto.subtle.digest("SHA-256", input).then(result => {
+      if (generation !== previewGeneration) return;
+      previewChatToken = Array.from(new Uint8Array(result), n => n.toString(16).padStart(2, "0")).join("");
+      if (previewDraft) renderPreviewSites();
+      if (embedPrivacy.sites.some(site => site.scope === previewChatToken)) refreshPreviewCards();
+    }).catch(() => { /* Per-chat permissions stay unavailable without a private scope. */ });
+  }
+
+  function previewChatApproved(scope) {
+    return scope?.kind === "dm" ? !dmBlocked(scope.id) &&
+      state.contacts.some(contact => contact.contact_id === scope.id) :
+      scope?.kind === "channel" && hasSpaceChannel(scope.id);
+  }
+
+  function updatePreviewSummary(note = "") {
+    const label = embedPrivacyLabel();
+    const quick = document.getElementById("settings-privacy-level");
+    if (quick) quick.textContent = label;
+    el("embed-privacy-effective").textContent = "Active · " + label + (note ? " · " + note : "");
+    el("embed-privacy-storage").textContent = previewStorageKey
+      ? "Saved for this vault in this browser at this address. A different browser or port has separate settings."
+      : "This vault has no browser preference ID. Changes last until you lock or close this tab.";
+  }
+
+  function refreshPreviewCards() {
+    renderTimeline();
+    renderThreadDrawer();
+    renderComposeStaging();
+  }
+
+  function editPreviewPreferences() {
+    previewDraft = JSON.parse(JSON.stringify(embedPrivacy));
+    previewDraft.custom ??= previewPreset(embedPrivacy.level);
+    el("embed-privacy-site").value = "";
+    el("embed-privacy-changes").checked = false;
+    el("embed-privacy-level").value = previewDraft.level;
+    renderPreviewEditor();
+    updatePreviewSummary();
+  }
+
+  function renderPreviewEditor() {
+    const custom = previewDraft.level === "custom";
+    el("embed-privacy-description").textContent = previewLevels[previewDraft.level];
+    el("embed-privacy-custom").classList.toggle("hidden", !custom);
+    el("embed-privacy-base").value = previewDraft.custom.base;
+    renderPreviewSites();
+    const options = el("embed-privacy-options");
+    options.replaceChildren();
+    if (!custom) return;
+    const chosen = previewDraft.custom;
+    const defaults = previewPreset(chosen.base);
+    const changedOnly = el("embed-privacy-changes").checked;
+    for (const [title, fields] of [
+      ["Message and device", ["embedded", "images", "gifs", "audio"]],
+      ["Wobbegong network", ["lookup", "networkImages", "networkGifs"]],
+      ["Outside sites", ["websites", "youtube", "commons", "browser"]],
+      ["Activity and alerts", ["typing", "alerts"]],
+    ]) {
+      const group = makeEl("details");
+      group.open = !phoneLayout?.matches || changedOnly;
+      group.appendChild(makeEl("summary", "", title));
+      if (fields.includes("typing")) {
+        group.appendChild(makeEl("p", "muted-note",
+          "These choices stay active across preview levels. Alerts hide names and text. Quiet hours, muted chats and screen sharing still take priority. Android mailbox alerts are separate."));
+      }
+      for (const key of fields) {
+        const [name, ...choices] = previewOptions[key];
+        const row = makeEl("div", "embed-privacy-row");
+        const label = makeEl("label", "", name);
+        const select = makeEl("select", "field-input");
+        label.htmlFor = select.id = "embed-privacy-" + key;
+        for (const value of choices) {
+          const option = makeEl("option", "", previewTitles[value]);
+          option.value = value;
+          select.appendChild(option);
+        }
+        select.value = chosen[key];
+        const hint = makeEl("small", "muted-note");
+        const reset = makeEl("button", "btn btn-xs btn-secondary", "Reset");
+        reset.type = "button";
+        reset.setAttribute("aria-label", "Reset " + name);
+        const update = () => {
+          chosen[key] = select.value;
+          reset.disabled = chosen[key] === defaults[key];
+          row.classList.toggle("hidden", changedOnly && reset.disabled);
+          hint.textContent = reset.disabled ? "" : previewTitles[defaults[key]] + " → " + previewTitles[chosen[key]];
+          renderPreviewSites();
+        };
+        select.addEventListener("change", update);
+        reset.addEventListener("click", () => { select.value = defaults[key]; update(); });
+        label.appendChild(hint);
+        row.appendChild(label);
+        row.appendChild(select);
+        row.appendChild(reset);
+        group.appendChild(row);
+        update();
+      }
+      const reset = makeEl("button", "btn btn-xs btn-secondary", "Reset group");
+      reset.type = "button";
+      reset.addEventListener("click", () => {
+        for (const key of fields) chosen[key] = defaults[key];
+        renderPreviewEditor();
+      });
+      group.appendChild(reset);
+      options.appendChild(group);
+    }
+    options.appendChild(makeEl("p", "muted-note",
+      "The stricter choice wins. A Wobbegong preview checks this device first, so Never on the device blocks that preview everywhere. Website previews set the limit for YouTube and search providers. Videos always wait for a tap."));
+  }
+
+  function renderPreviewSites() {
+    if (!previewDraft) return;
+    const mode = previewRules(previewDraft).websites;
+    const accepted = previewChatApproved(currentScope());
+    el("embed-privacy-all").classList.toggle("hidden", mode !== "all");
+    el("embed-privacy-here").classList.toggle("hidden", !["chat", "all"].includes(mode));
+    el("embed-privacy-here").disabled = !accepted || !previewChatToken;
+    const list = el("embed-privacy-list");
+    list.replaceChildren();
+    for (const site of previewDraft.sites) {
+      const row = makeEl("div", "embed-privacy-row");
+      const detail = site.scope === "deny" ? "Blocked" : site.scope === "all" ? "Across accepted chats" :
+        site.scope === previewChatToken ? "This chat" : "Another chat";
+      const inactive = site.scope !== "deny" && (["never", "once"].includes(mode) ||
+        (mode === "chat" && site.scope === "all"));
+      row.appendChild(makeEl("span", "", site.origin + " · " + detail + (inactive ? " (inactive)" : "")));
+      const revoke = makeEl("button", "btn btn-sm btn-secondary", site.scope === "deny" ? "Unblock" : "Revoke");
+      revoke.type = "button";
+      revoke.addEventListener("click", () => {
+        previewDraft.sites = previewDraft.sites.filter(other => other !== site);
+        renderPreviewSites();
+      });
+      row.appendChild(revoke);
+      list.appendChild(row);
+    }
+  }
+
+  function changePreviewSite(scope) {
+    if (!previewDraft || !scope) return;
+    const field = el("embed-privacy-site");
+    const raw = field.value.trim();
+    const origin = previewOrigin(/^https?:\/\//i.test(raw) ? raw : "https://" + raw);
+    const sites = previewDraft.sites;
+    const problem = note => { updatePreviewSummary(note); field.focus(); };
+    if (!origin || !origin.startsWith("https://") || /[/?#\\@]/.test(raw.replace(/^https:\/\//i, "").replace(/\/$/, ""))) {
+      return problem("Enter just an HTTPS site, such as example.org.");
+    }
+    if (scope !== "deny" && providerGroup(origin)) return problem("This provider always requires a tap.");
+    if (scope !== "deny" && sites.some(site => site.origin === origin && site.scope === "deny")) {
+      return problem("Unblock the site first.");
+    }
+    if (sites.length >= 100) return problem("Remove a site before adding another.");
+    if (scope === "deny") previewDraft.sites = sites.filter(site => site.origin !== origin);
+    if (!previewDraft.sites.some(site => site.origin === origin && site.scope === scope)) {
+      previewDraft.sites.push({origin, scope});
+    }
+    field.value = "";
+    renderPreviewSites();
+    updatePreviewSummary("Save and apply to confirm changes.");
+  }
+
+  function setupPreviewSettings() {
+    el("embed-privacy-level").addEventListener("change", event => {
+      previewDraft.level = event.target.value;
+      renderPreviewEditor();
+    });
+    el("embed-privacy-base").addEventListener("change", event => {
+      previewDraft.custom = previewPreset(event.target.value);
+      renderPreviewEditor();
+    });
+    el("embed-privacy-changes").addEventListener("change", renderPreviewEditor);
+    el("embed-privacy-reset").addEventListener("click", () => {
+      previewDraft.custom = previewPreset(previewDraft.custom.base);
+      renderPreviewEditor();
+    });
+    el("embed-privacy-block").addEventListener("click", () => changePreviewSite("deny"));
+    el("embed-privacy-all").addEventListener("click", () => changePreviewSite("all"));
+    el("embed-privacy-here").addEventListener("click", () => changePreviewSite(previewChatToken));
+    el("embed-privacy-cancel").addEventListener("click", editPreviewPreferences);
+    el("embed-privacy-save").addEventListener("click", () => {
+      if (!previewDraft || !state.unlocked) return;
+      if (previewDraft.level !== "custom") previewDraft.custom = embedPrivacy.custom;
+      const serialized = JSON.stringify(previewDraft);
+      if (previewStorageKey) writeUiPref(previewStorageKey, serialized);
+      const saved = previewStorageKey && readUiPref(previewStorageKey, "") === serialized;
+      embedPrivacy = previewDraft;
+      closeMessageNotifications();
+      renderNotifyToggleButton();
+      resetPreviewSession();
+      refreshPreviewCards();
+      editPreviewPreferences();
+      updatePreviewSummary(saved ? "Saved" : "Applied to this session only. This browser could not save the change.");
+    });
+  }
+
+  // Observe only visible message cards. Rendering a hidden history, snippet
+  // or notification must not itself cause a request. A preview is never a save.
+  function resumePreviewJobs() {
+    for (const [element, job] of visiblePreviews) {
+      if (!element.isConnected) {
+        previewObserver.unobserve(element);
+        visiblePreviews.delete(element);
+      } else if (job.visible && viewedScope()) {
+        previewObserver.unobserve(element);
+        visiblePreviews.delete(element);
+        if (job.generation === previewGeneration && !element.closest(".hidden, [inert]")) job.run();
+      }
+    }
+  }
+
+  function whenPreviewVisible(element, run) {
+    if (!previewObserver) return;
+    visiblePreviews.set(element, {generation: previewGeneration, visible: false, run});
+    previewObserver.observe(element);
+  }
+
+  function attachmentPrivacy(mime) {
+    const rules = previewRules();
+    const gif = mime === "image/gif";
+    const image = gif || IMAGE_SUFFIXES.has(mime);
+    const local = gif ? rules.gifs : image ? rules.images : mime.startsWith("audio/") ? rules.audio : "tap";
+    const remote = !image ? "tap" : gif ? rules.networkGifs : rules.networkImages;
+    const network = !image ? "tap" : [local, rules.lookup, remote].includes("never") ? "never" :
+      [local, rules.lookup, remote].includes("tap") ? "tap" : "auto";
+    return {local, network};
+  }
+
+  function queueAttachmentPreview(card, att, item, policy, isCurrent) {
+    if (policy.local !== "auto" || attemptedPreviews.has(item) || !att.blob_cid || !att.media_key) return;
+    if (!previewObserver) {
+      // Browsers without visibility tracking may use local copies only.
+      if (previewChatApproved(viewedScope()) && !state.localMediaPreviewAttempts.has(att)) {
+        state.localMediaPreviewAttempts.add(att);
+        openedPreviews.add(item);
+        void fetchDecryptedAttachment(att, {localOnly: true, isCurrent, signal: previewGeneration.signal});
+      }
+      return;
+    }
+    const generation = previewGeneration;
+    const current = () => generation === previewGeneration && isCurrent() && previewChatApproved(viewedScope());
+    whenPreviewVisible(card, async () => {
+      if (!current() || attemptedPreviews.has(item) || state.mediaFetchInFlight.has(attachmentKey(att))) return;
+      const cached = state.decryptedMediaCache.get(attachmentKey(att));
+      const size = cached?.totalBytes || att.total_bytes;
+      if (!Number.isSafeInteger(size) || size <= 0 || size > 256 * 1024) return;
+      attemptedPreviews.add(item);
+      openedPreviews.add(item);
+      if (cached) {
+        refreshPreviewCards();
+        return;
+      }
+      // PreferLocal checks the vault first, then authorized encrypted copies.
+      // The daemon validates the extent and grant before and after the read.
+      const remote = policy.network === "auto" && !state.offlineLaunch && !androidWebView;
+      const opened = await fetchDecryptedAttachment(att, {
+        localOnly: !remote, automatic: true, isCurrent: current, signal: generation.signal,
+      });
+      if (!opened && generation === previewGeneration) openedPreviews.delete(item);
+    });
+  }
+
+  function renderMessagePreview(card, msg) {
+    const requested = state.consentedMessageEmbeds.get(msg.message_id);
+    const item = "included:" + msg.message_id;
+    if (msg.embed) {
+      const mode = previewRules().embedded;
+      if (mode === "auto" || (mode === "tap" && openedPreviews.has(item))) {
+        card.appendChild(renderEmbedElement(msg.embed));
+      } else if (mode === "tap") {
+        const reveal = makeEl("button", "btn btn-xs btn-secondary", "Show included preview");
+        reveal.type = "button";
+        reveal.addEventListener("click", () => {
+          if (!state.unlocked || !card.isConnected) return;
+          openedPreviews.add(item);
+          refreshPreviewCards();
+        });
+        card.appendChild(reveal);
+      }
+      return;
+    }
+    if (requested) {
+      card.appendChild(renderEmbedElement(requested));
+      return;
+    }
+    const raw = typeof messagePreviewUrl === "function" ? messagePreviewUrl(msg.body) : extractFirstUrl(msg.body);
+    if (!raw) return;
+    const url = withoutLinkTracking(raw);
+    const origin = previewOrigin(url);
+    if (!origin) return;
+    const youtube = youtubeLink(url);
+    const consentBar = makeEl("div", "consent-unfurl-box");
+    const approved = approvedPreviewSite(url);
+    const allowed = externalPreviewAllowed(url);
+    const site = new URL(origin).host;
+    consentBar.appendChild(makeEl("span", "", allowed ? site : site + " · Preview blocked by privacy settings"));
+    if (allowed) {
+      const unfurlBtn = makeEl("button", "btn btn-xs btn-primary");
+      setLinkPreviewAction(unfurlBtn, url, youtube);
+      if (!youtube && url.startsWith("https:")) unfurlBtn.textContent = "Load once from " + site;
+      unfurlBtn.type = "button";
+      unfurlBtn.addEventListener("click", () => consentAndUnfurlUrl(raw, msg.message_id));
+      consentBar.appendChild(unfurlBtn);
+      if (approved && !msg.attachments?.length) {
+        const key = "site:" + msg.message_id;
+        whenPreviewVisible(consentBar, () => {
+          if (attemptedPreviews.has(key) || !previewChatApproved(viewedScope()) || !approvedPreviewSite(url)) return;
+          attemptedPreviews.add(key);
+          void consentAndUnfurlUrl(raw, msg.message_id, true);
+        });
+      }
+    }
+    card.appendChild(consentBar);
+  }
+
   /* Consent-Gated Link Unfurling */
   function setLinkPreviewAction(button, url, youtube) {
+    button.disabled = !externalPreviewAllowed(url);
     if (youtube) {
       button.textContent = "YouTube options";
       button.title = "";
@@ -20695,6 +21212,7 @@
   }
 
   function openYouTubeReview(videoId, messageId) {
+    if (!externalPreviewAllowed("https://www.youtube.com")) return;
     if (!state.unlocked || !videoId) {
       showToast("Copy the link to open this YouTube page in your browser.", "info");
       return;
@@ -20714,6 +21232,7 @@
   }
 
   async function checkYouTubeReview() {
+    if (!youtubeReview || !externalPreviewAllowed(youtubeReview.url)) return;
     const review = youtubeReview;
     const button = el("btn-check-youtube");
     const status = el("youtube-eligibility-status");
@@ -20754,13 +21273,15 @@
     }
   }
 
-  async function consentAndUnfurlUrl(original, targetMessageId) {
-    if (!state.unlocked) {
+  async function consentAndUnfurlUrl(original, targetMessageId, automatic = false) {
+    if (!state.unlocked || !externalPreviewAllowed(original)) {
       return;
     }
+    const generation = previewGeneration;
     const url = withoutLinkTracking(original);
     const youtube = youtubeLink(url);
     if (youtube) {
+      if (automatic) return;
       openYouTubeReview(youtube.videoId, targetMessageId);
       return;
     }
@@ -20773,12 +21294,15 @@
     const link = draft && commonsComposerLink();
     if (link && !(await savedCommonsReady(link))) return;
     if (draft && (activeComposeDraft() !== draft || extractFirstUrl(el("compose-input").value) !== original)) return;
+    if (generation.signal.aborted || (automatic && (!approvedPreviewSite(url) ||
+        !targetMessageId || !previewChatApproved(viewedScope())))) return;
     try {
       const res = await apiRequest("POST", "/api/v1/embeds/unfurl", {
         url,
         user_consented: true,
-      });
-      if (state.mediaSession !== session) {
+      }, generation.signal);
+      if (state.mediaSession !== session || generation.signal.aborted ||
+          (automatic && !previewChatApproved(viewedScope()))) {
         return;
       }
       const embed = res.embed || res;
@@ -20797,9 +21321,9 @@
           renderComposeStaging();
         }
       }
-      showToast("Link preview added.", "info");
+      if (!automatic) showToast("Link preview added.", "info");
     } catch (err) {
-      if (state.mediaSession === session) {
+      if (!automatic && !generation.signal.aborted && state.mediaSession === session) {
         showToast("Unfurl failed: " + err.message, "error");
       }
     }
@@ -23428,24 +23952,30 @@
       ? " (" + formatByteSize(att.total_bytes) + ")" : " (size unknown)";
   }
 
-  function renderAttachmentOpenControls(att, openRangePlayer = null, isCurrent = () => true, canAutoSave = false) {
+  function renderAttachmentOpenControls(att, openRangePlayer = null, isCurrent = () => true, canAutoSave = false, item = "") {
     const controls = makeEl("div", "attachment-actions");
+    const policy = attachmentPrivacy(String(att.mime || ""));
+    const localOnly = policy.network === "never";
+    const generation = previewGeneration;
     const defaultKeep = el("cache-downloaded-media").checked;
     const isVideo = att.mime?.startsWith("video/");
     const fullVideo = isVideo && !openRangePlayer;
     const sessionLabel = fullVideo ? "Open full video for this session" + videoSizeLabel(att) :
       canAutoSave ? dmVideoPlayLabel() :
-      isVideo ? "Open video for this session" : "Open for this session";
+      isVideo ? "Open video for this session" : localOnly ? "Open device copy" :
+      embedPrivacy.level === "paranoid" ? "Load from Wobbegong" : "Open for this session";
     const keepLabel = fullVideo ? "Open full video and keep offline" + videoSizeLabel(att) : "Open and keep offline";
     for (const [keepOffline, label] of [[false, sessionLabel], [true, keepLabel]]) {
+      if (keepOffline && localOnly) continue;
       const style = keepOffline === defaultKeep ? "btn-primary" : "btn-secondary";
       const button = makeEl("button", "btn btn-xs " + style, label);
       if (canAutoSave && !keepOffline) button.classList.add("dm-video-open");
       button.type = "button";
       button.addEventListener("click", async () => {
-        if (!state.unlocked || !isCurrent() || state.mediaFetchInFlight.has(attachmentKey(att))) {
+        if (generation !== previewGeneration || !state.unlocked || !isCurrent() || state.mediaFetchInFlight.has(attachmentKey(att))) {
           return;
         }
+        if (item) openedPreviews.add(item);
         for (const action of controls.children) {
           action.disabled = true;
         }
@@ -23453,7 +23983,15 @@
         if (!keepOffline && openRangePlayer) {
           await openRangePlayer();
         } else {
-          await fetchDecryptedAttachment(att, { keepOffline, isCurrent });
+          const cached = state.decryptedMediaCache.has(attachmentKey(att));
+          const opened = await fetchDecryptedAttachment(att, {
+            keepOffline, localOnly, isCurrent: () => generation === previewGeneration && isCurrent(),
+            signal: generation.signal,
+          });
+          if (opened && cached && generation === previewGeneration) refreshPreviewCards();
+          if (!opened && localOnly && generation === previewGeneration) {
+            showToast("No device copy is available. Network previews are disabled.", "info");
+          }
         }
         button.textContent = canAutoSave && !keepOffline ? dmVideoPlayLabel() : label;
         for (const action of controls.children) {
@@ -23631,10 +24169,10 @@
     return { canOpen, openRangePlayer, canSaveWhilePlaying, supportsRanges, session };
   }
 
-  function renderVideoOpenControls(att, message, attachmentIndex, isCurrent) {
+  function renderVideoOpenControls(att, message, attachmentIndex, isCurrent, item) {
     const { canOpen, openRangePlayer, canSaveWhilePlaying, supportsRanges, session } =
       videoPlaybackActions(att, message, attachmentIndex, isCurrent);
-    const controls = renderAttachmentOpenControls(att, supportsRanges ? openRangePlayer : null, isCurrent, canSaveWhilePlaying);
+    const controls = renderAttachmentOpenControls(att, supportsRanges ? openRangePlayer : null, isCurrent, canSaveWhilePlaying, item);
     if (canSaveWhilePlaying) {
       const save = makeEl("button", "btn btn-xs btn-secondary dm-video-save", "Save as you watch");
       save.classList.toggle("hidden", el("save-dm-videos").checked);
@@ -26112,9 +26650,11 @@
       return state.unlocked && row && !row.deleted && row.scope_id === message.scope_id &&
         row.scope_kind === message.scope_kind && attachmentKey(row.attachments?.[attachmentIndex]) === key;
     };
-    const decrypted = state.decryptedMediaCache.get(key);
+    const item = JSON.stringify([message.message_id, attachmentIndex, key]);
+    const decrypted = openedPreviews.has(item) ? state.decryptedMediaCache.get(key) : null;
     const filename = String(att.filename || (decrypted && decrypted.filename) || "encrypted-blob");
     const mime = String(att.mime || (decrypted && decrypted.mime) || "application/octet-stream");
+    const policy = attachmentPrivacy(mime);
     const totalBytes = att.total_bytes || (decrypted && decrypted.totalBytes) || 0;
     const imageName = /^image\//i.test(mime) && mediaExportName({ mime, filename });
     const imagePath = androidWebView && state.unlocked && state.account?.account_id &&
@@ -26131,7 +26671,7 @@
     metaRow.appendChild(makeEl("span", "attachment-cid", shortId(String(att.blob_cid || "64KiB-AEAD"))));
     card.appendChild(metaRow);
     renderVideoChoice(card, message, attachmentIndex, isCurrent);
-    if (state.unlocked && message.message_id && att.blob_cid && att.media_key) {
+    if (previewRules().lookup !== "never" && state.unlocked && message.message_id && att.blob_cid && att.media_key) {
       card.appendChild(renderRelayCopyCheck(message, attachmentIndex, filename, att.blob_cid));
     }
     if (att.commons_source) {
@@ -26254,15 +26794,12 @@
       if (!supportsVideoRanges(att)) {
         card.appendChild(makeEl("p", "muted-note", "Opening this format fetches the whole video before playback."));
       }
-      card.appendChild(renderVideoOpenControls(att, message, attachmentIndex, isCurrent));
+      card.appendChild(renderVideoOpenControls(att, message, attachmentIndex, isCurrent, item));
+    } else if (policy.local === "never") {
+      card.appendChild(makeEl("p", "muted-note", "Preview blocked by privacy settings."));
     } else {
-      const isAutoInline = mime.startsWith("image/") || mime.startsWith("audio/");
-      if (isAutoInline && state.unlocked && !state.mediaFetchInFlight.has(key) &&
-          !state.localMediaPreviewAttempts.has(att)) {
-        state.localMediaPreviewAttempts.add(att);
-        fetchDecryptedAttachment(att, { localOnly: true, isCurrent });
-      }
-      card.appendChild(renderAttachmentOpenControls(att, null, isCurrent));
+      queueAttachmentPreview(card, att, item, policy, isCurrent);
+      card.appendChild(renderAttachmentOpenControls(att, null, isCurrent, false, item));
     }
     if (state.unlocked && message.message_id && mime.startsWith("video/")) {
       const download = renderVideoExport(att, message, attachmentIndex, isCurrent);
@@ -27539,27 +28076,7 @@
       renderMessageBody(card, msg, actions);
     }
 
-    const activeEmbed = msg.embed || state.consentedMessageEmbeds.get(msg.message_id);
-    if (activeEmbed) {
-      card.appendChild(renderEmbedElement(activeEmbed));
-    } else {
-      const raw = messagePreviewUrl(msg.body);
-      const detectedUrl = raw && withoutLinkTracking(raw);
-      if (detectedUrl) {
-        const consentBar = makeEl("div", "consent-unfurl-box");
-        consentBar.appendChild(
-          makeEl("span", "", "Link detected (" + detectedUrl.slice(0, 48) + ") — never auto-fetched.")
-        );
-        const unfurlBtn = makeEl("button", "btn btn-xs btn-primary");
-        setLinkPreviewAction(unfurlBtn, detectedUrl, youtubeLink(detectedUrl));
-        unfurlBtn.type = "button";
-        unfurlBtn.addEventListener("click", () => {
-          consentAndUnfurlUrl(raw, msg.message_id);
-        });
-        consentBar.appendChild(unfurlBtn);
-        card.appendChild(consentBar);
-      }
-    }
+    renderMessagePreview(card, msg);
 
     if (Array.isArray(msg.attachments) && msg.attachments.length > 0) {
       const attWrap = makeEl("div", "msg-attachments");
@@ -27731,6 +28248,7 @@
   }
 
   function renderTimeline(prepending = false) {
+    syncPreviewChat();
     if (state.videoExport && !state.videoExport.current()) cancelVideoExport();
     if (dmReport && !currentReportMessage(dmReport)) closeModals();
     if (dmDeletion && !currentDmDeletion(dmDeletion)) closeModals();
@@ -28313,7 +28831,7 @@
     }
     const check = el("btn-check-commons-file");
     check.classList.toggle("hidden", Boolean(choice));
-    check.disabled = Boolean(active?.busy || saved?.busy);
+    check.disabled = !commonsAllowed() || Boolean(active?.busy || saved?.busy);
     el("btn-retry-commons-local").classList.toggle("hidden", !savedCommonsLink?.failed || Boolean(choice));
     check.textContent = savedCommonsLink?.failed ? "Check Wikimedia anyway" :
       sameDm || saved ? "Check current Commons revision" :
@@ -28327,6 +28845,7 @@
   }
 
   async function checkCommonsLink() {
+    if (!commonsAllowed()) return;
     const link = commonsComposerLink();
     if (!link || commonsLinkPreview?.busy || !(await savedCommonsReady(link, true)) ||
         !sameCommonsLink(link, commonsComposerLink()) || commonsLinkPreview?.busy) {
@@ -28376,7 +28895,7 @@
       await attachSavedCommonsLink(saved);
       return;
     }
-    if (!preview?.choice) {
+    if (!preview?.choice || !commonsAllowed()) {
       return;
     }
     const source = preview.choice.source;
@@ -28837,7 +29356,9 @@
     const type = gif ? "GIF" : "image";
     const mime = gif ? "image/gif" : entry.mime;
     const relayPreview = !hasLocalCopy && search.includeRelayCandidates;
-    const canPreview = hasLocalCopy || relayPreview || (gif && entry.from_current_dm === true);
+    const access = attachmentPrivacy(mime);
+    const canPreview = access.local !== "never" && (hasLocalCopy ||
+      (relayPreview ? access.network !== "never" : gif && entry.from_current_dm === true));
     const active = () => savedMediaSearchIsCurrent(search) && el("gif-results").contains(card);
     const keep = keepImageOfflineButton(path, name, focusKey, status, () => active() && !search.offlineOnly, () => {
       if (savedMediaSearchIsCurrent(search)) {
@@ -29097,6 +29618,7 @@
   }
 
   async function searchCommonsMedia(provider) {
+    if (!commonsAllowed(provider === "openverse")) return;
     const scope = currentScope();
     const query = el("gif-query").value.trim();
     const openverse = provider === "openverse";
@@ -29128,6 +29650,7 @@
   }
 
   async function loadCommonsSearchPage(search, offset) {
+    if (!commonsAllowed(search.provider === "openverse")) return;
     if (!commonsSearchIsCurrent(search) || search.busy || search.adding) {
       return;
     }
@@ -29255,6 +29778,7 @@
         search.note = "Adding the selected " + format.name + "…";
         el("gif-status").textContent = search.note;
       }
+      if (!copy && !commonsAllowed()) return;
       const res = copy ? await requestSavedCommonsCopy(link, copy) :
         await apiRequest("POST", link.endpoint + "/acquire", {
           contact_id: search.contactId,
@@ -29671,6 +30195,7 @@
     preview.type = "button";
     preview.dataset.gifFocus = focusKey + ":preview";
     preview.setAttribute("aria-label", "Preview " + name + " from this device");
+    preview.disabled = previewRules().gifs === "never";
     const imageArea = makeEl("div");
     const status = makeEl("small", "muted-note", "From this DM");
     status.setAttribute("role", "status");
@@ -29847,8 +30372,8 @@
       "Search Wikimedia Commons anyway" : "Search Wikimedia Commons";
     el("btn-search-openverse").textContent = saved?.failed ?
       "Search Openverse anyway" : "Search Openverse";
-    el("btn-search-commons-gifs").disabled = providerDisabled;
-    el("btn-search-openverse").disabled = providerDisabled || !openverseAllowed;
+    el("btn-search-commons-gifs").disabled = providerDisabled || !commonsAllowed();
+    el("btn-search-openverse").disabled = providerDisabled || !openverseAllowed || !commonsAllowed(true);
     if (!gif) {
       for (const entry of saved?.entries || []) {
         results.appendChild(savedVisualMediaResult(entry, saved));
@@ -29924,7 +30449,17 @@
       const pick = makeEl("button", "btn btn-secondary");
       pick.type = "button";
       pick.dataset.gifFocus = "bundled:" + gif.path;
-      pick.appendChild(gifPreview(gif.path));
+      if (previewRules().gifs === "auto") pick.appendChild(gifPreview(gif.path));
+      if (previewRules().gifs === "tap") {
+        const preview = makeEl("button", "btn btn-xs btn-secondary", "Preview " + gif.name);
+        preview.type = "button";
+        preview.addEventListener("click", () => {
+          if (!state.unlocked || !preview.isConnected || previewRules().gifs !== "tap") return;
+          pick.appendChild(gifPreview(gif.path));
+          preview.remove();
+        });
+        results.appendChild(preview);
+      }
       pick.appendChild(makeEl("span", "", gif.name));
       pick.appendChild(makeEl("small", "muted-note", "Bundled"));
       pick.addEventListener("click", () => {
@@ -34419,6 +34954,7 @@
     state.account = account;
     state.unlocked = true;
     syncDmVideoPreference(account);
+    syncPreviewPreferences(account, true);
   }
 
   async function lockVault() {
@@ -35555,6 +36091,12 @@
     });
     window.addEventListener("focus", refreshQuietHours);
     window.addEventListener("storage", event => {
+      if (previewStorageKey && (event.key === previewStorageKey || event.key === null)) {
+        syncPreviewPreferences(state.account, true);
+        if (activeModal === el("modal-vault")) editPreviewPreferences();
+        else if (["modal-youtube", "modal-gifs", "modal-lightbox", "modal-watch"].includes(activeModal?.id)) closeModals();
+        refreshPreviewCards();
+      }
       if (!savedPhoneDisplay && (event.key === PREF_KEY_QUIET_HOURS || event.key === null)) loadQuietHours();
       if (dmVideoPrefKey && (event.key === dmVideoPrefKey || event.key === null)) {
         syncDmVideoPreference(state.account, true);
@@ -36846,6 +37388,7 @@
     el("btn-youtube-watch-stop").addEventListener("click", () => stopYouTubeWatch(youtubeReview));
     window.addEventListener("blur", clearRouterInvitationCopy);
     document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) resumePreviewJobs();
       if (document.hidden) clearDeviceLinks();
       renderAndroidNetworkControls();
       // Background throttling can stop the clock and defer timers. A
@@ -37142,6 +37685,7 @@
     applyBrowserLayout(savedPhoneDisplay?.layout || readUiPref(PREF_KEY_LAYOUT, "simple"));
     loadQuietHours();
     setupAppearance();
+    setupPreviewSettings();
     const cacheMedia = el("cache-downloaded-media");
     cacheMedia.checked = readUiPref(PREF_KEY_MEDIA_CACHE, "0") === "1";
     cacheMedia.addEventListener("change", () => {

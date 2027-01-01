@@ -1565,7 +1565,55 @@
             <input type="checkbox" id="require-verified-contacts">
             Require verified contacts for direct messages, files and calls
           </label>
-          <div id="privacy-controls"></div>
+          <section id="embed-privacy-settings" class="stack-form" aria-labelledby="embed-privacy-title">
+            <h4 id="embed-privacy-title">Preview privacy</h4>
+            <div class="embed-privacy-row">
+              <label for="embed-privacy-level" class="field-label">Privacy level</label>
+              <select id="embed-privacy-level" class="field-input">
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high" selected>High</option>
+                <option value="paranoid">Paranoid</option>
+                <option value="custom">Custom</option>
+              </select>
+            </div>
+            <p id="embed-privacy-description" class="muted-note"></p>
+            <div id="embed-privacy-custom" class="stack-form hidden">
+              <div class="embed-privacy-row">
+                <label for="embed-privacy-base">Start from</label>
+                <select class="field-input" id="embed-privacy-base">
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                  <option value="paranoid">Paranoid</option>
+                </select>
+              </div>
+              <label><input type="checkbox" id="embed-privacy-changes"> Show changes only</label>
+              <div id="embed-privacy-options"></div>
+              <button type="button" class="btn btn-sm btn-secondary" id="embed-privacy-reset">Reset to starting preset</button>
+            </div>
+            <details id="embed-privacy-sites">
+              <summary>Allowed and blocked websites</summary>
+              <p class="muted-note">Permissions cover one HTTPS site. Only sites you choose can load automatically. A preview sends the URL and your network address to the site. Redirects are never followed.</p>
+              <div class="embed-privacy-row">
+                <label for="embed-privacy-site">Website</label>
+                <input class="field-input" id="embed-privacy-site" placeholder="example.org" autocomplete="off" spellcheck="false" maxlength="260">
+              </div>
+              <div class="inline-row">
+                <button type="button" id="embed-privacy-block" class="btn btn-sm btn-secondary">Block site</button>
+                <button type="button" id="embed-privacy-here" class="btn btn-sm btn-secondary">Allow in this chat</button>
+                <button type="button" id="embed-privacy-all" class="btn btn-sm btn-secondary">Allow across accepted chats</button>
+              </div>
+              <div id="embed-privacy-list"></div>
+            </details>
+            <p class="muted-note">Only small previews in view can load automatically. A router may see requests and their timing. Playing videos and saving files require your choice. Encryption and access checks always apply.</p>
+            <div class="inline-row">
+              <button type="button" id="embed-privacy-save" class="btn btn-primary btn-sm">Save and apply</button>
+              <button type="button" id="embed-privacy-cancel" class="btn btn-secondary btn-sm">Cancel</button>
+            </div>
+            <p id="embed-privacy-effective" role="status" class="muted-note"></p>
+            <p class="muted-note" id="embed-privacy-storage">Saved for this vault in this browser at this address. A different browser or port has separate settings.</p>
+          </section>
           <details id="removed-contacts" class="hidden">
             <summary>Removed contacts</summary>
             <p class="muted-note">Restore a contact to see your saved chat again. DMs and direct calls stay blocked until you choose Unblock DMs in Inspector → Security.</p>
