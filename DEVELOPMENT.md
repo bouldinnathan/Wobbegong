@@ -570,10 +570,11 @@ from a clean Git checkout include a source commit.
 
 The **Internal test packages** GitHub workflow on `testing` rebuilds all five
 formats when package inputs change. Private runs publish one download per
-format, each with its own manifest. Windows smoke testing depends on the
-Windows build, so it can run while the Android SDK and APK build. The Linux
-archive and Windows ZIP checks install and reinstall the client and reopen
-a temporary vault. The Debian and Arch checks extract the package, start its
+format, each with its own manifest. After the Windows build, a Windows runner
+tests the installer with a disposable signed ZIP. Only private runs download
+and test the built Windows client. The Linux archive and private Windows ZIP
+checks install and reinstall the client and reopen a temporary vault.
+The Debian and Arch checks extract the package, start its
 launcher and CLI, and reopen the same temporary vault through the standalone
 daemon. [Package workflow](.github/workflows/test-packages.yml)
 A [CircleCI Free configuration](.circleci/config.yml) also defines a focused

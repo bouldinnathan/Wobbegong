@@ -206,7 +206,6 @@ jobs:
           retention-days: 7
   windows-smoke:
     needs: windows-package
-    if: github.event.repository.private && ((github.event_name == 'push' && github.ref_type == 'branch') || inputs.target == 'all' || inputs.target == 'windows')
     runs-on: windows-2025
     timeout-minutes: 5
     steps:
@@ -214,13 +213,15 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
-      - name: Check signed ZIP installation
+      - name: Check signed ZIP installation with a disposable Windows fixture
         run: python -m unittest discover -s scripts -p test_package_manifest.py
       - uses: actions/download-artifact@v5
+        if: github.event.repository.private
         with:
           name: wobbegong-windows-test-package
           path: target/ci-windows-package
       - name: Check the Windows package
+        if: github.event.repository.private
         shell: pwsh
         run: |
           $package = "wobbegong-secure-private-$($env:GITHUB_SHA.Substring(0, 12))-windows-x86_64"
