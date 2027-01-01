@@ -38,7 +38,6 @@
       .catch(() => { /* The media endpoint fails closed when workers are disabled. */ });
   }
   const QUERY_DELIMITER = String.fromCharCode(63);
-  const URL_DETECT_RE = /(https|http):\/\/[^\s<>()"']+/g;
   const QUICK_EMOJIS = ["👍", "🔒", "⚡", "🎉"];
   const ALL_REACTION_EMOJIS = [
     "👍", "🔒", "⚡", "🎉", "❤️", "🔥", "👀", "🚀",
@@ -333,16 +332,21 @@
     return (n / (1024 * 1024)).toFixed(2) + " MiB";
   }
 
+  function bareUrlAt(text, start) {
+    // Keep balanced URL parentheses and leave the surrounding punctuation in the sentence.
+    let depth = 0, end = start;
+    for (let i = start; i < text.length && !/[\s<>"']/.test(text[i]); i++) {
+      if (text[i] === "(") depth++;
+      if (text[i] === ")") depth--;
+      if (depth < 0) break;
+      if (depth === 0) end = i + 1;
+    }
+    return text.slice(start, end).replace(/[.,;:!]+$/, "");
+  }
+
   function extractFirstUrl(text) {
-    if (!text || typeof text !== "string") {
-      return null;
-    }
-    URL_DETECT_RE.lastIndex = 0;
-    const match = URL_DETECT_RE.exec(text);
-    if (!match) {
-      return null;
-    }
-    return match[0].replace(/[.,;:!]+$/, "");
+    const start = typeof text === "string" ? text.search(/https?:\/\/[^\s<>()"']/i) : -1;
+    return start < 0 ? null : bareUrlAt(text, start);
   }
 
   // Preserve the raw order, escapes and repeated values. Unknown fields
@@ -553,7 +557,7 @@
     composeDrafts: new Map(),
     composeDraftKey: null,
     stagedAttachments: [],
-    consentedMessageEmbeds: new Map(), // message_id -> EmbedPreview
+    consentedMessageEmbeds: new Map(), // message_id -> {body, edited_at_ms, embed}
 
     activeObjectUrls: new Set(),
     decryptedMediaCache: new Map(), // cidKey -> { url, mime, filename, totalBytes }
@@ -21097,6 +21101,10 @@
     });
   }
 
+  function previewMatchesMessage(msg, source) {
+    return msg && !msg.deleted && msg.body === source.body && msg.edited_at_ms === source.edited_at_ms;
+  }
+
   function renderMessagePreview(card, msg) {
     const requested = state.consentedMessageEmbeds.get(msg.message_id);
     const item = "included:" + msg.message_id;
@@ -21116,10 +21124,11 @@
       }
       return;
     }
-    if (requested) {
-      card.appendChild(renderEmbedElement(requested));
+    if (requested && previewMatchesMessage(msg, requested)) {
+      card.appendChild(renderEmbedElement(requested.embed));
       return;
     }
+    if (requested) state.consentedMessageEmbeds.delete(msg.message_id);
     const raw = typeof messagePreviewUrl === "function" ? messagePreviewUrl(msg.body) : extractFirstUrl(msg.body);
     if (!raw) return;
     const url = withoutLinkTracking(raw);
@@ -21142,7 +21151,6 @@
         const key = "site:" + msg.message_id;
         whenPreviewVisible(consentBar, () => {
           if (attemptedPreviews.has(key) || !previewChatApproved(viewedScope()) || !approvedPreviewSite(url)) return;
-          attemptedPreviews.add(key);
           void consentAndUnfurlUrl(raw, msg.message_id, true);
         });
       }
@@ -21369,6 +21377,10 @@
     if (!targetMessageId && !draft) {
       return;
     }
+    const message = targetMessageId && findMessageById(targetMessageId);
+    if (targetMessageId && (!message || message.deleted)) return;
+    // Live edits mutate the row. History refreshes may replace it with an identical copy.
+    const source = message && {body: message.body, edited_at_ms: message.edited_at_ms};
     const session = state.mediaSession;
     // A pasted Commons file can also be opened via the generic link card.
     const link = draft && commonsComposerLink();
@@ -21377,6 +21389,7 @@
     if (generation.signal.aborted || (automatic && (!approvedPreviewSite(url) ||
         !targetMessageId || !previewChatApproved(viewedScope())))) return;
     try {
+      if (targetMessageId) attemptedPreviews.add("site:" + targetMessageId);
       const res = await apiRequest("POST", "/api/v1/embeds/unfurl", {
         url,
         user_consented: true,
@@ -21387,7 +21400,8 @@
       }
       const embed = res.embed || res;
       if (targetMessageId) {
-        state.consentedMessageEmbeds.set(targetMessageId, embed);
+        if (!previewMatchesMessage(findMessageById(targetMessageId), source)) return;
+        state.consentedMessageEmbeds.set(targetMessageId, {...source, embed});
         renderTimeline();
         renderThreadDrawer();
       } else {
@@ -26970,7 +26984,7 @@
       }
     }
     if ((ch === "h" || ch === "H") && /^https?:\/\//i.test(text.slice(pos, pos + 8))) {
-      const literal = /^[^\s<>()"']+/.exec(text.slice(pos))[0].replace(/[.,;:!]+$/, "");
+      const literal = bareUrlAt(text, pos);
       const url = browserDestination(withoutLinkTracking(literal));
       return { length: literal.length, literal, url, raw: literal };
     }

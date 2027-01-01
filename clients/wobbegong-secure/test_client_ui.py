@@ -1364,6 +1364,49 @@ class MockWbgdServer(http.server.ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), MockWbgdHandler)
 
 
+class LinkPreviewTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node.js is unavailable")
+    def test_preview_follows_the_selected_url_and_message_revision(self) -> None:
+        js = (CLIENT_DIR / "ui" / "app.js").read_text(encoding="utf-8")
+        code = js[js.index("  function bareUrlAt("):js.index("  function readUiPref(")]
+        code += js[js.index("  function browserDestination("):js.index("  function mayVisit(")]
+        code += js[js.index("  function previewMatchesMessage("):js.index("  /* Consent-Gated Link")]
+        code += js[js.index("  async function consentAndUnfurlUrl("):js.index("  /* Encrypted Voice")]
+        harness = r"""
+import assert from "node:assert/strict";
+const url = "https://en.wikipedia.org/wiki/Mercury_(planet)";
+for (const link of [url, "https://example.org/a_(b_(c))?q=x"]) {
+  const sentence = "Read (" + link + ").";
+  assert.equal(extractFirstUrl(sentence), link);
+  assert.equal(messagePreviewUrl(sentence), link);
+}
+const state = {unlocked:true, consentedMessageEmbeds:new Map()};
+const attemptedPreviews = new Set(), previewGeneration = new AbortController();
+const youtubeLink = () => null, externalPreviewAllowed = () => true;
+const renderTimeline = () => {}, renderThreadDrawer = () => {}, showToast = () => {};
+const renderEmbedElement = embed => embed.url, cards = [], card = {appendChild: url => cards.push(url)};
+let msg = {message_id:"id", body:"https://example.org/first " + url, edited_at_ms:null};
+const findMessageById = () => msg, apiRequest = async (_, __, data) => ({embed:{url:data.url}});
+await consentAndUnfurlUrl(url, "id");
+renderMessagePreview(card, {...msg});
+assert.deepEqual(cards, [url]);
+const pending = consentAndUnfurlUrl(url, "id");
+msg.body = "Link removed";
+msg.edited_at_ms = 1;
+renderMessagePreview(card, msg);
+await pending;
+assert.deepEqual(cards, [url]);
+assert.equal(state.consentedMessageEmbeds.size, 0);
+assert.ok(attemptedPreviews.has("site:id"));
+msg = {...msg, body:url, edited_at_ms:2};
+const refresh = consentAndUnfurlUrl(url, "id");
+msg = {...msg, body:"https://example.org/new", edited_at_ms:3};
+await refresh;
+assert.equal(state.consentedMessageEmbeds.size, 0);
+"""
+        subprocess.run(["node", "--input-type=module", "-e", code + harness], check=True, timeout=5)
+
+
 class LinkedInboxTests(unittest.TestCase):
     """Exercise the private WebView form without a daemon, sockets or a browser."""
 
