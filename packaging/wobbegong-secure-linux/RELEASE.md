@@ -1,18 +1,19 @@
 # Linux release packages
 
-Linux v0.1.5 installs package `wobbegong` revision `0.1.5-1` on Ubuntu
+Linux v0.1.6 installs package `wobbegong` revision `0.1.6-1` on Ubuntu
 24.04 and 26.04, Debian 13, Arch Linux and Manjaro on x86-64. The package contains the desktop
 launcher and the two systemd user services. The `--headless` and `--router`
 bootstrap options select which service to start at boot. A fresh router can
 use the suggested private address or a fixed local IP. It accepts a verified
 upstream or starts independently.
 
-The [v0.1.5 release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.5)
+The [v0.1.6 release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.6)
 includes signed APT and pacman feeds, signed stable system and portable
 notices, and a signed [release record](#verify-a-complete-linux-release).
 Check the source commit, version and revision together in that record.
 
-The previous public package `0.1.4-3` used source commit
+The previous public package was `0.1.5-1`. Its [installer refresh](#prepare-a-release)
+did not change that revision. The earlier public package `0.1.4-3` used source commit
 `100fcc32a20d156ca53b10bb11367a7585b7bb99`. The private `0.1.4-1`
 and `0.1.4-2` candidates used different sources.
 
@@ -56,8 +57,8 @@ If that channel has never issued a notice, replace its entire
 `--previous-portable-index` line with `--initial-portable-notice \`.
 
 Set `wbg_version` to the source version and `wbg_package_release` to the
-numeric package revision. For v0.1.5 use `0.1.5` and `1`, giving
-`wbg_package_version=0.1.5-1`. Always pass the revision explicitly because
+numeric package revision. For v0.1.6 use `0.1.6` and `1`, giving
+`wbg_package_version=0.1.6-1`. Always pass the revision explicitly because
 omitting it defaults to `1`. A new publication needs a higher version or
 revision than the previous offer and any withdrawal.
 
@@ -139,11 +140,10 @@ copies the script unchanged into the next release.
 **One-time v0.1.5 exception.** At the project owner's request, the
 [installer at the existing release URL](https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.5/install-linux.sh)
 was refreshed to support Wobbegong-only setup and updates. The package
-revision stays `0.1.5-1`. Archive the original installer, release record
-and signature together. Publish a matching signed record for the refreshed
-installer and pin its SHA-256 digest in every current download command.
-Commands with the old checksum stop before execution. Ask users to copy
-the complete current command and never bypass verification.
+revision remained `0.1.5-1`. Keep the original installer, release record
+and signature together, separate from the refreshed set. Commands with
+the old checksum stop before execution. Ask users to copy the complete
+current command and never bypass verification.
 
 ## Verify a complete Linux release
 
@@ -154,7 +154,7 @@ Linux `0.1.4-3` is the first public release with this record. Linux v0.1.3
 and the two earlier private v0.1.4 candidates predate it.
 Run the following from a trusted source checkout using the previously
 approved publisher fingerprint, full source commit and package version.
-The package version includes the revision, for example `0.1.5-1`.
+The package version includes the revision, for example `0.1.6-1`.
 
 ```sh
 python3 -B packaging/wobbegong-secure-linux/release_record.py \
@@ -262,7 +262,7 @@ python3 -B packaging/wobbegong-secure-linux/stage-release.py \
 Verify the signed result. With approval, update only those two files in
 one commit. Renew the portable notice separately. A login that has checked
 the signed system notice retains its highest withdrawn revision. The
-v0.1.5 installer enforces that restriction for native setup, repair
+v0.1.6 installer enforces that restriction for native setup, repair
 and offline transfers by that login. Continue to withdraw affected packages
 from both native indexes. Automatic update jobs and direct package manager
 commands use the system feeds independently.
@@ -344,8 +344,8 @@ and update the trusted installer for a stable key change.
 ## Pause all stable Linux feeds
 
 If a stable build is unsafe and the publisher key is still trusted, stop
-release automation. Identify the highest affected package revision, such as
-`0.1.6-1`. Check the signing clock and [select the latest system notice](#system-package-notices).
+release automation. Identify the highest affected package revision.
+Check the signing clock and [select the latest system notice](#system-package-notices).
 Also [select the stable portable notice](#signed-portable-channels).
 Use the first-notice options above only for feeds without any prior notice.
 Stage the withdrawal in a new directory.
@@ -416,6 +416,13 @@ package. Confirm the affected installation keeps its identity and data,
 then update the advisory. Do not clear a user's saved restriction.
 
 ## Manage updates
+
+On v0.1.6, the packaged Linux desktop offers **Account and Vault → Update
+→ Update Wobbegong only**. Users confirm in a local terminal. The equivalent
+package command is `wbg updates install`. Paired browsers and stable portable
+installations offer a command to copy. Users still on `0.1.5-1` need to
+[update and restart](PUBLIC_INSTALL.md#update-only-wobbegong) before the
+button appears.
 
 The [package-only command](PUBLIC_INSTALL.md#update-only-wobbegong) uses
 `--update-only` on installed APT and pacman systems. It leaves roles,

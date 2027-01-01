@@ -9,10 +9,12 @@ size, service relationships, and endpoint behavior can still be identifying.
 <a id="what-linux-v013-ships"></a>
 <a id="what-linux-v014-ships"></a>
 
-## What Linux v0.1.5 ships
+<a id="what-linux-v015-ships"></a>
 
-The [experimental Linux release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.5)
-uses revision `0.1.5-1` from [`e52bd96a292b`](https://github.com/bouldinnathan/Wobbegong/commit/e52bd96a292b6d36709d26dd60c83dcd2a951f6d)
+## What Linux v0.1.6 ships
+
+The [experimental Linux release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.6)
+uses revision `0.1.6-1` from [`2827b6c86f3a`](https://github.com/bouldinnathan/Wobbegong/commit/2827b6c86f3ae8da3f9902d93664b23c9a2f0e35)
 for signed native packages and the portable desktop. Use a trusted LAN or
 VPN and non-sensitive conversations. Independent review is still open.
 
@@ -29,7 +31,7 @@ VPN and non-sensitive conversations. Independent review is still open.
 | Queued saves | Choosing **Queue offline save** lets encrypted parts persist on this device through a lock or restart. The encrypted vault holds the message reference and progress. Unlocking resumes requests for missing parts. Cancelling removes unfinished parts for that job. Completed copies require separate removal. |
 | Local deletion | [DM timers](#local-dm-timers) start off. When enabled, they can delete unread and unsent messages from this vault across paired browsers. Copies on other devices, routers or backups may remain. |
 | Recovery | Restart locks the vault. Keep the original vault files and passphrase. A stopped-vault snapshot can be checked, but the app has no snapshot restore command or operator password reset. |
-| Updates | Online update checks reveal the requesting IP and timing to the distribution service. Signed update restrictions can persist in the Linux user's installer state outside the chat vault. A portable installation can also leave browser data on the host. |
+| Updates | In **Account and Vault → Update**, only **Check for updates** requests a signed status check. Opening the panel makes no network request. Installing requires separate confirmation. Online update checks reveal the requesting IP and timing to the distribution service. Signed update restrictions can persist in the Linux user's installer state outside the chat vault. A portable installation can also leave browser data on the host. |
 
 See the [media guide](MEDIA.md) and [Linux instructions](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md).
 The Android trial is internal. There is no public APK. The longer-term

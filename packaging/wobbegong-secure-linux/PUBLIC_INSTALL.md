@@ -7,27 +7,46 @@ page. Each command downloads the installer and checks its digest before
 running it. Run only the command for your role. If it stops, see
 [Fix missing tools](#fix-missing-tools).
 
-This guide covers [Linux v0.1.5](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.5),
-package **`0.1.5-1`**, for x86-64 Ubuntu 24.04 and 26.04, Debian 13,
+This guide covers [Linux v0.1.6](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.6),
+package **`0.1.6-1`**, for x86-64 Ubuntu 24.04 and 26.04, Debian 13,
 Arch Linux and Manjaro. The earlier `0.1.4-1` and `0.1.4-2` packages were
 private candidates. The v0.1.3 installer does not recognize Ubuntu 26.04.
 
 ## Update only Wobbegong
 
-For an existing APT or pacman installation, run this as your regular user.
-It refreshes only the signed Wobbegong repository and updates only the
-`wobbegong` package. It leaves your role and schedule unchanged. It won't
-open a vault or start or restart the desktop, headless client or router.
+**Already on v0.1.6?** Unlock the vault. In **Account and Vault**, select
+**Update** beside the close button in the top right. Opening the panel
+makes no update request. If asked, choose how Wobbegong was installed on
+the host. **Check for updates** fetches a signed notice from GitHub on
+recognized installations.
+
+- **Installed desktop** — Start from the Linux application menu. Choose
+  **Update Wobbegong only** and confirm in the local terminal. Enter your
+  administrator password there if asked. You can also run `wbg updates install`
+  on the APT or pacman host. Wait for success before restarting.
+- **Paired browser** — Use **Show command** to review it, then **Copy update
+  command**. Paste it in a terminal on the computer that runs Wobbegong.
+- **Stable portable app in the default folder** — Copy the command, quit
+  the app and run it on the same computer. For custom paths or previews,
+  see [signed portable channels](#signed-portable-channels).
+
+**Upgrading from 0.1.5-1?** The Update button appears after this first
+upgrade. For APT or pacman, run the command below as your regular user,
+then reopen the desktop or [restart your service](#updates). For a
+[portable desktop](#portable-desktop), use the portable command instead.
+
+The APT or pacman command refreshes only the signed Wobbegong repository
+and updates only the `wobbegong` package. It leaves your role and schedule
+unchanged. It won't open a vault or start or restart the desktop, headless
+client or router.
 
 ```sh
-(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.5/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" c06d712f5b123b3347f2179184f8a5897b7ccb3669a3833731ab28bba542979c "$wbg_install" | sha256sum -c - && sh "$wbg_install" --update-only)
+(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.6/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" c06d712f5b123b3347f2179184f8a5897b7ccb3669a3833731ab28bba542979c "$wbg_install" | sha256sum -c - && sh "$wbg_install" --update-only)
 ```
 
-The refreshed v0.1.5 installer supports both `--update-only` and
-`--wobbegong-only`. Commands with the previous checksum stop before
-running the refreshed download. Copy the entire current command and
-never bypass verification. If a system dependency needs an upgrade, the
-limited operation stops. Update the operating system separately and retry.
+If the checksum fails, copy the entire current command and never bypass
+verification. If a system dependency needs an upgrade, the limited operation
+stops. Update the operating system separately and retry.
 
 To change the command, edit the final `--update-only` before the closing `)`.
 
@@ -53,27 +72,23 @@ The system timer `wobbegong-only-updates.timer` runs around 04:00 local time.
 On both package managers it replaces the previous Wobbegong update
 policy, including Wobbegong's full-system Arch timer if enabled.
 Independent system timers can still update other software and Wobbegong.
-Check the timer and last run with
+Check the schedule with `wbg updates` on v0.1.6. To inspect the timer and
+last run directly, use
 `systemctl status wobbegong-only-updates.timer wobbegong-only-updates.service`.
 After updating, [restart when ready](#updates).
-
-If you still have the v0.1.5 uninstaller, run the command above with
-`--update-only --manual-updates` before uninstalling. This removes the
-new timer and service that the older uninstaller does not recognize.
 
 ## Save the installer for optional commands
 
 The one-line commands on the install page need no checkout. For repair,
-portable setup and update notices, save the refreshed v0.1.5 installer as
-your regular user. If you saved the original script, move the old folder
-aside first. This step only downloads and checks the script. It leaves an
+portable setup and update notices, save the v0.1.6 installer as your
+regular user. This step only downloads and checks the script. It leaves an
 existing folder alone.
 
 ```sh
 (
-  mkdir -m 700 "$HOME/wbg-install-0.1.5" &&
-  cd "$HOME/wbg-install-0.1.5" &&
-  curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.5/install-linux.sh -o installer.tmp &&
+  mkdir -m 700 "$HOME/wbg-install-0.1.6" &&
+  cd "$HOME/wbg-install-0.1.6" &&
+  curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.6/install-linux.sh -o installer.tmp &&
   printf '%s  %s\n' c06d712f5b123b3347f2179184f8a5897b7ccb3669a3833731ab28bba542979c installer.tmp | sha256sum -c - &&
   mv installer.tmp install-linux.sh
 )
@@ -86,9 +101,9 @@ already installed your role, skip this table. Otherwise choose one role.
 
 | Role | Command |
 | --- | --- |
-| Desktop | `sh "$HOME/wbg-install-0.1.5/install-linux.sh" --desktop` |
-| Headless | `sh "$HOME/wbg-install-0.1.5/install-linux.sh" --headless` |
-| Router | `sh "$HOME/wbg-install-0.1.5/install-linux.sh" --router` |
+| Desktop | `sh "$HOME/wbg-install-0.1.6/install-linux.sh" --desktop` |
+| Headless | `sh "$HOME/wbg-install-0.1.6/install-linux.sh" --headless` |
+| Router | `sh "$HOME/wbg-install-0.1.6/install-linux.sh" --router` |
 
 These commands install the signed stable package. If Firefox Snap opens
 without connecting, keep Wobbegong running and use
@@ -117,7 +132,7 @@ headless services also need a running systemd user session. Never pipe
 answers or supply passwords, passphrases or pairing codes to the installer.
 
 ```sh
-sh "$HOME/wbg-install-0.1.5/install-linux.sh" --router --unattended --wobbegong-only
+sh "$HOME/wbg-install-0.1.6/install-linux.sh" --router --unattended --wobbegong-only
 ```
 
 Choose exactly one role. A new `--router` starts independently on the
@@ -155,7 +170,7 @@ The installer puts the files in `$HOME/Wobbegong-portable` by default.
 The command after `&&` opens the app.
 
 ```sh
-sh "$HOME/wbg-install-0.1.5/install-linux.sh" --portable 0.1.5-1 && "$HOME/Wobbegong-portable/current/start"
+sh "$HOME/wbg-install-0.1.6/install-linux.sh" --portable 0.1.6-1 && "$HOME/Wobbegong-portable/current/start"
 ```
 
 To reopen, run `"$HOME/Wobbegong-portable/current/start"`. To use a different
@@ -195,7 +210,7 @@ For the latest signed stable version, close the app and run the following
 to install or update the portable desktop.
 
 ```sh
-sh "$HOME/wbg-install-0.1.5/install-linux.sh" --portable stable
+sh "$HOME/wbg-install-0.1.6/install-linux.sh" --portable stable
 ```
 
 The command checks a time-limited index against the trusted release key,
@@ -213,7 +228,7 @@ programs that run with your user permissions. Use a separate login or a
 disposable machine to isolate untrusted software.
 
 ```sh
-printf 'Verified preview publisher fingerprint? ' && read -r signer && sh "$HOME/wbg-install-0.1.5/install-linux.sh" --portable-preview "$signer"
+printf 'Verified preview publisher fingerprint? ' && read -r signer && sh "$HOME/wbg-install-0.1.6/install-linux.sh" --portable-preview "$signer"
 ```
 
 Start preview with `"$HOME/Wobbegong-preview/current/start"` and create
@@ -227,13 +242,13 @@ enables a background update service.
 You can leave the portable desktop open during this check.
 
 ```sh
-sh "$HOME/wbg-install-0.1.5/install-linux.sh" --check-portable stable
+sh "$HOME/wbg-install-0.1.6/install-linux.sh" --check-portable stable
 ```
 
 For a preview installation, use its independently verified publisher.
 
 ```sh
-printf 'Verified preview publisher fingerprint? ' && read -r signer && sh "$HOME/wbg-install-0.1.5/install-linux.sh" --check-portable-preview "$signer"
+printf 'Verified preview publisher fingerprint? ' && read -r signer && sh "$HOME/wbg-install-0.1.6/install-linux.sh" --check-portable-preview "$signer"
 ```
 
 For a custom installation, append the absolute directory containing
@@ -285,13 +300,13 @@ on both computers. The destination needs an existing portable installation
 and the tools above except curl.
 Choose a **newer** package version from a trusted release announcement.
 Enter the full package version, including its final revision number. The
-current public version is `0.1.5-1`. If you already have that version,
+current public version is `0.1.6-1`. If you already have that version,
 wait for a newer approved release.
 
 On a connected Linux machine, use a new folder.
 
 ```sh
-printf 'Approved package version? ' && read -r version && sh "$HOME/wbg-install-0.1.5/install-linux.sh" --prepare-portable "$version" "$HOME/wbg-portable-transfer"
+printf 'Approved package version? ' && read -r version && sh "$HOME/wbg-install-0.1.6/install-linux.sh" --prepare-portable "$version" "$HOME/wbg-portable-transfer"
 ```
 
 Copy the folder to the other computer's home directory. It contains the
@@ -300,7 +315,7 @@ On the offline machine, run its own trusted installer with the same version.
 For a custom location append your installation's absolute path.
 
 ```sh
-printf 'Approved package version? ' && read -r version && sh "$HOME/wbg-install-0.1.5/install-linux.sh" --portable-offline "$version" "$HOME/wbg-portable-transfer"
+printf 'Approved package version? ' && read -r version && sh "$HOME/wbg-install-0.1.6/install-linux.sh" --portable-offline "$version" "$HOME/wbg-portable-transfer"
 ```
 
 The installer checks the signer against its built-in fingerprint, verifies
@@ -836,11 +851,11 @@ messages are pending. It cannot confirm inbound reachability or DM delivery.
 
 ## Repair an installed Linux package
 
-Use the [saved v0.1.5 installer](#save-the-installer-for-optional-commands)
+Use the [saved v0.1.6 installer](#save-the-installer-for-optional-commands)
 as your regular login user. The v0.1.3 installer lacks `--repair`.
 
 ```sh
-sh "$HOME/wbg-install-0.1.5/install-linux.sh" --repair
+sh "$HOME/wbg-install-0.1.6/install-linux.sh" --repair
 ```
 
 Use this when package files are missing or damaged. Repair requires an
@@ -1050,7 +1065,7 @@ To connect an independent router to another one later, run
 After checking its fingerprint, copy the full returned address and key into
 the `WBG_ROUTER_BOOTSTRAP` line in `~/.config/wobbegong/router.env`,
 replacing `none`. If you set `XDG_CONFIG_HOME`, use that directory in place
-of `~/.config`. For a running router on v0.1.4 or v0.1.5, use
+of `~/.config`. For a running router on v0.1.4 or later, use
 `wbg updates restart router now`. Earlier packages use
 `systemctl --user restart wobbegong-router.service` without the withdrawal check.
 
@@ -1093,14 +1108,14 @@ archive installed by `install-router.sh` has its own update path.
 
 The menu shows only the applicable choices. Pause and drain both survive
 restart. Use `refresh` to check queued work before stopping. Draining keeps
-hosted copies. Read the [drain and withdrawal guide](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.5/docs/ROUTER_LINKS.md#drain-a-router-before-stopping-it)
+hosted copies. Read the [drain and withdrawal guide](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.6/docs/ROUTER_LINKS.md#drain-a-router-before-stopping-it)
 before removing any copies. Running the updated installer again preserves a previously
 disabled, configured router. A standalone first router waits for peers.
 An upstream connection is useful only after the other operator has
-[approved the return path](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.5/docs/ROUTER_LINKS.md).
+[approved the return path](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.6/docs/ROUTER_LINKS.md).
 The suggested router name comes from its saved public identity. It
 doesn't identify an owner or earn account credit. To manage your own
-router from an unlocked account, follow [Link your own router](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.5/docs/ROUTER_LINKS.md#link-your-own-router).
+router from an unlocked account, follow [Link your own router](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.6/docs/ROUTER_LINKS.md#link-your-own-router).
 The optional link requires approval on both computers.
 
 ### Automatic limits
@@ -1133,7 +1148,7 @@ wbg router limits --media-mib 128 && systemctl --user restart wobbegong-router.s
 Restarting briefly interrupts forwarding and starts a stopped service.
 If you want the router to stay off, save the limits without restarting.
 Existing data and expiry dates stay intact. See the
-[router limits guide](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.5/docs/ROUTER_LINKS.md#change-router-limits)
+[router limits guide](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.6/docs/ROUTER_LINKS.md#change-router-limits)
 for defaults, reserved space and bandwidth allowances.
 
 ## Share a router invitation
@@ -1214,9 +1229,9 @@ For a package-only update on any supported distribution, use
 update options remain available.
 
 Run `wbg updates` to compare installed and running versions and check
-system-managed updates. The v0.1.5 CLI predates the package-only timer.
-Check that timer [directly](#update-only-wobbegong). A successful system
-update can leave an older process running.
+the update schedule, including the Wobbegong-only timer on v0.1.6.
+On v0.1.5, check that timer [directly](#update-only-wobbegong). A
+successful system update can leave an older process running.
 
 Ubuntu and Debian show separate
 results for refreshing package lists and installing updates. A schedule
@@ -1240,7 +1255,7 @@ An empty listing alone cannot tell you why the package is unavailable.
 Setup checks the installed revision before changing automatic update
 settings or starting a service.
 
-On Arch and Manjaro, rerunning the v0.1.5 installer also requires
+On Arch and Manjaro, rerunning the v0.1.6 installer also requires
 the same or a newer Wobbegong revision. If pacman cannot find a matching
 target, keep your installed version and check the feed before retrying.
 Setup verifies the installed package before enabling services or changing
@@ -1251,7 +1266,7 @@ Arch and Manjaro use `sudo pacman -Syu`, which upgrades the entire system.
 Afterward, check the installed revision with `dpkg-query -W wobbegong`
 or `pacman -Q wobbegong` respectively. A successful system upgrade can
 leave Wobbegong unchanged. Confirm the intended revision before restarting.
-For v0.1.5 the package revision should read `0.1.5-1`. Reopen the desktop
+For v0.1.6 the package revision should read `0.1.6-1`. Reopen the desktop
 from its menu. For services, run `systemctl --user daemon-reload` and use
 the [checked restart commands](#schedule-one-restart). The headless vault
 starts locked. [Pair the browser again](#pair-a-headless-client) and
@@ -1263,7 +1278,7 @@ Run the [saved installer](#save-the-installer-for-optional-commands) as your
 login user. This check applies to APT and pacman installs, including routers.
 
 ```sh
-sh "$HOME/wbg-install-0.1.5/install-linux.sh" --check-system
+sh "$HOME/wbg-install-0.1.6/install-linux.sh" --check-system
 ```
 
 The check reads the installed package revision, then contacts GitHub for
@@ -1349,7 +1364,7 @@ or a full system update with `sudo pacman -Syu`.
 
 Confirm the exact package version independently from the approved release.
 Use the same version in both commands. The public release example below
-uses `0.1.5-1`. Each computer needs its own [verified installer](#save-the-installer-for-optional-commands).
+uses `0.1.6-1`. Each computer needs its own [verified installer](#save-the-installer-for-optional-commands).
 Run these commands without any role flags.
 
 **On a connected Linux machine**, choose a new folder that does not exist
@@ -1357,7 +1372,7 @@ yet. This fetches only the current stable APT package and signed feed
 indexes. It needs no `sudo`.
 
 ```sh
-sh "$HOME/wbg-install-0.1.5/install-linux.sh" --prepare-offline 0.1.5-1 "$HOME/wbg-transfer"
+sh "$HOME/wbg-install-0.1.6/install-linux.sh" --prepare-offline 0.1.6-1 "$HOME/wbg-transfer"
 ```
 
 Copy only the `wbg-transfer` folder to the receiving user's home directory.
@@ -1368,7 +1383,7 @@ publisher key. The installer verifies the signed feed and package locally
 and requires a version newer than the installed one.
 
 ```sh
-sh "$HOME/wbg-install-0.1.5/install-linux.sh" --offline-update 0.1.5-1 "$HOME/wbg-transfer"
+sh "$HOME/wbg-install-0.1.6/install-linux.sh" --offline-update 0.1.6-1 "$HOME/wbg-transfer"
 ```
 
 The update uses temporary APT lists, keeps service settings and automatic
@@ -1429,15 +1444,15 @@ on this machine**. If several Linux users enabled Wobbegong services, each
 additional user should first run `systemctl --user disable --now` with the
 name of their service, `wobbegong-headless.service` or `wobbegong-router.service`.
 
-If you enabled Wobbegong-only updates, use the [update command](#update-only-wobbegong)
-with `--update-only --manual-updates` first. The v0.1.5 uninstaller does
-not recognize the new timer or service.
+The v0.1.6 uninstaller handles the Wobbegong-only timer and service.
+If you still use the v0.1.5 uninstaller and enabled that timer, first use
+the [update command](#update-only-wobbegong) with `--update-only --manual-updates`.
 
 Sign in as the service user. Run `/usr/bin/wobbegong-uninstall --check`
 for a preview, then run `/usr/bin/wobbegong-uninstall` and type `remove`
 when ready. The tool requests administrator access. It stops this user's
 Wobbegong services, removes the public package and its feed, and removes
-Wobbegong's unattended update settings or Arch timer. It leaves shared APT
+Wobbegong's own automatic update settings and timer. It leaves shared APT
 timers, login lingering, signing keyrings, other repositories and your data
 in place. Reinstall with the same Linux user to reuse your data.
 

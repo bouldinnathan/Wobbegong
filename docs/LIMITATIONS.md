@@ -1,7 +1,7 @@
 # Public limitations
 
 **Use Wobbegong for non-sensitive trials with people you know.** The
-[public Linux v0.1.5 release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.5)
+[public Linux v0.1.6 release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.6)
 supports encrypted direct messages (DMs). Independent security review is
 still open. Keep another way to reach your contact and keep original files
 elsewhere.
@@ -24,7 +24,8 @@ elsewhere.
 
 | Build | Distribution and evidence |
 | --- | --- |
-| [Public Linux v0.1.5](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.5) · `0.1.5-1` · [`e52bd96a292b`](https://github.com/bouldinnathan/Wobbegong/commit/e52bd96a292b6d36709d26dd60c83dcd2a951f6d) | Signed APT and pacman packages and a signed portable desktop. Includes an opt-in linked-device preview. Earlier guest results cover their respective builds only. |
+| [Public Linux v0.1.6](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.6) · `0.1.6-1` · [`2827b6c86f3a`](https://github.com/bouldinnathan/Wobbegong/commit/2827b6c86f3ae8da3f9902d93664b23c9a2f0e35) | Signed APT and pacman packages and a signed portable desktop. Includes the Wobbegong-only Update action and collapsible long messages. |
+| [Previous Linux v0.1.5](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.5) · `0.1.5-1` · [`e52bd96a292b`](https://github.com/bouldinnathan/Wobbegong/commit/e52bd96a292b6d36709d26dd60c83dcd2a951f6d) | Signed APT and pacman packages and a signed portable desktop. Includes an opt-in linked-device preview. Earlier guest results cover their respective builds only. |
 | [Previous Linux v0.1.4](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.4) · `0.1.4-3` · `100fcc32a20d` | Shipped restricted device profiles, router linking, local `wbg doctor` checks and contact blocking. See the [v0.1.4 package checks](PROJECT_PLAN.md#linux-v014-release). |
 | [Earlier Linux candidate 0.1.4-2](PROJECT_PLAN.md#linux-v014-candidate) · `ddaabf539f60` | A disposable Manjaro upgrade preserved router identities and client history. The latest edit arrived after an outage. A DM marked **Stored remotely** arrived once after the mailbox router restarted and the recipient returned. |
 | [Previous Linux v0.1.3](PROJECT_PLAN.md#linux-v013-release-check) · `0d8c678fa27c` | An isolated Manjaro trial delivered six DMs in order across an outage and a rejected key change. Delivery and read receipts worked both ways. |
@@ -83,7 +84,7 @@ elsewhere.
 - Recipients and compromised devices can copy plaintext. Routers and
   providers may observe addresses, timing, sizes and relationships.
   Deletion cannot guarantee erasure from other devices, backups or
-  legally retained copies. See [release privacy limits](PRIVACY.md#what-linux-v015-ships).
+  legally retained copies. See [release privacy limits](PRIVACY.md#what-linux-v016-ships).
 - The plaintext local prototype and experimental native messaging
   components are separate from the encrypted Linux client. Their tests
   cannot establish the released client's confidentiality or authorize a

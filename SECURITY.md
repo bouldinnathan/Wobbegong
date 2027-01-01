@@ -11,14 +11,19 @@ There is no supported production release or security-maintenance branch.
 | Version | Security support |
 | --- | --- |
 | Current source snapshot | Development fixes only |
-| [Linux v0.1.5](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.5) | Current experimental release for trusted networks. Use signed revision `0.1.5-1` from [`e52bd96a292b`](https://github.com/bouldinnathan/Wobbegong/commit/e52bd96a292b6d36709d26dd60c83dcd2a951f6d). |
-| Linux v0.1.0 through v0.1.4 | Superseded. Update and restart before pairing another browser or linking a device. |
+| [Linux v0.1.6](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.6) | Current experimental release for trusted networks. Use signed revision `0.1.6-1` from [`2827b6c86f3a`](https://github.com/bouldinnathan/Wobbegong/commit/2827b6c86f3ae8da3f9902d93664b23c9a2f0e35). |
+| Linux v0.1.0 through v0.1.5 | Superseded. Update and restart before pairing another browser or linking a device. |
 
 <a id="linux-v014-boundaries"></a>
 
-### Linux v0.1.5 boundaries
+<a id="linux-v015-boundaries"></a>
+
+### Linux v0.1.6 boundaries
 
 Use the [signed APT or pacman feed](README.md#updates) for installed packages.
+On a packaged desktop, **Account and Vault → Update → Update Wobbegong only**
+asks for confirmation in a local terminal. Verify that it names only
+Wobbegong before approving. A paired browser can copy the update command.
 Update the [portable desktop](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#portable-desktop)
 manually in its existing directory. Keep the data directory private.
 Restart the app or service after updating. Pair the browser again if prompted.
@@ -46,7 +51,7 @@ on the original device and notify the affected contacts through another
 trusted channel. Offline devices can retain data and miss the notice.
 This Linux release includes no public Android or GrapheneOS APK.
 
-See [v0.1.5 privacy and storage limits](docs/PRIVACY.md#what-linux-v015-ships)
+See [v0.1.6 privacy and storage limits](docs/PRIVACY.md#what-linux-v016-ships)
 for discovery, receipt semantics, storage limits, media repair and streaming.
 
 The repository may change formats and APIs without migration compatibility

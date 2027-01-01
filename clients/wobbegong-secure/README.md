@@ -241,7 +241,9 @@ The separate native recovery tools use a different account format.
 
 <a id="local-device-id-in-development-builds"></a>
 
-### Local device ID in Linux v0.1.5
+<a id="local-device-id-in-linux-v015"></a>
+
+### Local device ID in Linux v0.1.6
 
 Open **Inspector → Security → Account identity and public key** to see
 the local device ID. Select it to copy the full ID. The client creates a
@@ -256,7 +258,7 @@ Use a separate device request to try the link preview.
 
 ### Link a second device in the app preview
 
-Use Linux v0.1.5 or the private Android build with a disposable account.
+Use Linux v0.1.6 or the private Android build with a disposable account.
 An approval records a
 device key. The linked app still needs the original device for account
 recovery and regular chat. The [Linux inbox preview](#receive-ordinary-texts-while-the-desktop-is-off)
@@ -2722,7 +2724,7 @@ or [shared history router](#remember-a-shared-history-router) for the selected c
 #### Set up the linked inbox in the Linux app
 
 Launch each profile through the regular Linux desktop launcher. A manually
-paired browser cannot use the inbox. Public v0.1.5 linked inboxes require
+paired browser cannot use the inbox. Public v0.1.6 linked inboxes require
 a router pinned to `127.0.0.1`. Try this on one test machine with different
 profile directories and the same pinned router for all three profiles.
 Ordinary desktop DMs still support approved remote routers.

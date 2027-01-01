@@ -1,9 +1,9 @@
 # Platform support
 
-The [public Linux v0.1.5 installer](../README.md) supports x86-64 Ubuntu
+The [public Linux v0.1.6 installer](../README.md) supports x86-64 Ubuntu
 24.04 and 26.04, Debian 13, Arch Linux and Manjaro. Signed APT and pacman
 packages and the [portable desktop](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#portable-desktop)
-use revision `0.1.5-1` from [`e52bd96a292b`](https://github.com/bouldinnathan/Wobbegong/commit/e52bd96a292b6d36709d26dd60c83dcd2a951f6d).
+use revision `0.1.6-1` from [`2827b6c86f3a`](https://github.com/bouldinnathan/Wobbegong/commit/2827b6c86f3ae8da3f9902d93664b23c9a2f0e35).
 The portable desktop requires
 glibc 2.39 or newer and manual updates. All builds remain experimental.
 See the [current matrix](#current-matrix) for other platforms.
