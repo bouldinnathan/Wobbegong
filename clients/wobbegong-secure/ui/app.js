@@ -44,7 +44,7 @@
     "✅", "😂", "🎯", "🛡️", "🌊", "🦈", "💯", "🙏",
   ];
 
-  const BASE_DOC_TITLE = "Wobbegong Secure — WBG0 Signal-Grade E2EE Client";
+  let runningVersion = "";
   // Keep this breakpoint aligned with the single-pane workspace in styles.css.
   const phoneLayout = window.matchMedia?.("(max-width: 720px), (max-width: 1100px) and (max-height: 500px)");
   const tabletLayout = window.matchMedia?.("(min-width: 721px) and (max-width: 1100px) and (min-height: 501px)");
@@ -128,7 +128,6 @@
   let linuxUpdateReport = null;
   let linuxUpdateError = "";
   let linuxUpdateTimer = null;
-  let linuxRunningVersion = "";
   let desktopUpdateRequest = null;
   let publicHandleRequest = null;
   let requestLimitsView = null;
@@ -2018,11 +2017,8 @@
     el("btn-unread-dms").textContent = label;
     el("btn-unread-space").textContent = label;
     el("btn-phone-chats").textContent = count > 0 ? "Chats (" + count + ")" : "Chats";
-    if (count > 0) {
-      document.title = "(" + count + ") Wobbegong Secure";
-    } else {
-      document.title = BASE_DOC_TITLE;
-    }
+    document.title = (count > 0 ? "(" + count + ") " : "") +
+      "Wobbegong" + (runningVersion ? " v" + runningVersion : "");
   }
 
   function clearUnreadForScope(key) {
@@ -17489,7 +17485,12 @@
       renderDeviceTextAccess();
     }
     state.desktopInboxLan = textMode === "desktop_account" && status.desktop_inbox_lan === true;
-    const version = typeof status.build_version === "string" ? status.build_version : "";
+    const version = typeof status.build_version === "string" ? status.build_version : runningVersion;
+    if (version !== runningVersion) {
+      runningVersion = version;
+      el("product-version").textContent = version ? "v" + version : "";
+      updateDocumentTitleBadge();
+    }
     const commit = typeof status.build_source_commit === "string" &&
       /^[0-9a-f]{40}$/.test(status.build_source_commit) ? status.build_source_commit : "";
     el("vault-build-info").classList.toggle("hidden", !version);
@@ -17500,7 +17501,6 @@
     copyBuild.dataset.commit = commit;
     copyBuild.textContent = commit ? "Build " + commit.slice(0, 12) : "";
     if (!androidWebView && Object.hasOwn(status, "linux_update_installation")) {
-      linuxRunningVersion = version;
       const kind = status.linux_update_installation;
       const installation = ["package", "portable", "unknown"].includes(kind) ? kind : "";
       if (installation !== state.linuxUpdateInstallation) {
@@ -33418,7 +33418,7 @@
     const elapsed = report && Date.now() - report.started;
     const stale = report && (elapsed < 0 || elapsed >= report.duration);
 
-    el("vault-update-running").textContent = open && linuxRunningVersion ? "Running " + linuxRunningVersion : "";
+    el("vault-update-running").textContent = open && runningVersion ? "Running " + runningVersion : "";
     el("vault-update-choose").classList.toggle("hidden", !choose);
     el("vault-update-checks").classList.toggle("hidden", !known);
     el("vault-update-versions").classList.toggle("hidden", !report);
@@ -33435,7 +33435,7 @@
     else if (stale) result.textContent = "Check again for the latest release.";
     else if (!report) result.textContent = "";
     else if (report.state === "current") {
-      result.textContent = linuxRunningVersion && linuxRunningVersion !== report.installed.split("-")[0]
+      result.textContent = runningVersion && runningVersion !== report.installed.split("-")[0]
         ? "The latest release is installed. Finish calls and transfers, then reopen Wobbegong or restart the service."
         : "Wobbegong is up to date.";
     } else result.textContent = report.message;

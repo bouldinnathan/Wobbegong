@@ -4315,6 +4315,8 @@ button, input, textarea, select { font-family: inherit; }
   background: var(--bg-modal);
 }
 .product-name { display: inline-flex; align-items: center; gap: 10px; font-size: 17px; font-weight: 720; letter-spacing: -.6px; }
+#product-version { font-size: .76em; font-weight: 500; letter-spacing: normal; color: var(--text-secondary); }
+#product-version:empty { display: none; }
 .wbg-symbol { width: 34px; height: 34px; color: var(--accent-signal); }
 .ribbon-center { margin-inline-start: auto; min-width: 0; }
 .ribbon-right { flex-wrap: nowrap; gap: 4px; }
@@ -4590,7 +4592,7 @@ body:not(.layout-simple) .message-more { display: none; }
   #btn-toggle-call-deck.idle-call { font-size: 0; }
   #btn-toggle-call-deck.idle-call::before {
     content: ""; display: block; margin: auto; width: 21px; height: 21px; background: currentColor;
-    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M7 3H4a1 1 0 0 0-1 1c0 9 8 17 17 17a1 1 0 0 0 1-1v-4l-5-2-2 2c-3-1-5-3-6-6l2-2-2-5Z' fill='none' stroke='black' stroke-width='1.8' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 24 24'%3E%3Cpath d='M7 3H4a1 1 0 0 0-1 1c0 9 8 17 17 17a1 1 0 0 0 1-1v-4l-5-2-2 2c-3-1-5-3-6-6l2-2-2-5Z' fill='none' stroke='black' stroke-width='1.8' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat;
   }
   .message-timeline { padding: 13px 11px; gap: 13px; }
   .message-timeline .msg-card { max-width: 93%; padding: 9px 12px 11px; }

@@ -23511,6 +23511,9 @@ for (const [status, error, advice] of vaultFailures) {
   }
 }
 const copyBuild = byId.get("vault-build-copy");
+if (document.title !== "Wobbegong v0.1.0" || byId.get("product-version").textContent !== "v0.1.0") {
+  throw new Error("The window title and header must show the running version");
+}
 if (byId.get("vault-build-info").classList.contains("hidden") ||
     byId.get("vault-build-version").textContent !== "Version 0.1.0" ||
     copyBuild.textContent !== "Build 0123456789ab") {
@@ -24574,6 +24577,9 @@ const displayedNotifications = desktopAlerts.length;
 const mutedDm = await (await alertsFixturePost("/api/v1/fixture/incoming-dm", { contact_id: bobAlertsContact })).json();
 await waitForUi(() => byId.get("btn-phone-chats").textContent === "Chats (1)",
   "A muted DM must still have an unread badge");
+if (document.title !== "(1) Wobbegong v0.1.0") {
+  throw new Error("The unread count must preserve the running version in the window title");
+}
 if (desktopAlerts.length !== displayedNotifications || alertChimes !== chimesBeforeDm) {
   throw new Error("A muted DM must play no chime and display no notification");
 }
