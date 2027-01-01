@@ -178,6 +178,12 @@ CREATE TABLE IF NOT EXISTS media_preference_scope (
 INSERT INTO media_preference_scope (singleton, label)
 SELECT 1, randomblob(16) WHERE NOT EXISTS (SELECT 1 FROM media_preference_scope);
 
+-- One local UI policy per encrypted vault. Site grants stay in the browser.
+CREATE TABLE IF NOT EXISTS device_privacy (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    profile BLOB NOT NULL CHECK (typeof(profile) = 'blob' AND length(profile) BETWEEN 1 AND 1024)
+);
+
 CREATE TABLE IF NOT EXISTS linked_routers (
     router_pk BLOB PRIMARY KEY NOT NULL CHECK (length(router_pk) = 32),
     controller_pk BLOB UNIQUE NOT NULL CHECK (length(controller_pk) = 32),
@@ -1300,6 +1306,34 @@ impl VaultDb {
             [],
             |row| row.get::<_, [u8; 16]>(0),
         )?)
+    }
+
+    /// Return the local privacy policy, or no value for a new profile.
+    ///
+    /// # Errors
+    /// Fails if the saved record cannot be read.
+    pub fn device_privacy(&self) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .lock_conn()?
+            .query_row(
+                "SELECT substr(profile, 1, 1025) FROM device_privacy WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Atomically replace the daemon's validated, local-only privacy policy.
+    ///
+    /// # Errors
+    /// Fails on an empty, oversized or unwritable record.
+    pub fn set_device_privacy(&self, profile: &[u8]) -> Result<()> {
+        self.lock_conn()?.execute(
+            "INSERT INTO device_privacy (singleton, profile) VALUES (1, ?1)
+             ON CONFLICT(singleton) DO UPDATE SET profile = excluded.profile",
+            [profile],
+        )?;
+        Ok(())
     }
 
     /// Stores a fresh, independent controller key for a pending router link.

@@ -3196,6 +3196,9 @@ async fn dispatch_json_route(
             core.request_limits(Some(parse_json_body(body)?), paired_generation)
                 .await
         }
+        ("POST", ["api", "v1", "account", "device-privacy"]) => {
+            to_val(core.set_device_privacy(body, paired_generation).await?)
+        }
         ("POST", ["api", "v1", "account", "verification-policy"]) => {
             let req: crate::types::VerificationPolicy = parse_json_body(body)?;
             to_val(core.set_verification_policy(req).await?)

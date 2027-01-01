@@ -3237,6 +3237,9 @@ impl DaemonCore {
                 let (route, frame, vault) = {
                     let guard = self.unlocked.lock().await;
                     let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+                    if !crate::types::DevicePrivacy::load(&rt.vault).share_typing() {
+                        return Ok(TypingResponse { sent: false });
+                    }
                     let wire = DmWirePayload::Typing {
                         sender_alias: rt.alias.clone(),
                         sender_route_bytes: rt.private_route.to_bytes()?,
@@ -3259,6 +3262,9 @@ impl DaemonCore {
             "channel" => {
                 let guard = self.unlocked.lock().await;
                 let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+                if !crate::types::DevicePrivacy::load(&rt.vault).share_typing() {
+                    return Ok(TypingResponse { sent: false });
+                }
                 let channel = rt
                     .vault
                     .get_channel(scope_id)?

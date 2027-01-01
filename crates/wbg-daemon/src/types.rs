@@ -30,10 +30,136 @@ pub struct AccountSummary {
     /// This grants no access and must never be advertised to peers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_preference_scope: Option<String>,
+    /// Local display and activity rules. Absent on older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_privacy: Option<DevicePrivacy>,
     /// Canonical `user@domain` address only when public handle publication is enabled.
     /// Presence does not confirm that a relay accepted the latest claim.
     #[serde(default)]
     pub address: Option<String>,
+}
+
+/// Account-local device settings. No website, address or authorization
+/// belongs here. The custom activity choices apply even under a preset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DevicePrivacy {
+    level: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    custom: Option<PrivacyRules>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PrivacyRules {
+    base: String,
+    embedded: String,
+    images: String,
+    gifs: String,
+    audio: String,
+    lookup: String,
+    network_images: String,
+    network_gifs: String,
+    websites: String,
+    youtube: String,
+    commons: String,
+    browser: String,
+    typing: String,
+    read_receipts: String,
+    alerts: String,
+}
+
+impl DevicePrivacy {
+    pub(crate) fn parse(bytes: &[u8]) -> Option<Self> {
+        // Serde also accepts a positional array for structs. This schema
+        // permits only named objects, fixed words and an explicit null.
+        if bytes.len() > 1024 || bytes.contains(&b'[') {
+            return None;
+        }
+        let profile: Self = serde_json::from_slice(bytes).ok()?;
+        let preset = |s: &str| matches!(s, "low" | "medium" | "high" | "paranoid");
+        if !(preset(&profile.level) || (profile.level == "custom" && profile.custom.is_some())) {
+            return None;
+        }
+        if let Some(r) = &profile.custom {
+            let preview = [
+                &r.embedded,
+                &r.images,
+                &r.gifs,
+                &r.audio,
+                &r.lookup,
+                &r.network_images,
+                &r.network_gifs,
+            ];
+            if !preset(&r.base)
+                || !preview
+                    .iter()
+                    .all(|s| matches!(s.as_str(), "auto" | "tap" | "never"))
+                || !matches!(r.websites.as_str(), "once" | "chat" | "all" | "never")
+                || ![&r.youtube, &r.commons, &r.browser]
+                    .iter()
+                    .all(|s| matches!(s.as_str(), "tap" | "never"))
+                || ![&r.typing, &r.read_receipts]
+                    .iter()
+                    .all(|s| matches!(s.as_str(), "share" | "never"))
+                || !matches!(r.alerts.as_str(), "standard" | "silent" | "sound" | "never")
+            {
+                return None;
+            }
+        }
+        Some(profile)
+    }
+
+    pub(crate) fn load(vault: &wbg_vault::VaultDb) -> Self {
+        match vault.device_privacy() {
+            Ok(None) => {
+                return Self {
+                    level: "high".into(),
+                    custom: None,
+                };
+            }
+            Ok(Some(bytes)) => {
+                if let Some(profile) = Self::parse(&bytes) {
+                    return profile;
+                }
+            }
+            Err(_) => {}
+        }
+        // An unreadable preference must neither prevent recovery nor turn
+        // sharing back on. A new explicit save can repair the record.
+        Self {
+            level: "custom".into(),
+            custom: Some(PrivacyRules {
+                base: "paranoid".into(),
+                embedded: "never".into(),
+                images: "never".into(),
+                gifs: "never".into(),
+                audio: "never".into(),
+                lookup: "never".into(),
+                network_images: "never".into(),
+                network_gifs: "never".into(),
+                websites: "never".into(),
+                youtube: "never".into(),
+                commons: "never".into(),
+                browser: "never".into(),
+                typing: "never".into(),
+                read_receipts: "never".into(),
+                alerts: "never".into(),
+            }),
+        }
+    }
+
+    pub(crate) fn share_typing(&self) -> bool {
+        self.custom
+            .as_ref()
+            .is_none_or(|rules| rules.typing == "share")
+    }
+
+    pub(crate) fn share_read_receipts(&self) -> bool {
+        self.custom
+            .as_ref()
+            .is_none_or(|rules| rules.read_receipts == "share")
+    }
 }
 
 /// Account summary and lock generation at successful creation or unlock.
@@ -1240,7 +1366,7 @@ pub struct TypingRequest {
 /// Response returned by `POST /api/v1/typing`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TypingResponse {
-    /// Always `true` when the typing request was accepted.
+    /// False when this vault suppresses typing indicators.
     pub sent: bool,
 }
 
