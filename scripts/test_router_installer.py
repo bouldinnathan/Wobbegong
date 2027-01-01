@@ -473,6 +473,16 @@ class RouterInstallerTests(unittest.TestCase):
         self.assertNotIn("enable --now", calls)
         self.assertNotIn("enable-linger", calls)
 
+    def test_settings_check_reports_local_failures_before_downloading(self):
+        (self.home / "os-release").write_text("ID=arch\n")
+        self.base = [*self.base, "--setenv", "WBG_UPDATE_CHECK_FORMAT", "state-v2",
+                     "--ro-bind", self.home / "stub", "/var/lib/pacman/db.lck"]
+        self.sandbox("/installer", "--check-system", expected=1)
+        self.assertTrue(self.output.startswith("pacman-busy\n"), self.output)
+        self.sandbox("/installer", "--check-portable", "stable", expected=1)
+        self.assertTrue(self.output.startswith("missing-flock\n"), self.output)
+        self.assertFalse((self.home / "calls").exists())
+
     def test_unattended_arch_upgrade_needs_separate_consent_and_does_not_schedule_updates(self):
         self.unattended("--desktop", "--auto-updates", arch=True, answers="y\n", expected=1)
         calls = self.unattended("--desktop", "--accept-system-upgrade", arch=True)

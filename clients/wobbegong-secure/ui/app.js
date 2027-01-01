@@ -33379,7 +33379,9 @@
     result.classList.toggle("update-warning", Boolean(linuxUpdateHold || linuxUpdateError));
     if (!known) result.textContent = "";
     else if (checking) result.textContent = "Checking the signed notice…";
-    else if (linuxUpdateHold || linuxUpdateError) result.textContent = linuxUpdateHold || linuxUpdateError;
+    else if (linuxUpdateHold && linuxUpdateError && linuxUpdateHold !== linuxUpdateError) {
+      result.textContent = linuxUpdateHold + " " + linuxUpdateError;
+    } else if (linuxUpdateHold || linuxUpdateError) result.textContent = linuxUpdateHold || linuxUpdateError;
     else if (stale) result.textContent = "Check again for the latest release.";
     else if (!report) result.textContent = "";
     else if (report.state === "current") {
@@ -33498,7 +33500,8 @@
       const result = await apiRequest("POST", "/api/v1/updates/check", {}, request.signal);
       if (request !== linuxUpdateRequest || !linuxUpdateVisible()) return;
       if (result.state === "unavailable") {
-        linuxUpdateError = "Could not check for updates. Check the connection and try again.";
+        linuxUpdateError = typeof result.message === "string" && result.message.trim() && result.message.length <= 180
+          ? result.message : "Could not check for updates. Try again.";
       } else {
         const report = verifiedUpdateReport(result, started);
         if (!report) {

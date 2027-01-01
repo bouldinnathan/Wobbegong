@@ -15,6 +15,16 @@ die() {
     exit 1
 }
 
+notice_failure() {
+    # Only fixed reason codes cross into Settings. Keep diagnostics on stderr.
+    if [ "${WBG_UPDATE_CHECK_FORMAT-}" = state-v2 ]; then printf '%s\n' "$1"; fi
+    die "$2"
+}
+
+require_notice_tool() {
+    command -v "$1" >/dev/null || notice_failure "missing-$1" "Install $1 first, then retry."
+}
+
 package_version() {
     case "$1" in ''|*[!0-9.-]*) die 'Choose an exact package version such as 0.1.3-1.' ;; esac
     printf '%s\n' "$1" | grep -Eq '^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}-[0-9]{1,6}$' ||
@@ -22,11 +32,11 @@ package_version() {
 }
 
 release_fetch() {
-    command -v curl >/dev/null || die 'Install curl to download signed release files.'
+    require_notice_tool curl
     curl --disable --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 240 \
         --max-filesize "$3" -fsSL "$1" -o "$work/$2" &&
         [ -s "$work/$2" ] && [ "$(wc -c <"$work/$2")" -le "$3" ] ||
-        die 'Release download failed. Check the connection and confirm the publisher offers this channel or revision.'
+        notice_failure download 'Release download failed. Check the connection and confirm the publisher offers this channel or revision.'
 }
 
 verify_release_signature() {
@@ -46,13 +56,12 @@ verify_release_signature() {
 }
 
 lock_update_state() {
-    for tool in flock python3; do
-        command -v "$tool" >/dev/null || die "Install $tool first, then retry."
-    done
+    require_notice_tool flock
+    require_notice_tool python3
     mkdir -p -m 0700 -- "$pause_dir"
     [ -d "$pause_dir" ] && [ ! -L "$pause_dir" ] || die 'Use a private installer state directory without links.'
     exec 9< "$pause_dir"
-    flock -n 9 || die 'Another installer or notice check is running. Wait for it to finish and try again.'
+    flock -n 9 || notice_failure installer-busy 'Another installer or notice check is running. Wait for it to finish and try again.'
 }
 
 # The installed portable launcher and the installer must interpret the
@@ -415,7 +424,7 @@ portable_install() {
     fi
     case "$destination" in /*) ;; *) die 'Use an absolute path for the portable desktop.' ;; esac
     [ "$(uname -sm)" = "Linux x86_64" ] || die 'Portable setup requires Linux x86-64.'
-    command -v gpg >/dev/null || die 'Install gpg first, then retry portable setup.'
+    require_notice_tool gpg
     mkdir -m 0700 "$work/gnupg"
     if [ "$check_only" = yes ]; then
         download_portable
@@ -890,7 +899,7 @@ read_notice_revision() {
             case "$database" in /*) ;; *) die 'Cannot determine the pacman database location.' ;; esac
         fi
         [ ! -e "$database/db.lck" ] && [ ! -L "$database/db.lck" ] ||
-            die 'The pacman database is locked. Wait for the package transaction to finish, then check again.'
+            notice_failure pacman-busy 'The pacman database is locked. Wait for the package transaction to finish, then check again.'
     fi
     read_installed_version
     [ -n "$package_revision" ] || die 'No installed Wobbegong system package could be confirmed.'
@@ -905,7 +914,7 @@ if [ "$mode" = check-system ]; then
     version=$package_revision
     index_signer=$publisher
     channel=stable
-    command -v gpg >/dev/null || die 'Install gpg to check signed notices.'
+    require_notice_tool gpg
     pause_dir=${XDG_STATE_HOME:-$HOME/.local/state}/wobbegong-installer
     case "$pause_dir" in /*) ;; *) die 'Use an absolute state directory for update notices.' ;; esac
     lock_update_state

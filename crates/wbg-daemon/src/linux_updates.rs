@@ -193,12 +193,33 @@ pub fn revision(text: &str) -> Option<[u32; 4]> {
 }
 
 fn report(code: Option<i32>, output: &[u8]) -> Value {
-    let Some(body) = output.strip_prefix(b"checking\n") else {
-        return json!({"state":"unavailable","message":"Could not reach the update service. Check your connection and try again."});
+    let message = match (code, output) {
+        // The installer rechecks the package lock after verifying the signature.
+        (Some(1), b"pacman-busy\n" | b"checking\npacman-busy\n") => {
+            "Pacman is busy. Wait for the package transaction to finish, then retry."
+        }
+        (Some(1), b"installer-busy\n") => {
+            "Another installer or update check is running. Wait for it to finish, then retry."
+        }
+        (Some(1), b"missing-gpg\n") => "Install GnuPG (gpg) to verify updates, then retry.",
+        (Some(1), b"missing-flock\n") => {
+            "Install flock (util-linux) to check for updates, then retry."
+        }
+        (Some(1), b"missing-python3\n") => "Install Python 3 to check for updates, then retry.",
+        (Some(1), b"missing-curl\n") => "Install curl to download update notices, then retry.",
+        (Some(1), b"download\n") => {
+            "Could not download the update notice. Check your connection and try again."
+        }
+        _ => {
+            if let Some(body) = output.strip_prefix(b"checking\n") {
+                return checked_report(code, body, now()).unwrap_or_else(|| {
+                    json!({"state":"unverified","message":"Could not verify the signed update notice. Check the clock and try again."})
+                });
+            }
+            "Could not complete the update check. Check your installation and connection, then retry."
+        }
     };
-    checked_report(code, body, now()).unwrap_or_else(|| {
-        json!({"state":"unverified","message":"Could not verify the signed update notice. Check the clock and try again."})
-    })
+    json!({"state":"unavailable","message":message})
 }
 
 fn checked_report(code: Option<i32>, output: &[u8], time: Option<u64>) -> Option<Value> {
@@ -409,5 +430,23 @@ mod tests {
         }
         assert_eq!(report(Some(1), b"current\n")["state"], "unavailable");
         assert_eq!(report(Some(1), b"checking\n")["state"], "unverified");
+        for (reason, guidance) in [
+            ("pacman-busy", "Pacman"),
+            ("checking\npacman-busy", "Pacman"),
+            ("installer-busy", "Another installer"),
+            ("missing-gpg", "GnuPG"),
+            ("missing-flock", "flock"),
+            ("missing-python3", "Python 3"),
+            ("missing-curl", "curl"),
+            ("download", "connection"),
+        ] {
+            let error = report(Some(1), format!("{reason}\n").as_bytes());
+            assert_eq!(error["state"], "unavailable");
+            assert!(error["message"].as_str().unwrap().contains(guidance));
+        }
+        assert_eq!(
+            report(Some(1), b"checking\npacman-busy\nextra\n")["state"],
+            "unverified"
+        );
     }
 }
