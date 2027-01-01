@@ -844,7 +844,7 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, {"message": msg})
             return
 
-        if path.startswith("/api/v1/dms/") and path.endswith("/read"):
+        if path.startswith("/api/v1/dms/") and path.endswith(("/read", "/read-local")):
             msg_id = str(body.get("message_id", ""))
             if msg_id in st.messages_index:
                 st.messages_index[msg_id]["receipt_state"] = "ReadByRecipient"
@@ -20046,9 +20046,14 @@ class WobbegongSecureClientTests(unittest.TestCase):
             dict(row, message_id="gif", created_at_ms=3, body="GIF", attachments=[attachment]),
         ]
         requests = []
+        reads = []
+
         def observe(route):
             request = route.request
-            if request.url.endswith("/embeds/unfurl"):
+            if request.url.endswith(("/read", "/read-local")):
+                reads.append((request.url.rsplit("/", 1)[-1], request.post_data_json["message_id"]))
+                route.continue_()
+            elif request.url.endswith("/embeds/unfurl"):
                 requests.append("website")
                 route.fulfill(json={"embed": {"title": "Verified site", "url": request.post_data_json["url"]}})
             elif request.url.endswith(("/media/local-preview", "/media/download")):
@@ -20107,6 +20112,7 @@ class WobbegongSecureClientTests(unittest.TestCase):
             page.locator("#embed-privacy-lookup").select_option("never")
             page.locator("#embed-privacy-websites").select_option("never")
             page.locator("#embed-privacy-typing").select_option("never")
+            page.locator("#embed-privacy-readReceipts").select_option("never")
             page.locator("#embed-privacy-alerts").select_option("never")
             apply()
             page.locator("#compose-input").fill("Private draft")
@@ -20139,7 +20145,14 @@ class WobbegongSecureClientTests(unittest.TestCase):
             page.locator("#embed-privacy-list button").click()
             level.select_option("low")
             apply()
-            page.reload()
+            private = dict(row, message_id="read-privately", created_at_ms=4, body="Private",
+                           receipt_state="DeliveredToRecipient")
+            daemon.dm_messages[peer].append(private)
+            daemon.messages_index[private["message_id"]] = private
+            with page.expect_response("**/read-local"):
+                page.reload()
+            self.assertEqual(reads, [("read-local", "read-privately")])
+            self.assertEqual(private["receipt_state"], "ReadByRecipient")
             expect(preview).to_be_visible()
             expect(page.locator("#btn-toggle-notify")).to_be_disabled()
             page.locator("#compose-input").fill("Still private after switching presets")
@@ -20147,11 +20160,19 @@ class WobbegongSecureClientTests(unittest.TestCase):
             privacy()
             level.select_option("custom")
             page.locator("#embed-privacy-typing").select_option("share")
+            page.locator("#embed-privacy-readReceipts").select_option("share")
             page.locator("#embed-privacy-alerts").select_option("standard")
             apply()
             expect(page.locator("#btn-toggle-notify")).to_be_enabled()
             with page.expect_request("**/api/v1/typing"):
                 page.locator("#compose-input").fill("Share typing")
+            public = dict(row, message_id="read-shared", created_at_ms=5, body="Shared read",
+                          receipt_state="DeliveredToRecipient")
+            daemon.dm_messages[peer].append(public)
+            daemon.messages_index[public["message_id"]] = public
+            with page.expect_response("**/read"):
+                page.reload()
+            self.assertEqual(reads, [("read-local", "read-privately"), ("read", "read-shared")])
             self.assertEqual(requests.count("website"), 1)
             self.assertEqual(errors, [])
             browser.close()

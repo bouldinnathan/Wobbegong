@@ -533,6 +533,7 @@
     channelNotification: null,
     dmUnreadRefresh: null,
     readAckSent: new Set(),
+    pendingPrivateReads: new Set(),
 
     typingByScope: new Map(), // scopeKey -> Map<senderId, { alias, expiresAt, timer }>
     lastTypingSentAt: 0,
@@ -17325,6 +17326,7 @@
     state.dmUnreadCounts.clear();
     state.dmUnreadRefresh = null;
     state.readAckSent.clear();
+    state.pendingPrivateReads.clear();
     state.consentedMessageEmbeds.clear();
     state.activeContactId = null;
     state.activeSpaceId = null;
@@ -19319,6 +19321,7 @@
   }
 
   async function acknowledgeUnreadDmMessages(contactId, messages) {
+    const privateBatch = activityPrivacy().readReceipts === "never";
     const myId = state.account && state.account.account_id;
     const history = state.dmHistory;
     const session = state.mediaSession;
@@ -19337,13 +19340,18 @@
         !state.readAckSent.has(msg.message_id)
       ) {
         state.readAckSent.add(msg.message_id);
+        if (privateBatch || activityPrivacy().readReceipts === "never") {
+          state.pendingPrivateReads.add(msg.message_id);
+        }
+        const localOnly = state.pendingPrivateReads.has(msg.message_id);
         try {
           await apiRequest(
             "POST",
-            "/api/v1/dms/" + encodeURIComponent(contactId) + "/read",
+            "/api/v1/dms/" + encodeURIComponent(contactId) + (localOnly ? "/read-local" : "/read"),
             { message_id: msg.message_id }
           );
           if (state.mediaSession === session) {
+            state.pendingPrivateReads.delete(msg.message_id);
             updated = true;
             const saved = findMessageById(msg.message_id);
             if (saved && saved.receipt_state !== "ReadByRecipient") {
@@ -19354,6 +19362,10 @@
         } catch (_err) {
           if (state.mediaSession === session) {
             state.readAckSent.delete(msg.message_id);
+            if (localOnly && _err.status === 404) {
+              showToast("Could not mark this chat read privately. Check that Wobbegong is up to date.", "info");
+              break;
+            }
           }
         }
       }
@@ -20500,6 +20512,7 @@
     commons: ["Wikimedia and Openverse searches and imports", "tap", "never"],
     browser: ["Open links in browser", "tap", "never"],
     typing: ["Share when I’m typing", "share", "never"],
+    readReceipts: ["Share DM read receipts", "share", "never"],
     alerts: ["Message alerts when enabled", "standard", "silent", "sound", "never"],
   };
   const previewTitles = {
@@ -20543,7 +20556,7 @@
 
   // Media presets never turn on typing or alerts a person chose to suppress.
   function activityPrivacy() {
-    return embedPrivacy.custom || {typing: "share", alerts: "standard"};
+    return embedPrivacy.custom || {typing: "share", readReceipts: "share", alerts: "standard"};
   }
 
   function previewOrigin(raw) {
@@ -20610,6 +20623,7 @@
       if (profile.custom || profile.level === "custom") {
         if (profile.custom) {
           profile.custom.typing ??= "share";
+          profile.custom.readReceipts ??= "share";
           profile.custom.alerts ??= "standard";
         }
         if (!["low", "medium", "high", "paranoid"].includes(profile.custom?.base) ||
@@ -20715,7 +20729,7 @@
       ["Message and device", ["embedded", "images", "gifs", "audio"]],
       ["Wobbegong network", ["lookup", "networkImages", "networkGifs"]],
       ["Outside sites", ["websites", "youtube", "commons", "browser"]],
-      ["Activity and alerts", ["typing", "alerts"]],
+      ["Activity and alerts", ["typing", "readReceipts", "alerts"]],
     ]) {
       const group = makeEl("details");
       group.open = !phoneLayout?.matches || changedOnly;
@@ -20723,6 +20737,8 @@
       if (fields.includes("typing")) {
         group.appendChild(makeEl("p", "muted-note",
           "These choices stay active across preview levels. Alerts hide names and text. Quiet hours, muted chats and screen sharing still take priority. Android mailbox alerts are separate."));
+        group.appendChild(makeEl("p", "muted-note",
+          "Private reads still clear unread counts and confirm delivery. Messages first marked read privately stay private. Previously queued read receipts may still arrive."));
       }
       for (const key of fields) {
         const [name, ...choices] = previewOptions[key];

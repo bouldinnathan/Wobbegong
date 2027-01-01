@@ -550,6 +550,13 @@ CREATE TABLE IF NOT EXISTS dm_receipt_keys (
     FOREIGN KEY (message_id) REFERENCES messages(message_id) ON DELETE CASCADE
 );
 
+-- A local read affects unread counts, but does not necessarily authorize a
+-- read acknowledgment. Keep this decision for retries across vault reopens.
+CREATE TABLE IF NOT EXISTS dm_private_reads (
+    message_id TEXT PRIMARY KEY NOT NULL,
+    FOREIGN KEY (message_id) REFERENCES messages(message_id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS dm_send_operations (
     operation_id BLOB PRIMARY KEY NOT NULL CHECK (length(operation_id) = 16),
     message_id TEXT NOT NULL UNIQUE,
@@ -5834,10 +5841,28 @@ impl VaultDb {
         Ok(updated)
     }
 
+    /// Whether a received DM was first read without sharing a receipt.
+    ///
+    /// # Errors
+    /// Returns an error if the privacy decision cannot be read.
+    pub fn dm_read_is_private(&self, message_id: &str) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        Self::private_read_on(&conn, message_id)
+    }
+
+    fn private_read_on(conn: &Connection, message_id: &str) -> Result<bool> {
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM dm_private_reads WHERE message_id = ?1)",
+            [message_id],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Records a local read and its pending receipt in one transaction.
     ///
     /// A repeated request keeps any pending receipt's retry schedule.
-    /// Older DMs without a receipt key can be read locally with no outbox entry.
+    /// With no receipt, the first read of an incoming DM stays private. A
+    /// later request cannot queue a receipt, including after changing settings.
     ///
     /// # Errors
     ///
@@ -5845,8 +5870,20 @@ impl VaultDb {
     pub fn commit_dm_read(&self, message_id: &str, receipt: Option<&OutboxEntry>) -> Result<()> {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if receipt.is_none() {
+            tx.execute(
+                "INSERT INTO dm_private_reads (message_id)
+                 SELECT message_id FROM messages WHERE message_id = ?1
+                   AND scope_kind = 'dm' AND sender_id = scope_id
+                   AND receipt_state <> 'read_by_recipient'
+                 ON CONFLICT(message_id) DO NOTHING",
+                [message_id],
+            )?;
+        }
         Self::write_recipient_receipt(&tx, message_id, ReceiptState::ReadByRecipient)?;
-        if let Some(entry) = receipt {
+        if let Some(entry) = receipt
+            && !Self::private_read_on(&tx, message_id)?
+        {
             let pending: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM outbox_journal WHERE entry_id = ?1)",
                 [&entry.entry_id],

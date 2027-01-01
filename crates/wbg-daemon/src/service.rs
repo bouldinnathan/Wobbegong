@@ -5523,6 +5523,7 @@ impl DaemonCore {
         &self,
         contact_id: &str,
         req: MarkReadRequest,
+        share_read: bool,
     ) -> Result<MarkReadResponse> {
         let has_receipt = {
             let guard = self.unlocked.lock().await;
@@ -5545,13 +5546,17 @@ impl DaemonCore {
                     "only a received, undeleted DM can be marked read".to_string(),
                 ));
             }
-            let ack = Self::dm_receipt_ack(
-                &rt.vault,
-                rt.account_id.to_bytes(),
-                contact_id,
-                &req.message_id,
-                3,
-            )?;
+            let ack = if share_read && !rt.vault.dm_read_is_private(&req.message_id)? {
+                Self::dm_receipt_ack(
+                    &rt.vault,
+                    rt.account_id.to_bytes(),
+                    contact_id,
+                    &req.message_id,
+                    3,
+                )?
+            } else {
+                None
+            };
             let receipt = ack
                 .map(|message| {
                     self.route_push_outbox_entry(
@@ -6120,7 +6125,11 @@ impl DaemonCore {
                     {
                         return Ok(());
                     }
-                    let code = if existing.receipt_state == ReceiptState::ReadByRecipient {
+                    // A sender retry can always confirm delivery. A private
+                    // local read must never turn it into a read acknowledgment.
+                    let code = if existing.receipt_state == ReceiptState::ReadByRecipient
+                        && !rt.vault.dm_read_is_private(msg_id)?
+                    {
                         3
                     } else {
                         2
