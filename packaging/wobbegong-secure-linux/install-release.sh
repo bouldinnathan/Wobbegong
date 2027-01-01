@@ -150,6 +150,13 @@ def report(offer=None):
     installed = requested if system else installed_version()
     newer = offer is not None and version(offer) > version(installed)
     affected = floor and version(installed) <= version(floor)
+    # The local Settings action consumes a fixed result, never diagnostic text.
+    if os.environ.get("WBG_UPDATE_CHECK_FORMAT") == "state":
+        if affected or offer is None:
+            print("withdrawn-update" if newer else "withdrawn")
+            sys.exit(3)
+        print("available" if newer else "current" if offer == installed else "newer")
+        sys.exit(2 if newer else 0)
     if affected or offer is None:
         if system:
             print(f"The publisher withdrew system packages through {floor}.", file=sys.stderr)
@@ -716,8 +723,9 @@ For setup or repair without a system upgrade
   sh install-linux.sh --router --wobbegong-only
   sh install-linux.sh --repair --wobbegong-only
 
-Without --wobbegong-only, Arch and Manjaro setup and repair offer a full
-system upgrade. Portable and offline updates already target Wobbegong alone.
+On Arch and Manjaro, press Enter or answer no for Wobbegong alone, y to
+upgrade the whole system or q to quit. Portable and offline updates
+already target Wobbegong alone.
 EOF
         exit 0 ;;
     --portable|--portable-preview|--prepare-portable|--portable-offline|--check-portable|--check-portable-preview)
@@ -1487,15 +1495,19 @@ elif [ "$manager" = pacman ]; then
         'Locally signing the Wobbegong publisher key changes system-wide package trust.' \
         'That trust remains even if the package transaction fails.'
     if [ "$unattended" = no ]; then
-        printf 'Continue with the system upgrade? [y/N, w for Wobbegong only] '
-        IFS= read -r answer || die 'System upgrade cancelled.'
-        case "$answer" in
-            y|Y|yes|YES) ;;
-            w|W)
-                limited=yes
-                echo 'Only Wobbegong will be installed or updated. Missing system dependencies will stop this transaction.' ;;
-            *) die 'System upgrade cancelled.' ;;
-        esac
+        while :; do
+            printf 'Upgrade the entire system? [y = full upgrade, N/Enter = Wobbegong only, q = quit] '
+            IFS= read -r answer || die 'Setup cancelled. No package changes were made.'
+            case "$answer" in
+                [yY]|[yY][eE][sS]) break ;;
+                ''|[nN]|[nN][oO]|[wW])
+                    limited=yes
+                    echo 'Continuing with Wobbegong only. Missing system dependencies will stop this transaction.'
+                    break ;;
+                [qQ]|quit|cancel) die 'Setup cancelled. No package changes were made.' ;;
+                *) echo 'Press Enter for Wobbegong only, y for the entire system or q to cancel.' ;;
+            esac
+        done
     fi
 fi
 if [ "$automatic" = ask ]; then

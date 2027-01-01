@@ -4833,7 +4833,8 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
   The [newer Linux installer](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#update-only-wobbegong)
   adds `--update-only` for installed packages and `--wobbegong-only` for
   setup or repair. Daily package-only updates require a separate opt-in.
-  The original v0.1.5 download stays unchanged.
+  The refreshed v0.1.5 installer uses a limited transaction when you decline
+  a full system upgrade. The application package remains at 0.1.5-1.
 
 - [ ] EXT-03 Transfer selected settings and encrypted backups across devices without reviving deleted content, cloning node identities or exposing recovery secrets.
 

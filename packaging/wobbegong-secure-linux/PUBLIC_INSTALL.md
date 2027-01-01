@@ -20,13 +20,14 @@ It refreshes only the signed Wobbegong repository and updates only the
 open a vault or start or restart the desktop, headless client or router.
 
 ```sh
-(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/bouldinnathan/Wobbegong/3af6d99431ad396084b0f38f404e172158637d32/packaging/wobbegong-secure-linux/install-release.sh -o "$wbg_install" && printf "%s  %s\n" 15ba327923e217ff3da5bcb03944ba288f30112a176c16aa542bbfbaddf56e1f "$wbg_install" | sha256sum -c - && sh "$wbg_install" --update-only)
+(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.5/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" c06d712f5b123b3347f2179184f8a5897b7ccb3669a3833731ab28bba542979c "$wbg_install" | sha256sum -c - && sh "$wbg_install" --update-only)
 ```
 
-This command checks a newer revision of the same Linux installer. The
-original v0.1.5 release download below is unchanged and lacks `--update-only`
-and `--wobbegong-only`. If a system dependency needs an upgrade, the limited
-operation stops. Update the operating system separately and retry.
+The refreshed v0.1.5 installer supports both `--update-only` and
+`--wobbegong-only`. Commands with the previous checksum stop before
+running the refreshed download. Copy the entire current command and
+never bypass verification. If a system dependency needs an upgrade, the
+limited operation stops. Update the operating system separately and retry.
 
 To change the command, edit the final `--update-only` before the closing `)`.
 
@@ -39,13 +40,16 @@ To change the command, edit the final `--update-only` before the closing `)`.
 | Reinstall missing or damaged package files | `--repair --wobbegong-only` |
 
 Role setup keeps its normal launch and service behavior. On Arch and
-Manjaro, you can also enter `w` at the newer installer's system upgrade
-prompt. Replace `--accept-system-upgrade` with `--wobbegong-only` for
-unattended setup. For example, use `--router --wobbegong-only --unattended`.
-Keep portable and offline commands unchanged.
+Manjaro, the system upgrade prompt applies to **this transaction**.
+Press **Enter** or type `n`, `no` or `w` to proceed with only Wobbegong,
+`y` to upgrade the entire system or `q` to cancel. Portable and offline
+commands stay the same.
 
-Only opt in with `--auto-updates` if you want the system timer
-`wobbegong-only-updates.timer` to run daily around 04:00 local time.
+At the separate scheduling prompt, **Enter** keeps the current schedule,
+even if it upgrades the whole system. After choosing Wobbegong only, type
+`y` there to switch to daily Wobbegong-only updates. You can also use
+`--update-only --auto-updates` to enable this schedule.
+The system timer `wobbegong-only-updates.timer` runs around 04:00 local time.
 On both package managers it replaces the previous Wobbegong update
 policy, including Wobbegong's full-system Arch timer if enabled.
 Independent system timers can still update other software and Wobbegong.
@@ -59,17 +63,18 @@ new timer and service that the older uninstaller does not recognize.
 
 ## Save the installer for optional commands
 
-The one-line commands on the install page need no checkout. For the
-original package repair, portable setup and update notices, save the
-v0.1.5 installer once as your regular user. This step only downloads and checks
-the script. It leaves an existing folder alone.
+The one-line commands on the install page need no checkout. For repair,
+portable setup and update notices, save the refreshed v0.1.5 installer as
+your regular user. If you saved the original script, move the old folder
+aside first. This step only downloads and checks the script. It leaves an
+existing folder alone.
 
 ```sh
 (
   mkdir -m 700 "$HOME/wbg-install-0.1.5" &&
   cd "$HOME/wbg-install-0.1.5" &&
   curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.5/install-linux.sh -o installer.tmp &&
-  printf '%s  %s\n' 3dd29bad9efd7d4bace35bbbb8f790dab3601decd9daae0989a63dd072afac58 installer.tmp | sha256sum -c - &&
+  printf '%s  %s\n' c06d712f5b123b3347f2179184f8a5897b7ccb3669a3833731ab28bba542979c installer.tmp | sha256sum -c - &&
   mv installer.tmp install-linux.sh
 )
 ```
@@ -112,7 +117,7 @@ headless services also need a running systemd user session. Never pipe
 answers or supply passwords, passphrases or pairing codes to the installer.
 
 ```sh
-sh "$HOME/wbg-install-0.1.5/install-linux.sh" --router --unattended
+sh "$HOME/wbg-install-0.1.5/install-linux.sh" --router --unattended --wobbegong-only
 ```
 
 Choose exactly one role. A new `--router` starts independently on the
@@ -122,12 +127,9 @@ the service and print its local URL without creating an account or printing
 a secret. [Pair it separately](#pair-a-headless-client). Use `--desktop`
 for a menu launcher without opening the app. Run `--repair` separately.
 
-**On Arch and Manjaro, the saved v0.1.5 installer requires
-`--accept-system-upgrade`.**
-This lets pacman trust Wobbegong’s publisher key system-wide and upgrade
-the whole host with `--noconfirm`. It does not enable daily upgrades.
-For a limited installation, use the
-[newer installer](#update-only-wobbegong) with `--wobbegong-only` instead.
+On Arch and Manjaro, unattended setup requires either `--wobbegong-only`
+or `--accept-system-upgrade`. Both let pacman trust Wobbegong’s publisher
+key system-wide. Only the latter upgrades the entire host with `--noconfirm`.
 On all supported systems, update preferences stay unchanged unless you
 add `--manual-updates` or `--auto-updates`.
 
@@ -846,10 +848,11 @@ installed Wobbegong package. It reinstalls the same version or a newer one
 from the signed feed. It leaves vaults, router identity, roles and update
 choices alone. It cannot recover lost messages, keys or a damaged vault.
 
-On Arch and Manjaro, the above command allows a **full system upgrade** and trusts
-the publisher key system-wide, even if the transaction later fails. Press
-Enter to cancel before either change. To limit the repair, use
-[`--repair --wobbegong-only`](#update-only-wobbegong) with the newer installer.
+On Arch and Manjaro, **Enter**, `n`, `no` or `w` at the upgrade prompt
+limits repair to Wobbegong. Use `y` for a full system upgrade or `q` to
+cancel. Either repair mode trusts the publisher key system-wide, even if
+the transaction later fails. Use [`--repair --wobbegong-only`](#update-only-wobbegong)
+to select limited repair in advance.
 On Ubuntu and Debian, repair selects
 Wobbegong from its own feed and refuses package removals.
 
@@ -1237,7 +1240,7 @@ An empty listing alone cannot tell you why the package is unavailable.
 Setup checks the installed revision before changing automatic update
 settings or starting a service.
 
-On Arch and Manjaro, rerunning the original v0.1.5 installer also requires
+On Arch and Manjaro, rerunning the v0.1.5 installer also requires
 the same or a newer Wobbegong revision. If pacman cannot find a matching
 target, keep your installed version and check the feed before retrying.
 Setup verifies the installed package before enabling services or changing
@@ -1425,6 +1428,10 @@ Close Wobbegong on all accounts. This removes the package for **everyone
 on this machine**. If several Linux users enabled Wobbegong services, each
 additional user should first run `systemctl --user disable --now` with the
 name of their service, `wobbegong-headless.service` or `wobbegong-router.service`.
+
+If you enabled Wobbegong-only updates, use the [update command](#update-only-wobbegong)
+with `--update-only --manual-updates` first. The v0.1.5 uninstaller does
+not recognize the new timer or service.
 
 Sign in as the service user. Run `/usr/bin/wobbegong-uninstall --check`
 for a preview, then run `/usr/bin/wobbegong-uninstall` and type `remove`

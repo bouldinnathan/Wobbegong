@@ -5,14 +5,21 @@ This experimental release has not had an independent security review.
 Avoid sensitive conversations. [Security policy](https://github.com/bouldinnathan/Wobbegong/blob/main/SECURITY.md)
 
 Paste this in a terminal as your regular user. It needs `curl` and will prompt
-for administrator access and your update preference. On Arch or Manjaro the
-default command offers to upgrade the whole system. Enter `w` at that
-prompt to install only Wobbegong, or add `--wobbegong-only` after
-`--desktop` before the closing `)`.
+for administrator access and your update preference. At the Arch or Manjaro
+system upgrade prompt, **Enter**, `n`, `no` or `w` installs only Wobbegong
+this time. Type `y` for a full system upgrade or `q` to quit.
 
 ```sh
 @INSTALL_DESKTOP@
 ```
+
+At the separate scheduling prompt, **Enter** keeps your existing schedule,
+even a full-system one. After choosing Wobbegong only, type `y` there to
+switch to daily Wobbegong-only updates.
+
+The v0.1.5 installer was refreshed. Commands with its earlier checksum stop
+before running the new download. Copy the entire current command and keep
+the checksum check.
 
 Keep or edit the suggested name and set your vault passphrase. The desktop
 launcher pairs its window automatically on supported browsers. If asked, run
@@ -107,11 +114,12 @@ and leaves independent system timers alone.
 For limited setup or repair, add `--wobbegong-only` to `--desktop`,
 `--headless`, `--router` or `--repair`. On unattended Arch and Manjaro
 installs this replaces `--accept-system-upgrade`. Keep portable and
-offline commands unchanged. The older v0.1.5 release installer lacks
-the new options.
+offline commands unchanged.
 
 Run `wbg updates` to compare installed and running versions and check
-automatic updates. After an upgrade, reopen the desktop or restart your
+system-managed updates. The v0.1.5 CLI cannot show the new timer. Check
+it with `systemctl status wobbegong-only-updates.timer`.
+After an upgrade, reopen the desktop or restart your
 service. A headless restart locks the vault. Restarting a router briefly
 interrupts forwarding.
 
@@ -141,6 +149,10 @@ Disable the system-managed option on Ubuntu or Debian with
 `sudo systemctl disable --now wobbegong-arch-updates.timer`.
 
 ## Removal
+
+If you use the v0.1.5 uninstaller and enabled Wobbegong-only updates, first
+run the update command with `--update-only --manual-updates`. This removes
+the timer and service that this uninstaller does not recognize.
 
 Close Wobbegong and run `wobbegong-uninstall --check` to preview removal.
 Run `wobbegong-uninstall` as the service user to remove the package and

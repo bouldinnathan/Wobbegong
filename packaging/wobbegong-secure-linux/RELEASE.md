@@ -132,22 +132,24 @@ package version including the revision. It requires the published package,
 detached signature and public key in the pacman feed. Publish the README
 only after the signed files are reachable.
 Check that its package feed supplies the matching CLI before publishing.
-Older one-paste commands must retain their original checksums.
-
-For an installer-only fix compatible with the current packages, publish
-the same `install-release.sh` from an immutable source commit. Pin that
-full commit and the script's SHA-256 digest in each affected command.
-The original v0.1.5 installer lacks the new package-only options. Keep
-its published release asset intact. Pin the newer source for native setup
-and package-only updates in the development README.
 Verify the downloaded bytes against the source. The installer already
 pins the public package key. Stable staging rejects a different signing key and
 copies the script unchanged into the next release.
+
+**One-time v0.1.5 exception.** At the project owner's request, the
+[installer at the existing release URL](https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.5/install-linux.sh)
+was refreshed to support Wobbegong-only setup and updates. The package
+revision stays `0.1.5-1`. Archive the original installer, release record
+and signature together. Publish a matching signed record for the refreshed
+installer and pin its SHA-256 digest in every current download command.
+Commands with the old checksum stop before execution. Ask users to copy
+the complete current command and never bypass verification.
 
 ## Verify a complete Linux release
 
 For stable builds staged with this version of the tool, download all ten
 assets into an empty directory. Exclude GitHub's generated source archives.
+For v0.1.5 keep the installer, record and signature from the same set.
 Linux `0.1.4-3` is the first public release with this record. Linux v0.1.3
 and the two earlier private v0.1.4 candidates predate it.
 Run the following from a trusted source checkout using the previously
@@ -425,6 +427,12 @@ the signed Wobbegong repository alone and stop if system dependencies
 need upgrading. For unattended updates use `--update-only --unattended`.
 On Arch and Manjaro, limited unattended setup uses `--wobbegong-only` in
 place of `--accept-system-upgrade`. Portable and offline modes are unchanged.
+
+At the Arch or Manjaro system upgrade prompt, **Enter**, `n`, `no` or
+`w` selects Wobbegong only for that transaction. Type `y` to upgrade the
+whole system or `q` to quit. The separate setup scheduling prompt keeps
+the current schedule on **Enter**, even if it covers the whole system.
+Type `y` at the limited scheduling prompt to switch to Wobbegong-only updates.
 
 In limited mode, opting in to automatic updates replaces the old Wobbegong
 update policy with the daily `wobbegong-only-updates.timer` around 04:00

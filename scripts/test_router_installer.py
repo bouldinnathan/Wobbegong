@@ -101,7 +101,7 @@ case "${0##*/} $*" in
         grep -q '^sudo .*install -y wobbegong=0\.1\.3-1$' "$HOME/calls" || exit 1
         echo 'installed ok 0.1.3-1' ;;
     'pacman -Q wobbegong')
-        grep -q '^sudo .*pacman -Syu ' "$HOME/calls" || exit 1
+        grep -Eq '^sudo .*pacman (-Syu |--config )' "$HOME/calls" || exit 1
         echo 'wobbegong 0.1.3-1' ;;
     'pacman -Qq')
         [ "${failure:-}" != database ] || exit 1
@@ -258,11 +258,23 @@ class RouterInstallerTests(unittest.TestCase):
         self.assertNotIn("unattended-upgrades", calls)
         self.assertNotIn("52wobbegong-updates", calls)
 
-    def test_enter_does_not_consent_to_arch_upgrade(self):
-        calls = self.install("\n\n\n", arch=True, expected=1)
-        self.assertIn("System upgrade cancelled", self.output)
-        self.assertNotIn("sudo ", calls)
-        self.assertFalse(self.config.exists())
+    def test_declining_arch_upgrade_continues_with_only_wobbegong(self):
+        for answer in ("", "n", "No", "invalid\nn"):
+            with self.subTest(answer=answer):
+                (self.home / "calls").write_text("")
+                calls = self.install("\n\n" + answer + "\n", arch=True)
+                self.assertIn("Continuing with Wobbegong only", self.output)
+                self.assertIn("pacman --config /etc/pacman.d/wobbegong.conf --arch x86_64 --sync --refresh", calls)
+                self.assertNotIn("-Syu", calls)
+                self.assertIn("enable --now wobbegong-router.service", calls)
+                self.config.unlink()
+
+    def test_quit_or_missing_input_cancels_before_package_setup(self):
+        for answer in ("q\n", ""):
+            calls = self.install("\n\n" + answer, arch=True, expected=1)
+            self.assertIn("Setup cancelled", self.output)
+            self.assertNotIn("sudo ", calls)
+            self.assertFalse(self.config.exists())
 
     def test_desktop_setup_never_retries_a_rejected_activation_with_a_legacy_launcher(self):
         (self.home / "os-release").write_text("ID=debian\nVERSION_ID=13\n")
@@ -660,7 +672,7 @@ class RouterInstallerTests(unittest.TestCase):
                     ok = fault == "success"
                     committed = ok or fault in incomplete
                     options = ["--manual-updates"] if not repair and fault in ("empty", "downgrade", "missing-record") else []
-                    self.sandbox("/installer", role, *options, answers="y\n\n" if arch and fault != "decline" else "\n",
+                    self.sandbox("/installer", role, *options, answers="q\n" if fault == "decline" else "y\n\n" if arch else "\n",
                                  expected=0 if ok else 1, missing_wbgd=fault == "missing-wbgd")
                     calls = (self.home / "calls").read_text()
                     if fault in incomplete:
@@ -720,7 +732,7 @@ class RouterInstallerTests(unittest.TestCase):
         self.assertNotIn("wobbegong-arch-updates", calls)
         self.assertIn("pacman -Q wobbegong" if arch else "dpkg-query -W", calls)
         if arch and fault != "missing":
-            prompt = self.output.index("Continue with the system upgrade? [y/N, w for Wobbegong only]")
+            prompt = self.output.index("Upgrade the entire system? [y = full upgrade, N/Enter = Wobbegong only, q = quit]")
             self.assertIn("changes system-wide package trust", self.output[:prompt])
             self.assertIn("That trust remains even if the package transaction fails", self.output[:prompt])
         if fault in ("missing", "decline"):
@@ -728,7 +740,7 @@ class RouterInstallerTests(unittest.TestCase):
             self.assertNotIn("curl ", calls)
             if fault == "decline":
                 self.assertIn("ENTIRE system", self.output)
-                self.assertIn("System upgrade cancelled", self.output)
+                self.assertIn("Setup cancelled", self.output)
             else:
                 self.assertIn("Repair requires an installed public Wobbegong package", self.output)
             return
