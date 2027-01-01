@@ -27,19 +27,6 @@ EXPECTED_MATRIX = (
     ("debian-12", "debian:12", "debian"),
     ("fedora-44", "fedora:44", "fedora"),
 )
-REQUIRED_WIRE_TRIGGER_PATHS = (
-    "scripts/run_native_custody_tests.py",
-    "scripts/test_native_custody_harness.py",
-    "scripts/native_secret_service_fixture.py",
-    "scripts/test_native_secret_service_fixture.py",
-    "crates/secure-identity-wire/**",
-    "crates/secure-recovery-wire/**",
-    "docs/schemas/secure-v1/**",
-    "scripts/validate_secure_identity_wire.py",
-    "scripts/test_secure_identity_wire.py",
-    "scripts/validate_secure_recovery_wire.py",
-    "scripts/test_secure_recovery_wire.py",
-)
 FALSE_GATES = (
     "PRODUCTION_UNLOCK_ENABLED",
     "LOCAL_DURABILITY_REPORTING_ENABLED",
@@ -148,19 +135,9 @@ def validate(root: Path) -> list[str]:
     endpoint_evidence = _read(root, ENDPOINT_EVIDENCE, errors)
     recovery_delete_evidence = _read(root, RECOVERY_DELETE_EVIDENCE, errors)
 
-    for event in ("push", "pull_request"):
-        trigger = _indented_block(active_workflow, f"  {event}:", 4)
-        if trigger is None:
-            errors.append(f"{WORKFLOW}: {event} trigger is missing")
-            continue
-        configured_paths = set(
-            re.findall(r'(?m)^ {6}- "([^"]+)"\s*$', trigger)
-        )
-        for required_path in REQUIRED_WIRE_TRIGGER_PATHS:
-            if required_path not in configured_paths:
-                errors.append(
-                    f"{WORKFLOW}: {event}.paths must include {required_path!r}"
-                )
+    triggers = _indented_block(active_workflow, "on:", 1)
+    if triggers is None or triggers.strip() != "workflow_dispatch:":
+        errors.append(f"{WORKFLOW}: workflow_dispatch must be the only trigger")
 
     native_job = _indented_block(active_workflow, "  native-storage:", 4)
     reporter_job = _indented_block(active_workflow, "  report-compatibility:", 4)

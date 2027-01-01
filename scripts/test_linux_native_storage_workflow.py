@@ -66,33 +66,13 @@ class LinuxNativeStorageWorkflowValidationTests(unittest.TestCase):
         self.replace(WORKFLOW, "      - name: Custodied first-device lifecycle in isolated native keyring\n", "      - name: Custodied first-device lifecycle in isolated native keyring\n        if: false\n")
         self.assertTrue(any("custody step" in value for value in validate(self.root)))
 
-    def test_custody_harness_changes_trigger_both_events(self) -> None:
-        self.replace_last(WORKFLOW, '      - "scripts/run_native_custody_tests.py"\n', "")
-        self.assertTrue(any("pull_request.paths" in value for value in validate(self.root)))
+    def test_manual_dispatch_is_required(self) -> None:
+        self.replace(WORKFLOW, "on:\n  workflow_dispatch:\n", "")
+        self.assertTrue(any("workflow_dispatch" in item for item in validate(self.root)))
 
-    def test_push_must_trigger_for_identity_wire_changes(self) -> None:
-        self.replace(WORKFLOW, '      - "crates/secure-identity-wire/**"\n', "")
-        self.assertTrue(any("push.paths" in item for item in validate(self.root)))
-
-    def test_pull_request_must_trigger_for_identity_wire_validation_changes(self) -> None:
-        self.replace_last(
-            WORKFLOW,
-            '      - "scripts/validate_secure_identity_wire.py"\n',
-            "",
-        )
-        self.assertTrue(any("pull_request.paths" in item for item in validate(self.root)))
-
-    def test_push_must_trigger_for_recovery_wire_changes(self) -> None:
-        self.replace(WORKFLOW, '      - "crates/secure-recovery-wire/**"\n', "")
-        self.assertTrue(any("push.paths" in item for item in validate(self.root)))
-
-    def test_pull_request_must_trigger_for_recovery_wire_validation_changes(self) -> None:
-        self.replace_last(
-            WORKFLOW,
-            '      - "scripts/validate_secure_recovery_wire.py"\n',
-            "",
-        )
-        self.assertTrue(any("pull_request.paths" in item for item in validate(self.root)))
+    def test_automatic_triggers_are_rejected(self) -> None:
+        self.replace(WORKFLOW, "  workflow_dispatch:\n", "  workflow_dispatch:\n  push:\n")
+        self.assertTrue(any("only trigger" in item for item in validate(self.root)))
 
     def test_identity_wire_step_runs_on_every_linux_matrix_leg(self) -> None:
         self.replace(
@@ -529,7 +509,7 @@ class LinuxNativeStorageWorkflowValidationTests(unittest.TestCase):
         self.assertTrue(any("registered native recovery evidence" in item for item in validate(self.root)))
 
     def test_pull_request_target_is_rejected(self) -> None:
-        self.replace(WORKFLOW, "  pull_request:\n", "  pull_request_target:\n")
+        self.replace(WORKFLOW, "  workflow_dispatch:\n", "  pull_request_target:\n")
         self.assertTrue(any("pull_request_target" in item for item in validate(self.root)))
 
     def test_raw_log_ingestion_is_rejected(self) -> None:
