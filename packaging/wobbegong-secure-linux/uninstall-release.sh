@@ -56,6 +56,57 @@ check_feed() {
     review "$source_file"
 }
 
+only_service=/etc/systemd/system/wobbegong-only-updates.service
+only_timer=/etc/systemd/system/wobbegong-only-updates.timer
+
+write_only_service() {
+    cat <<'EOF'
+[Unit]
+Description=Update only Wobbegong from its signed repository
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/usr/bin/wobbegong
+
+[Service]
+Type=oneshot
+EOF
+    if [ "$manager" = apt ]; then
+        cat <<'EOF'
+Environment=DEBIAN_FRONTEND=noninteractive
+ExecStart=/usr/bin/apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/wobbegong.sources -o Dir::Etc::sourceparts=- -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= -o APT::Get::List-Cleanup=false -o APT::Update::Error-Mode=any update
+ExecStart=/usr/bin/apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/wobbegong.sources -o Dir::Etc::sourceparts=- -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= --no-remove --no-install-recommends --only-upgrade -y install wobbegong
+EOF
+    else
+        cat <<'EOF'
+ExecStart=:/bin/sh -ec 'installed=$(/usr/bin/pacman -Q wobbegong); set -- $installed; test "$#" = 2; test "$1" = wobbegong; exec /usr/bin/pacman --config /etc/pacman.d/wobbegong.conf --arch x86_64 --sync --refresh --needed --noconfirm "wobbegong/wobbegong>=$2"'
+EOF
+    fi
+}
+
+write_only_timer() {
+    cat <<'EOF'
+[Unit]
+Description=Update only Wobbegong at 04:00 local time
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+RandomizedDelaySec=30m
+
+[Install]
+WantedBy=timers.target
+EOF
+}
+
+if present "$only_service"; then
+    write_only_service | cmp -s - "$only_service" || review "$only_service"
+fi
+if present "$only_timer"; then
+    write_only_timer | cmp -s - "$only_timer" || review "$only_timer"
+fi
+if [ -f "$only_service" ] && systemctl is-active --quiet wobbegong-only-updates.service; then
+    die 'A Wobbegong update is running. Wait for it to finish and try again.'
+fi
+
 units=
 for unit in wobbegong-headless.service wobbegong-router.service; do
     fragment=$(systemctl --user show -p FragmentPath --value "$unit") ||
@@ -140,12 +191,17 @@ else
         sudo rm -- "$timer"
     fi
     if present "$service"; then sudo rm -- "$service"; fi
-    sudo systemctl daemon-reload
     # Remove only our literal Include before removing its target.
     if grep -Fxq 'Include = /etc/pacman.d/wobbegong.conf' "$config"; then
         sudo sed -i '\|^Include = /etc/pacman\.d/wobbegong\.conf$|d' "$config"
     fi
 fi
+if present "$only_timer"; then
+    sudo systemctl disable --now wobbegong-only-updates.timer
+    sudo rm -- "$only_timer"
+fi
+if present "$only_service"; then sudo rm -- "$only_service"; fi
+sudo systemctl daemon-reload
 if present "$source_file"; then sudo rm -- "$source_file"; fi
 systemctl --user daemon-reload
 printf '%s\n' 'Wobbegong removed. Your local data is available for reinstallation.'

@@ -17,6 +17,9 @@ use super::{default_router_directory, send_ipc_request};
 #[path = "system_notice.rs"]
 mod system_notice;
 
+const LIMITED_TIMER: &str = "wobbegong-only-updates.timer";
+const LIMITED_SERVICE: &str = "wobbegong-only-updates.service";
+
 // Inspect the system scheduler, independent of the caller's APT_CONFIG or bus overrides.
 // Never echo command output, daemon errors, or paths from selected vaults.
 fn query(program: &str, args: &[&str]) -> Option<String> {
@@ -157,20 +160,44 @@ fn updater_runs(updater: &str, service: &str, refresh: Option<&str>) -> (Option<
             );
         }
     }
+    let job = match updater {
+        LIMITED_SERVICE => "Wobbegong-only update",
+        "apt-daily-upgrade.service" => "shared APT upgrade",
+        _ => "full-system pacman upgrade",
+    };
     let result = last_result(service);
-    lines.push(format!("Last system upgrade ({updater}) — {result}."));
+    lines.push(format!("Last {job} ({updater}) — {result}."));
     if result == "failed" {
         lines.push(format!(
-            "System updates may be missing. Check systemctl status {updater} and \
+            "Check systemctl status {updater} and \
              confirm the package upgrade succeeded before restarting Wobbegong."
         ));
     }
     (available, lines.join("\n"))
 }
 
+fn limited_schedule(timer_unit: &str, service: &str) -> (Option<bool>, String) {
+    let (active, description) = timer(timer_unit);
+    let (available, runs) = updater_runs(LIMITED_SERVICE, service, None);
+    let enabled = all(&[active, available]);
+    let summary = format!(
+        "Wobbegong-only schedule is {}. {LIMITED_TIMER} {description}.\n{runs}",
+        label(enabled)
+    );
+    (enabled, summary)
+}
+
+fn combined_schedule(limited: Option<bool>, other: Option<bool>) -> Option<bool> {
+    match (limited, other) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    }
+}
+
 fn schedule() {
     let os = fs::read_to_string("/etc/os-release").unwrap_or_default();
-    let (updater, setting, details, refresh_service) = match field(&os, "ID=")
+    let (scope, updater, setting, details, refresh_service) = match field(&os, "ID=")
         .map(|id| id.trim_matches(['"', '\'']))
     {
         Some("ubuntu" | "debian") => {
@@ -198,6 +225,7 @@ fn schedule() {
                 label(host),
             );
             (
+                "Shared APT schedule for Wobbegong",
                 "apt-daily-upgrade.service",
                 all(&[origin, host, tool, refresh, upgrade]),
                 details,
@@ -207,9 +235,10 @@ fn schedule() {
         Some("arch" | "manjaro") => {
             let (active, description) = timer(&unit("wobbegong-arch-updates.timer"));
             (
+                "Full-system pacman schedule",
                 "wobbegong-arch-updates.service",
                 active,
-                format!("Pacman timer {description}. This upgrades the entire host."),
+                format!("wobbegong-arch-updates.timer {description}."),
                 None,
             )
         }
@@ -218,12 +247,22 @@ fn schedule() {
             return;
         }
     };
+    let (limited, limited_report) = limited_schedule(&unit(LIMITED_TIMER), &unit(LIMITED_SERVICE));
     let (available, runs) = updater_runs(updater, &unit(updater), refresh_service.as_deref());
+    let other = all(&[setting, available]);
     println!(
         "Automatic update schedule is {} now (Wobbegong installer settings).",
-        label(all(&[setting, available]))
+        label(combined_schedule(limited, other))
     );
-    println!("{details}\n{runs}");
+    if limited == Some(true) && other == Some(true) {
+        println!(
+            "Both schedules are active. The Wobbegong-only timer does not limit the other schedule."
+        );
+    }
+    println!(
+        "{limited_report}\n{scope} is {}. {details}\n{runs}",
+        label(other)
+    );
 }
 
 fn running_version(status: &Value) -> String {
@@ -903,11 +942,28 @@ APT::Periodic::Update-Package-Lists "1";"#;
         assert_eq!(last_result("Result=success"), "unknown");
         let ok = "LoadState=loaded\nResult=success\nExecMainExitTimestampMonotonic=123";
         let failed = "LoadState=loaded\nActiveState=failed\nStatusText=private";
+        let (limited, report) = limited_schedule(active, ok);
+        assert_eq!(limited, Some(true));
+        assert!(report.contains("Wobbegong-only schedule is on"));
+        assert!(report.contains("wobbegong-only-updates.service) — succeeded"));
+        assert!(!report.contains("system upgrade"));
+        let (limited, report) = limited_schedule(active, failed);
+        assert_eq!(limited, Some(true));
+        assert!(report.contains("systemctl status wobbegong-only-updates.service"));
+        assert!(!report.contains("private"));
+        assert_eq!(limited_schedule(active, "LoadState=masked").0, Some(false));
+        assert_eq!(limited_schedule("", ok).0, None);
+        assert_eq!(combined_schedule(limited, Some(true)), Some(true));
+        assert_eq!(combined_schedule(limited, Some(false)), Some(true));
+        assert_eq!(combined_schedule(None, Some(true)), Some(true));
+        assert_eq!(combined_schedule(Some(false), Some(false)), Some(false));
+        assert_eq!(combined_schedule(Some(false), None), None);
         let apt = "apt-daily-upgrade.service";
         let (available, runs) = updater_runs(apt, ok, Some(failed));
         assert_eq!(available, Some(true));
         assert!(runs.contains("apt-daily.service) — failed"));
         assert!(runs.contains("apt-daily-upgrade.service) — succeeded"));
+        assert!(runs.contains("Last shared APT upgrade"));
         assert!(runs.contains("sudo apt-get update"));
         assert!(!runs.contains("private"));
         let (available, runs) = updater_runs(apt, ok, Some(""));
@@ -921,6 +977,7 @@ APT::Periodic::Update-Package-Lists "1";"#;
         assert!(runs.contains("apt-daily.service) — succeeded"));
         assert!(runs.contains("systemctl status apt-daily-upgrade.service"));
         let (_, runs) = updater_runs("wobbegong-arch-updates.service", failed, None);
+        assert!(runs.contains("Last full-system pacman upgrade"));
         assert!(!runs.contains("apt-daily"));
         assert!(runs.contains("systemctl status wobbegong-arch-updates.service"));
         let status = serde_json::json!({"build_version": "0.1.2\nprivate"});

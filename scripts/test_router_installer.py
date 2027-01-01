@@ -57,7 +57,7 @@ if [ -f "$HOME/migration" ]; then
             exit 0 ;;
         'pacman -Q wobbegong')
             case "$failure" in missing|database) exit 1 ;; esac
-            if grep -q '^sudo .*pacman -Syu ' "$HOME/calls"; then
+            if grep -Eq '^sudo .*pacman (-Syu |--config )' "$HOME/calls"; then
                 case "$failure" in
                     missing-record) exit 1 ;;
                     downgrade) echo 'wobbegong 0.1.2-1'; exit 0 ;;
@@ -73,14 +73,15 @@ if [ -f "$HOME/migration" ]; then
             if [ "$failure" = key ]; then echo pub:; echo fpr:::::::::WRONG:; exit 0; fi ;;
         'sudo mktemp '*|'sudo cp '*|'sudo rm '*|'sudo install '*|'sudo tee '*) exec "$@" ;;
         'sudo pacman-key --list-keys '*) [ "$failure" != new-key-failure ]; exit $? ;;
+        'sudo apt-get install '*|'sudo pacman --config '*)
+            if [ "$failure" = dependencies ]; then exit 1; fi
+            if [ "$1" = apt-get ] && { [ "$failure" = signature ] || [ "$failure" = interrupted ]; }; then exit 1; fi ;;
         'sudo apt-get -o '*|'sudo pacman -Syu '*)
             case "$failure" in
                 refresh) exit 1 ;;
                 cancel) kill -TERM "$PPID"; exit 1 ;;
                 signature|new-key-failure) if [ "$1" = pacman ]; then exit 1; fi ;;
             esac ;;
-        'sudo apt-get install -y wobbegong=0.1.3-1'|'sudo apt-get install -y --no-remove --reinstall '*)
-            [ "$failure" != signature ] && [ "$failure" != interrupted ]; exit $? ;;
         'wbg --service-vault vault list --selected') echo '{"vault_status": "found"}'; exit 0 ;;
         'wbg --service-vault ui url') echo http://127.0.0.1:28421/; exit 0 ;;
     esac
@@ -446,6 +447,74 @@ class RouterInstallerTests(unittest.TestCase):
         self.assertGreater(calls.rindex("pacman -Q wobbegong"), calls.index("pacman -Syu"))
         self.assertNotRegex(calls, r"(?m)^sudo .*wobbegong-arch-updates\.(timer|service)")
 
+    def test_update_only_never_falls_back_to_a_system_upgrade(self):
+        root = self.home / "etc"
+        for directory in ("apt/sources.list.d", "apt/apt.conf.d", "pacman.d", "systemd/system"):
+            (root / directory).mkdir(parents=True)
+        (root / "pacman.conf").write_text("[options]\n")
+        timer = root / "systemd/system/wobbegong-only-updates.timer"
+        service = timer.with_suffix(".service")
+        migration = self.home / "migration"
+        for arch in (False, True):
+            with self.subTest(arch=arch):
+                migration.write_text("success")
+                old = (timer.with_name("wobbegong-arch-updates.timer") if arch else
+                       root / "apt/apt.conf.d/52wobbegong-updates")
+                old.write_text(ARCH_TIMER if arch else APT_ORIGIN)
+                scoped = ("pacman --config /etc/pacman.d/wobbegong.conf --arch x86_64 --sync --refresh"
+                          if arch else "Dir::Etc::sourcelist=/etc/apt/sources.list.d/wobbegong.sources -o Dir::Etc::sourceparts=-")
+                calls = self.unattended("--desktop", "--wobbegong-only", arch=arch)
+                self.assertIn(scoped, calls)
+                self.assertNotIn("-Syu", calls)
+                calls = self.unattended("--update-only", arch=arch)
+                self.assertNotRegex(calls, r"(?m)^(wbg |curl |gpg |systemctl --user |sudo .* (tee|pacman-key|systemctl) )")
+                self.assertTrue(old.exists())
+                self.assertFalse(timer.exists())
+                self.assertIn(scoped, calls)
+                if arch:
+                    self.assertIn("--needed wobbegong/wobbegong>=0.1.3-1", calls)
+                else:
+                    self.assertIn("--only-upgrade", calls)
+                    self.assertIn("APT::Get::List-Cleanup=false", calls)
+                    self.assertEqual(calls.count(scoped), 3)
+                (self.home / "calls").write_text("")
+                self.sandbox("/installer", "--repair", "--wobbegong-only")
+                self.assertIn("--refresh wobbegong/wobbegong>=" if arch else "--reinstall",
+                              (self.home / "calls").read_text())
+                if arch:
+                    (self.home / "calls").write_text("")
+                    self.sandbox("/installer", "--repair", answers="w\n")
+                    self.assertIn(scoped, (self.home / "calls").read_text())
+                    self.assertNotIn("-Syu", (self.home / "calls").read_text())
+                calls = self.unattended("--update-only", "--auto-updates", arch=arch)
+                self.assertIn("enable --now wobbegong-only-updates.timer", calls)
+                self.assertIn("OnCalendar=", timer.read_text())
+                self.assertIn(scoped, service.read_text())
+                self.assertIn("wobbegong/wobbegong>=$2" if arch else "--only-upgrade", service.read_text())
+                self.assertNotRegex(calls + service.read_text(), r"-Syu|apt-daily|unattended-upgrades")
+                if arch:
+                    self.assertIn("disable --now wobbegong-arch-updates.timer", calls)
+                else:
+                    self.assertFalse(old.exists())
+                original = service.read_text()
+                service.write_text(original + "# custom\n")
+                self.unattended("--update-only", "--manual-updates", arch=arch, expected=1)
+                self.assertIn("customized", self.output)
+                service.write_text(original)
+                calls = self.unattended("--update-only", "--manual-updates", arch=arch)
+                self.assertIn("disable --now wobbegong-only-updates.timer", calls)
+                self.assertFalse(service.exists() or timer.exists())
+                for fault in ("dependencies", "downgrade" if arch else "older", "missing"):
+                    migration.write_text(fault)
+                    log = self.home / "calls"
+                    log.write_text("")
+                    self.sandbox("/installer", "--update-only", "--auto-updates", expected=1)
+                    self.assertNotRegex(log.read_text(), r"-Syu|apt-get update|unattended-upgrades|enable --now")
+                    if fault == "dependencies":
+                        self.assertIn("No full upgrade was attempted", self.output)
+                self.unattended("--update-only", "--accept-system-upgrade", arch=arch, expected=1)
+                self.unattended("--router", "--update-only", arch=arch, expected=1)
+
     def test_feed_migration_is_reversible_until_the_package_installs(self):
         self.exercise_feed_migration(repair=False)
 
@@ -651,7 +720,7 @@ class RouterInstallerTests(unittest.TestCase):
         self.assertNotIn("wobbegong-arch-updates", calls)
         self.assertIn("pacman -Q wobbegong" if arch else "dpkg-query -W", calls)
         if arch and fault != "missing":
-            prompt = self.output.index("Continue with the system upgrade? [y/N]")
+            prompt = self.output.index("Continue with the system upgrade? [y/N, w for Wobbegong only]")
             self.assertIn("changes system-wide package trust", self.output[:prompt])
             self.assertIn("That trust remains even if the package transaction fails", self.output[:prompt])
         if fault in ("missing", "decline"):

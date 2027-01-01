@@ -407,6 +407,7 @@ def write_install_instructions(stage_dir, version, bootstrap, package_version):
     readme = (PACKAGE_DIR / "RELEASE_README.md.in").read_text()
     for mode in ("desktop", "headless", "router"):
         readme = readme.replace(f"@INSTALL_{mode.upper()}@", f"{download_line} --{mode})")
+    readme = readme.replace("@UPDATE_ONLY@", f"{download_line} --update-only)")
     readme = readme.replace(
         "@INSTALL_PORTABLE@",
         f'{download_line} --portable {package_version} && "$HOME/Wobbegong-portable/current/start")',

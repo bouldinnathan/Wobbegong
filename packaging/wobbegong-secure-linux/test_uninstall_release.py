@@ -57,7 +57,7 @@ class UninstallTests(unittest.TestCase):
         for directory in ("/lib", "/lib64", "/usr/lib", "/usr/lib64"):
             if Path(directory).is_dir():
                 self.command.extend(["--ro-bind", directory, directory])
-        for name in "sh id cmp awk grep sed rm".split():
+        for name in "sh id cat cmp awk grep sed rm".split():
             self.command.extend(["--ro-bind", Path(shutil.which(name)).resolve(), f"/usr/bin/{name}"])
         for name in "sudo dpkg-query dpkg pacman systemctl".split():
             self.command.extend(["--ro-bind", stub, f"/usr/bin/{name}"])
@@ -71,6 +71,22 @@ class UninstallTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(data)
         return path
+
+    def update_units(self, manager, scope):
+        # Exercise the installer's actual templates without running setup.
+        files = []
+        for suffix in ("timer", "service"):
+            function = f"write_{scope}_{suffix}"
+            start = INSTALLER.index(f"\n{function}() {{\n") + 1
+            end = INSTALLER.index("\n}\n", start) + 2
+            script = f"manager=$1\n{INSTALLER[start:end]}\n{function}\n"
+            contents = subprocess.run(
+                [*self.command, "--", "sh", "-eu", "-c", script, "sh", manager],
+                check=True, text=True, capture_output=True, timeout=5,
+            ).stdout
+            self.assertIn("[Unit]", contents)
+            files.append(self.write(f"systemd/system/wobbegong-{scope}-updates.{suffix}", contents))
+        return files
 
     def run_tool(self, *options, answer="remove", expected=0):
         result = subprocess.run([*self.command, "--", "sh", "/uninstall", *options],
@@ -91,9 +107,12 @@ class UninstallTests(unittest.TestCase):
 
     def test_apt_removes_only_project_entries_and_keeps_shared_timers(self):
         self.apt()
+        limited = self.update_units("apt", "only")
         other = self.write("apt/sources.list.d/other.sources", "keep\n")
         calls = self.run_tool()
         self.assertIn("dpkg --remove wobbegong", calls)
+        self.assertIn("systemctl disable --now wobbegong-only-updates.timer", calls)
+        self.assertFalse(any(path.exists() for path in limited))
         self.assertNotIn("apt-daily", calls)
         for role in ("router", "headless"):
             self.assertIn(f"systemctl --user disable --now wobbegong-{role}.service", calls)
@@ -107,15 +126,12 @@ class UninstallTests(unittest.TestCase):
         config = self.write("pacman.conf", other + "Include = /etc/pacman.d/wobbegong.conf\n")
         feed = self.write("pacman.d/wobbegong.conf", "[wobbegong]\nSigLevel = Required DatabaseRequired TrustedOnly\n"
                           f"Server = {FEED}/arch/$arch\n")
-        files = [feed]
-        for suffix in ("timer", "service"):
-            path = f"systemd/system/wobbegong-arch-updates.{suffix}"
-            contents = INSTALLER.split(f"/etc/{path} >/dev/null <<'EOF'\n", 1)[1].split("\nEOF", 1)[0]
-            files.append(self.write(path, contents + "\n"))
+        files = [feed, *self.update_units("pacman", "arch"), *self.update_units("pacman", "only")]
         unrelated = self.write("systemd/system/keep.timer", "keep\n")
         calls = self.run_tool()
         self.assertIn("pacman -R --noconfirm wobbegong", calls)
         self.assertIn("systemctl disable --now wobbegong-arch-updates.timer", calls)
+        self.assertIn("systemctl disable --now wobbegong-only-updates.timer", calls)
         self.assertEqual(config.read_text(), other)
         self.assertEqual(unrelated.read_text(), "keep\n")
         self.assertFalse(any(path.exists() for path in files))
@@ -131,6 +147,14 @@ class UninstallTests(unittest.TestCase):
 
     def test_refuse_custom_and_linked_files_before_stopping_services(self):
         self.apt()
+        for unit in self.update_units("apt", "only"):
+            with self.subTest(unit=unit.name):
+                original = unit.read_text()
+                custom = original + "# Local customization\n"
+                unit.write_text(custom)
+                self.assertEqual(self.run_tool(expected=1), "")
+                self.assertEqual(unit.read_text(), custom)
+                unit.write_text(original)
         self.feed.write_text(self.feed.read_text() + "\nTypes: deb\nURIs: https://other.invalid\n")
         self.assertEqual(self.run_tool(expected=1), "")
         self.feed.unlink()

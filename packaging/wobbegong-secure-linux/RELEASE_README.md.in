@@ -5,8 +5,10 @@ This experimental release has not had an independent security review.
 Avoid sensitive conversations. [Security policy](https://github.com/bouldinnathan/Wobbegong/blob/main/SECURITY.md)
 
 Paste this in a terminal as your regular user. It needs `curl` and will prompt
-for administrator access and your update preference. Installing on Arch or
-Manjaro upgrades the whole system, even if you decline scheduled upgrades.
+for administrator access and your update preference. On Arch or Manjaro the
+default command offers to upgrade the whole system. Enter `w` at that
+prompt to install only Wobbegong, or add `--wobbegong-only` after
+`--desktop` before the closing `)`.
 
 ```sh
 @INSTALL_DESKTOP@
@@ -86,6 +88,28 @@ receipt can mean that the return path is down.
 
 ## Updates
 
+For an installed APT or pacman package, this command refreshes only the
+signed Wobbegong repository and updates only Wobbegong. It leaves your
+role, vault, services and schedule alone. If system dependencies need
+upgrading, update the operating system separately and retry.
+
+```sh
+@UPDATE_ONLY@
+```
+
+To run without prompts, add `--unattended` after `--update-only` before
+the closing `)`. This needs existing `sudo -n` access. Add `--auto-updates`
+to opt into daily package-only updates around 04:00 local time, or
+`--manual-updates` to turn Wobbegong scheduling off. The new
+`wobbegong-only-updates.timer` replaces Wobbegong's previous update policy
+and leaves independent system timers alone.
+
+For limited setup or repair, add `--wobbegong-only` to `--desktop`,
+`--headless`, `--router` or `--repair`. On unattended Arch and Manjaro
+installs this replaces `--accept-system-upgrade`. Keep portable and
+offline commands unchanged. The older v0.1.5 release installer lacks
+the new options.
+
 Run `wbg updates` to compare installed and running versions and check
 automatic updates. After an upgrade, reopen the desktop or restart your
 service. A headless restart locks the vault. Restarting a router briefly
@@ -94,7 +118,7 @@ interrupts forwarding.
 If you installed from the former release repository, rerun the command for
 your install type once to switch your package feed to this repository.
 
-Choose automatic updates when you install. Ubuntu and Debian add the
+For automatic updates with the default system setup, Ubuntu and Debian add the
 Wobbegong feed to `unattended-upgrades`. Arch and Manjaro schedule
 `pacman -Syu` at about 04:00 local time when enabled. That upgrades the
 **entire host**.
@@ -106,13 +130,13 @@ Ubuntu and Debian manual update.
 sudo apt-get update && sudo apt-get install --only-upgrade wobbegong
 ```
 
-Arch and Manjaro manual update.
+Arch and Manjaro full system upgrade.
 
 ```sh
 sudo pacman -Syu
 ```
 
-Disable Wobbegong's automatic update setting on Ubuntu or Debian with
+Disable the system-managed option on Ubuntu or Debian with
 `sudo rm -f /etc/apt/apt.conf.d/52wobbegong-updates`. On Arch or Manjaro, run
 `sudo systemctl disable --now wobbegong-arch-updates.timer`.
 

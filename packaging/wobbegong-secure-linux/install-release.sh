@@ -7,6 +7,7 @@ mode=desktop
 automatic=ask
 unattended=no
 system_upgrade=no
+limited=no
 role_selected=no
 
 die() {
@@ -698,6 +699,27 @@ download_offline_file() {
 }
 
 case "${1:-}" in
+    --help|-h)
+        cat <<'EOF'
+Update an installed Linux package without upgrading other software
+  sh install-linux.sh --update-only
+  sh install-linux.sh --update-only --auto-updates
+  sh install-linux.sh --update-only --manual-updates
+
+The first command keeps the current schedule. The second switches Wobbegong
+to its own daily timer. The third turns off Wobbegong scheduling.
+Add --unattended when passwordless sudo is already available.
+
+For setup or repair without a system upgrade
+  sh install-linux.sh --desktop --wobbegong-only
+  sh install-linux.sh --headless --wobbegong-only
+  sh install-linux.sh --router --wobbegong-only
+  sh install-linux.sh --repair --wobbegong-only
+
+Without --wobbegong-only, Arch and Manjaro setup and repair offer a full
+system upgrade. Portable and offline updates already target Wobbegong alone.
+EOF
+        exit 0 ;;
     --portable|--portable-preview|--prepare-portable|--portable-offline|--check-portable|--check-portable-preview)
         portable_install "$@"
         exit 0 ;;
@@ -725,10 +747,11 @@ esac
 
 for option do
     case "$option" in
-        --desktop|--headless|--router)
+        --desktop|--headless|--router|--update-only)
             [ "$role_selected" = no ] || die 'Choose exactly one install role.'
             role_selected=yes
             mode=${option#--} ;;
+        --wobbegong-only) limited=yes ;;
         --check-system)
             [ "$#" -eq 1 ] || die 'Use --check-system by itself. It checks the signed system package notice.'
             mode=check-system
@@ -738,7 +761,10 @@ for option do
             unset DPKG_ROOT DPKG_ADMINDIR
             umask 077 ;;
         --repair)
-            [ "$#" -eq 1 ] || die 'Use --repair by itself. It keeps your role and update settings.'
+            case "$*" in
+                --repair|'--repair --wobbegong-only'|'--wobbegong-only --repair') ;;
+                *) die 'Use --repair by itself or with --wobbegong-only. It keeps your role and update settings.' ;;
+            esac
             mode=repair
             automatic=keep
             PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -748,12 +774,25 @@ for option do
             case "$option" in --auto-updates) automatic=yes ;; *) automatic=no ;; esac ;;
         --unattended) unattended=yes ;;
         --accept-system-upgrade) system_upgrade=yes ;;
-        *) die 'Unknown option. Choose --desktop, --headless, --router, --portable VERSION, --check-system or --repair.' ;;
+        *) die 'Unknown option. Choose --desktop, --headless, --router, --update-only, --portable VERSION, --check-system or --repair.' ;;
     esac
 done
 
+if [ "$mode" = update-only ]; then
+    limited=yes
+    [ "$automatic" != ask ] || automatic=keep
+fi
+if [ "$limited" = yes ]; then
+    [ "$system_upgrade" = no ] || die 'Cannot combine Wobbegong-only updates with --accept-system-upgrade.'
+    [ "$role_selected" = yes ] || [ "$mode" = repair ] ||
+        die 'Use --update-only for an existing installation, or add --wobbegong-only to a role or --repair.'
+    PATH=/usr/sbin:/usr/bin:/sbin:/bin
+    LC_ALL=C
+    export PATH LC_ALL
+    unset DPKG_ROOT DPKG_ADMINDIR APT_CONFIG
+fi
 if [ "$unattended" = yes ]; then
-    [ "$role_selected" = yes ] || die 'Use --unattended with exactly one of --desktop, --headless or --router.'
+    [ "$role_selected" = yes ] || die 'Use --unattended with exactly one of --desktop, --headless, --router or --update-only.'
     [ "$automatic" != ask ] || automatic=keep
     PATH=/usr/sbin:/usr/bin:/sbin:/bin
     export PATH
@@ -788,8 +827,8 @@ case "$ID:${VERSION_ID:-}" in
     arch:*|manjaro:*) manager=pacman ;;
     *) die "Unsupported distribution: ${PRETTY_NAME:-$ID}. Use Ubuntu 24.04 or 26.04, Debian 13, Arch Linux, or Manjaro." ;;
 esac
-if [ "$manager" = pacman ] && [ "$unattended" = yes ] && [ "$system_upgrade" != yes ]; then
-    die 'Arch and Manjaro require --accept-system-upgrade to trust the publisher system-wide and upgrade the entire host without prompting.'
+if [ "$manager" = pacman ] && [ "$unattended" = yes ] && [ "$system_upgrade" != yes ] && [ "$limited" = no ]; then
+    die 'Arch and Manjaro require --accept-system-upgrade to upgrade the entire host without prompting. Use --wobbegong-only to skip the system upgrade.'
 elif [ "$manager" != pacman ] && [ "$system_upgrade" = yes ]; then
     die 'Use --accept-system-upgrade only on Arch or Manjaro.'
 fi
@@ -865,7 +904,7 @@ if [ "$mode" = check-system ]; then
     exit 0
 fi
 
-if [ "$manager" = apt ] || [ "$mode" = repair ]; then
+if [ "$manager" = apt ] || [ "$mode" = repair ] || [ "$mode" = update-only ]; then
     read_installed_version
     installed=$package_revision
 elif [ "$mode" != offline ]; then
@@ -905,7 +944,7 @@ stage_offline_file() {
 }
 
 offline_update() {
-    [ "$manager" = apt ] || die 'Offline snapshots require Ubuntu 24.04, Ubuntu 26.04 or Debian 13. Use a full system upgrade on Arch or Manjaro.'
+    [ "$manager" = apt ] || die 'Offline snapshots require Ubuntu 24.04, Ubuntu 26.04 or Debian 13. On Arch or Manjaro, use --update-only while online.'
     [ -d "$transfer" ] && [ ! -L "$transfer" ] || die 'Choose the directory containing the offline update.'
     key=/etc/apt/keyrings/wobbegong.gpg
     [ -f "$key" ] && [ ! -L "$key" ] ||
@@ -985,7 +1024,10 @@ verify_package_repair() {
     done
 }
 
-if [ "$mode" = repair ]; then
+if [ "$mode" = update-only ]; then
+    [ -n "$installed" ] || die 'Update requires an installed public Wobbegong package. Choose an install role for first setup.'
+    valid_package_revision "$installed" || die 'Unrecognized Wobbegong revision. Check the installed package before updating.'
+elif [ "$mode" = repair ]; then
     [ -n "$installed" ] || die 'Repair requires an installed public Wobbegong package.'
     printf '%s\n' 'Repair reinstalls the signed Wobbegong package or upgrades it to a newer version.' \
         'It keeps your vault, router settings and update choices. It does not request a Wobbegong restart.'
@@ -1003,7 +1045,7 @@ if [ "$mode" = headless ] && [ -e "$config/headless-vault.path" ]; then
     vault_flag=--service-vault
 fi
 check_vault() {
-    case "$mode" in router|repair) return 0 ;; esac
+    case "$mode" in router|repair|update-only) return 0 ;; esac
     [ -x /usr/bin/wbg ] || return 0
     # Only inspect the selection. Never print a private folder or start a second daemon.
     selection=$(/usr/bin/wbg $vault_flag vault list --selected) ||
@@ -1285,6 +1327,47 @@ apt_upgrade='APT::Periodic::Unattended-Upgrade "1";'
 arch_service=/etc/systemd/system/wobbegong-arch-updates.service
 arch_timer=/etc/systemd/system/wobbegong-arch-updates.timer
 
+only_service=/etc/systemd/system/wobbegong-only-updates.service
+only_timer=/etc/systemd/system/wobbegong-only-updates.timer
+
+write_only_service() {
+    cat <<'EOF'
+[Unit]
+Description=Update only Wobbegong from its signed repository
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/usr/bin/wobbegong
+
+[Service]
+Type=oneshot
+EOF
+    if [ "$manager" = apt ]; then
+        cat <<'EOF'
+Environment=DEBIAN_FRONTEND=noninteractive
+ExecStart=/usr/bin/apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/wobbegong.sources -o Dir::Etc::sourceparts=- -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= -o APT::Get::List-Cleanup=false -o APT::Update::Error-Mode=any update
+ExecStart=/usr/bin/apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/wobbegong.sources -o Dir::Etc::sourceparts=- -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= --no-remove --no-install-recommends --only-upgrade -y install wobbegong
+EOF
+    else
+        cat <<'EOF'
+ExecStart=:/bin/sh -ec 'installed=$(/usr/bin/pacman -Q wobbegong); set -- $installed; test "$#" = 2; test "$1" = wobbegong; exec /usr/bin/pacman --config /etc/pacman.d/wobbegong.conf --arch x86_64 --sync --refresh --needed --noconfirm "wobbegong/wobbegong>=$2"'
+EOF
+    fi
+}
+
+write_only_timer() {
+    cat <<'EOF'
+[Unit]
+Description=Update only Wobbegong at 04:00 local time
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+RandomizedDelaySec=30m
+
+[Install]
+WantedBy=timers.target
+EOF
+}
+
 write_arch_service() {
     cat <<'EOF'
 [Unit]
@@ -1324,6 +1407,12 @@ policy_present() {
 
 check_update_policy() {
     [ "$automatic" != keep ] || return 0
+    if policy_present "$only_service"; then
+        write_only_service | matches_file "$only_service" || review_policy "$only_service"
+    fi
+    if policy_present "$only_timer"; then
+        write_only_timer | matches_file "$only_timer" || review_policy "$only_timer"
+    fi
     if [ "$manager" = apt ]; then
         if policy_present "$apt_updates"; then
             # Older installs also omitted either periodic setting when
@@ -1354,7 +1443,7 @@ trap finish_setup EXIT
 trap 'exit 1' HUP INT TERM
 check_vault before
 keep_service=no
-if [ "$unattended" = yes ] && [ "$mode" != desktop ]; then
+if [ "$unattended" = yes ] && [ "$mode" != desktop ] && [ "$mode" != update-only ]; then
     unit=wobbegong-$mode.service
     previous=$(systemctl --user is-enabled "$unit" 2>/dev/null || :)
     case "$previous" in
@@ -1387,24 +1476,38 @@ if [ "$mode" = router ]; then
     fi
 fi
 
-if [ "$manager" = pacman ]; then
-    printf '%s\n' 'Installing uses pacman -Syu and upgrades the ENTIRE system, including unrelated apps.' \
+if [ "$limited" = yes ]; then
+    echo 'Only the signed Wobbegong repository will be refreshed. Missing system dependencies will stop this transaction.'
+    if [ "$manager" = pacman ] && [ "$mode" != update-only ]; then
+        echo 'Setup locally signs the Wobbegong publisher key for system-wide package trust.'
+    fi
+elif [ "$manager" = pacman ]; then
+    printf '%s\n' 'A full pacman -Syu upgrade updates the ENTIRE system, including unrelated apps.' \
         'This is separate from daily automatic updates. No firewall rules will be changed.' \
         'Locally signing the Wobbegong publisher key changes system-wide package trust.' \
         'That trust remains even if the package transaction fails.'
     if [ "$unattended" = no ]; then
-        printf 'Continue with the system upgrade? [y/N] '
+        printf 'Continue with the system upgrade? [y/N, w for Wobbegong only] '
         IFS= read -r answer || die 'System upgrade cancelled.'
-        case "$answer" in y|Y|yes|YES) ;; *) die 'System upgrade cancelled.' ;; esac
+        case "$answer" in
+            y|Y|yes|YES) ;;
+            w|W)
+                limited=yes
+                echo 'Only Wobbegong will be installed or updated. Missing system dependencies will stop this transaction.' ;;
+            *) die 'System upgrade cancelled.' ;;
+        esac
     fi
 fi
 if [ "$automatic" = ask ]; then
     current=off
-    case "$manager" in
-        apt)
+    if systemctl is-enabled --quiet wobbegong-only-updates.timer 2>/dev/null; then current=Wobbegong-only; fi
+    case "$limited:$manager" in
+        yes:*)
+            printf 'Enable daily updates of Wobbegong alone? [y/n, Enter keeps existing schedules] ' ;;
+        no:apt)
             if [ -f "$apt_updates" ]; then current=on; fi
             printf 'Enable Wobbegong unattended upgrades and shared APT timers? [y/n, Enter keeps %s] ' "$current" ;;
-        pacman)
+        no:pacman)
             if systemctl is-enabled --quiet wobbegong-arch-updates.timer 2>/dev/null; then current=on; fi
             printf 'Enable daily automatic updates of the ENTIRE system? [y/n, Enter keeps %s] ' "$current" ;;
     esac
@@ -1417,7 +1520,10 @@ if [ "$automatic" = ask ]; then
     esac
 fi
 check_update_policy
-if [ "$automatic" = yes ] && [ "$manager" = pacman ]; then
+if [ "$automatic" = keep ] && [ "$limited" = yes ] && [ "$manager" = pacman ] &&
+        systemctl is-enabled --quiet wobbegong-arch-updates.timer 2>/dev/null; then
+    echo 'The existing full-system timer is still enabled. Use --update-only --auto-updates to switch it to Wobbegong alone.'
+elif [ "$automatic" = yes ] && [ "$limited" = no ] && [ "$manager" = pacman ]; then
     printf '%s\n' 'Automatic updates run pacman -Syu for the entire host.'
 fi
 
@@ -1429,7 +1535,10 @@ case "$manager" in
     pacman) source_file=/etc/pacman.d/wobbegong.conf ;;
 esac
 previous_feed=https://raw.githubusercontent.com/bouldinnathan/wobbegong-releases/refs/heads/packages
-if [ -e "$source_file" ]; then
+if [ "$mode" = update-only ]; then
+    [ -f "$source_file" ] && [ ! -L "$source_file" ] && write_source "$feed" | matches_file "$source_file" ||
+        die "Expected the current Wobbegong repository in $source_file. Check this file or run --repair --wobbegong-only to restore the signed feed."
+elif [ -e "$source_file" ]; then
     [ -f "$source_file" ] && [ ! -L "$source_file" ] ||
         die "Review $source_file before retrying."
     write_source "$feed" | matches_file "$source_file" ||
@@ -1437,28 +1546,46 @@ if [ -e "$source_file" ]; then
         printf '%s\n' '# Wobbegong setup interrupted. Rerun its installer to enable.' | matches_file "$source_file" ||
         die "Review $source_file. Setup will not replace a customized repository file."
 fi
-remember_file "$source_file"
-if [ "$manager" = apt ] && ! command -v gpg >/dev/null; then
-    # The retired repository must not block installation of GnuPG.
-    if [ -f "$source_file" ]; then run_privileged rm -- "$source_file"; fi
-    run_privileged apt-get update
-    run_privileged apt-get install -y --no-remove gpg
-fi
-curl --proto '=https' --tlsv1.2 -fsSL "$feed/wobbegong.gpg" -o "$work/publisher.gpg"
-mkdir -m 0700 "$work/gnupg"
-gpg --homedir "$work/gnupg" --batch --with-colons --show-keys "$work/publisher.gpg" >"$work/publisher.info"
-fingerprint=$(awk -F: '$1 == "pub" { primary = 1 } $1 == "fpr" && primary { print $10; primary = 0 }' "$work/publisher.info")
-[ "$fingerprint" = "$publisher" ] || die 'The package publisher key did not match.'
+# An update reuses the configured trust and never rewrites the system feed.
+configure_feed() {
+    remember_file "$source_file"
+    if [ "$manager" = apt ] && ! command -v gpg >/dev/null; then
+        [ "$limited" = no ] || die 'Install GnuPG before limited setup. No system packages were updated.'
+        # The retired repository must not block installation of GnuPG.
+        if [ -f "$source_file" ]; then run_privileged rm -- "$source_file"; fi
+        run_privileged apt-get update
+        run_privileged apt-get install -y --no-remove gpg
+    fi
+    curl --proto '=https' --tlsv1.2 -fsSL "$feed/wobbegong.gpg" -o "$work/publisher.gpg"
+    mkdir -m 0700 "$work/gnupg"
+    gpg --homedir "$work/gnupg" --batch --with-colons --show-keys "$work/publisher.gpg" >"$work/publisher.info"
+    fingerprint=$(awk -F: '$1 == "pub" { primary = 1 } $1 == "fpr" && primary { print $10; primary = 0 }' "$work/publisher.info")
+    [ "$fingerprint" = "$publisher" ] || die 'The package publisher key did not match.'
+
+    if [ "$manager" = apt ]; then
+        remember_file /etc/apt/keyrings/wobbegong.gpg
+        run_privileged install -D -m 0644 "$work/publisher.gpg" /etc/apt/keyrings/wobbegong.gpg
+        install_source
+    else
+        if ! run_privileged pacman-key --list-keys "$publisher" >/dev/null 2>&1; then
+            run_privileged pacman-key --add "$work/publisher.gpg"
+        fi
+        run_privileged pacman-key --lsign-key "$publisher"
+        install_source
+        if ! grep -Fxq 'Include = /etc/pacman.d/wobbegong.conf' /etc/pacman.conf; then
+            remember_file /etc/pacman.conf
+            printf '\nInclude = /etc/pacman.d/wobbegong.conf\n' | run_privileged tee -a /etc/pacman.conf >/dev/null
+        fi
+    fi
+}
+if [ "$mode" != update-only ]; then configure_feed; fi
 
 if [ "$manager" = apt ]; then
-    remember_file /etc/apt/keyrings/wobbegong.gpg
-    run_privileged install -D -m 0644 "$work/publisher.gpg" /etc/apt/keyrings/wobbegong.gpg
-    install_source
     set -- -o "Dir::Etc::sourcelist=$source_file" -o Dir::Etc::sourceparts=-
-    if [ "$mode" = repair ]; then
+    if [ "$mode" = repair ] || [ "$limited" = yes ]; then
         # Refresh only the signed feed without removing unrelated package lists.
         run_privileged apt-get -o APT::Update::Error-Mode=any -o APT::Get::List-Cleanup=false "$@" update ||
-            die 'Could not refresh the Wobbegong feed. Check connectivity and retry repair.'
+            die 'Could not refresh the Wobbegong feed. Check connectivity and retry.'
     else
         run_privileged apt-get -o APT::Update::Error-Mode=any update ||
             die 'Could not refresh APT. Check connectivity and rerun setup.'
@@ -1475,7 +1602,16 @@ if [ "$manager" = apt ]; then
         dpkg --compare-versions "$candidate" ge "$installed" ||
             die 'The signed feed has no current or newer Wobbegong package. Keep the installed version and check the publisher’s security advisory.'
     fi
-    if [ "$mode" = repair ]; then
+    if [ "$limited" = yes ]; then
+        set -- --no-remove --no-install-recommends "$@" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=
+        case "$mode" in
+            update-only) set -- --only-upgrade "$@" ;;
+            repair) set -- --reinstall "$@" ;;
+        esac
+        install_apt_wobbegong install -y "$@" "wobbegong=$candidate" ||
+            die 'Wobbegong-only transaction failed. Check signatures and installed dependencies. No full upgrade was attempted.'
+        if [ "$mode" != repair ]; then verify_installed_revision; fi
+    elif [ "$mode" = repair ]; then
         install_apt_wobbegong install -y --no-remove --reinstall "$@" "wobbegong=$candidate"
     else
         # Keep normal distribution sources available for dependencies.
@@ -1484,36 +1620,10 @@ if [ "$manager" = apt ]; then
         [ "$package_revision" = "$candidate" ] ||
             die 'APT did not install the offered Wobbegong revision. Check APT before restarting Wobbegong.'
     fi
-    commit_feed
-    if [ "$automatic" = yes ]; then
-        run_privileged apt-get install -y unattended-upgrades
-        check_update_policy
-        printf '%s\n' "$apt_origin" | run_privileged tee "$apt_updates" >/dev/null
-        run_privileged chmod 0644 "$apt_updates"
-        if ! apt-config dump | grep -Eq '^APT::Periodic::Update-Package-Lists "[1-9][0-9]*";'; then
-            printf '%s\n' "$apt_refresh" | run_privileged tee -a "$apt_updates" >/dev/null
-        fi
-        if ! apt-config dump | grep -Eq '^APT::Periodic::Unattended-Upgrade "[1-9][0-9]*";'; then
-            printf '%s\n' "$apt_upgrade" | run_privileged tee -a "$apt_updates" >/dev/null
-        fi
-        run_privileged systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
-    elif [ "$automatic" = no ]; then
-        check_update_policy
-        run_privileged rm -f "$apt_updates"
-    fi
 else
-    if ! run_privileged pacman-key --list-keys "$publisher" >/dev/null 2>&1; then
-        run_privileged pacman-key --add "$work/publisher.gpg"
-    fi
-    run_privileged pacman-key --lsign-key "$publisher"
-    install_source
-    if ! grep -Fxq 'Include = /etc/pacman.d/wobbegong.conf' /etc/pacman.conf; then
-        remember_file /etc/pacman.conf
-        printf '\nInclude = /etc/pacman.d/wobbegong.conf\n' | run_privileged tee -a /etc/pacman.conf >/dev/null
-    fi
     # --needed skips an equal version but an explicit target can downgrade.
     # Keep the stronger of the installed version and the signed withdrawal
-    # in the same full-system transaction that refreshes the databases.
+    # in the same transaction that refreshes the selected databases.
     check_native_offer
     constraint=
     if [ -n "$installed" ]; then constraint=">=$installed"; fi
@@ -1532,24 +1642,74 @@ else
     set -- "wobbegong/wobbegong$constraint"
     if [ "$mode" != repair ]; then set -- --needed "$@"; fi
     if [ "$unattended" = yes ]; then set -- --noconfirm "$@"; fi
-    if ! run_privileged pacman -Syu "$@"; then
+    if [ "$limited" = yes ]; then
+        # The installer-owned include is a complete single-repo config. Never
+        # refresh distribution databases without upgrading the distribution.
+        run_privileged pacman --config "$source_file" --arch x86_64 --sync --refresh "$@" ||
+            die 'Wobbegong-only transaction failed. Check signatures and installed dependencies. No full upgrade was attempted.'
+    elif ! run_privileged pacman -Syu "$@"; then
         if [ -n "$native_floor" ]; then
             die "Full upgrade did not complete. Confirm the signed feed offers a revision above $native_floor and retry setup."
         fi
         die 'Upgrade interrupted. Finish a full system upgrade before installing packages.'
     fi
     if [ "$mode" != repair ]; then verify_installed_revision; fi
-    commit_feed
-    check_update_policy
-    if [ "$automatic" = yes ]; then
-        write_arch_service | run_privileged tee "$arch_service" >/dev/null
-        write_arch_timer | run_privileged tee "$arch_timer" >/dev/null
-        run_privileged systemctl daemon-reload
-        run_privileged systemctl enable --now wobbegong-arch-updates.timer
-    elif [ "$automatic" = no ] && [ -f "$arch_timer" ]; then
-        run_privileged systemctl disable --now wobbegong-arch-updates.timer
-    fi
 fi
+commit_feed
+
+configure_updates() {
+    [ "$automatic" != keep ] || return 0
+    check_update_policy
+    if [ "$automatic" = yes ] && [ "$limited" = yes ]; then
+        write_only_service | run_privileged tee "$only_service" >/dev/null
+        write_only_timer | run_privileged tee "$only_timer" >/dev/null
+        run_privileged chmod 0644 "$only_service" "$only_timer"
+        run_privileged systemctl daemon-reload
+        if [ "$manager" = apt ]; then
+            run_privileged rm -f "$apt_updates"
+        elif [ -f "$arch_timer" ]; then
+            run_privileged systemctl disable --now wobbegong-arch-updates.timer
+        fi
+        run_privileged systemctl enable --now wobbegong-only-updates.timer
+        echo 'Daily Wobbegong-only updates enabled. Independent system update jobs are unchanged.'
+        return 0
+    fi
+    if [ -f "$only_timer" ] || [ -f "$only_service" ]; then
+        if [ -f "$only_timer" ]; then
+            run_privileged systemctl disable --now wobbegong-only-updates.timer
+        fi
+        run_privileged rm -f -- "$only_timer" "$only_service"
+        run_privileged systemctl daemon-reload
+    fi
+    if [ "$manager" = apt ]; then
+        if [ "$automatic" = yes ]; then
+            run_privileged apt-get install -y unattended-upgrades
+            check_update_policy
+            printf '%s\n' "$apt_origin" | run_privileged tee "$apt_updates" >/dev/null
+            run_privileged chmod 0644 "$apt_updates"
+            if ! apt-config dump | grep -Eq '^APT::Periodic::Update-Package-Lists "[1-9][0-9]*";'; then
+                printf '%s\n' "$apt_refresh" | run_privileged tee -a "$apt_updates" >/dev/null
+            fi
+            if ! apt-config dump | grep -Eq '^APT::Periodic::Unattended-Upgrade "[1-9][0-9]*";'; then
+                printf '%s\n' "$apt_upgrade" | run_privileged tee -a "$apt_updates" >/dev/null
+            fi
+            run_privileged systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
+        elif [ "$automatic" = no ]; then
+            check_update_policy
+            run_privileged rm -f "$apt_updates"
+        fi
+    else
+        if [ "$automatic" = yes ]; then
+            write_arch_service | run_privileged tee "$arch_service" >/dev/null
+            write_arch_timer | run_privileged tee "$arch_timer" >/dev/null
+            run_privileged systemctl daemon-reload
+            run_privileged systemctl enable --now wobbegong-arch-updates.timer
+        elif [ "$automatic" = no ] && [ -f "$arch_timer" ]; then
+            run_privileged systemctl disable --now wobbegong-arch-updates.timer
+        fi
+    fi
+}
+configure_updates
 
 # Do not let the desktop or a long-running service inherit the notice lock.
 if [ "$native_state_locked" = yes ]; then exec 9<&-; fi
@@ -1560,6 +1720,8 @@ if [ "$keep_service" = yes ]; then
 fi
 check_vault after
 case "$mode" in
+    update-only)
+        echo "Wobbegong $current is installed. Restart running Wobbegong processes when ready." ;;
     repair)
         verify_package_repair
         printf '%s\n' 'Package repair complete. Restart Wobbegong when ready to use the installed files.' \
