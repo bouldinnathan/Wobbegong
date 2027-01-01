@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2027-01-01T06:36:42Z",
+  "updated_at": "2027-01-01T07:20:29Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Highest priority REL-21 · Ship the Wobbegong-only Update button in the next Linux package. Linux 0.1.5-1 supports an experimental linked profile. Two approved contacts delivered with the original closed on local loopback. Android Lab 131484b2687d recovered two private inboxes after expiry and restarts on stock Android 15. Separate emulator hosts passed. Shared-host approval, physical ARM64, independent 24-hour delivery, Android signing and recovery remain open."
+      "note": "REL-21 · Linux 0.1.6-1 ships the Wobbegong-only Update button in Account and Vault. Linux 0.1.5-1 supports an experimental linked profile. Two approved contacts delivered with the original closed on local loopback. Android Lab 131484b2687d recovered two private inboxes after expiry and restarts on stock Android 15. Separate emulator hosts passed. Shared-host approval, physical ARM64, independent 24-hour delivery, Android signing and recovery remain open."
     },
     {
       "id": "B-02",
@@ -85,7 +85,7 @@
       "milestone": "PRODUCTION",
       "title": "Complete independent security review and production hardening",
       "status": "in_progress",
-      "note": "Linux 0.1.5-1 has a signed release record, package feeds and stable notices. Renew or replace both notices before 2027-01-27 20:49 UTC. Android distribution, independent review and production hardening remain open."
+      "note": "Linux 0.1.6-1 has a signed release record, package feeds and stable notices. Renew or replace both notices before 2027-01-31 07:18 UTC. Android distribution, independent review and production hardening remain open."
     },
     {
       "id": "P-02",

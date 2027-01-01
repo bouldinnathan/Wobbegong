@@ -10,6 +10,8 @@ upstream or starts independently.
 The [v0.1.6 release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.6)
 includes signed APT and pacman feeds, signed stable system and portable
 notices, and a signed [release record](#verify-a-complete-linux-release).
+The signed packages use source commit
+[`2827b6c86f3a`](https://github.com/bouldinnathan/Wobbegong/commit/2827b6c86f3ae8da3f9902d93664b23c9a2f0e35).
 Check the source commit, version and revision together in that record.
 
 The previous public package was `0.1.5-1`. Its [installer refresh](#prepare-a-release)

@@ -1,23 +1,21 @@
 # Wobbegong delivery plan for everyday use
 
-**Highest priority — REL-21.** Ship the **Update Wobbegong only** button
-in the next Linux package. It is implemented on `dev`. The published
-`0.1.5-1` app predates the button, even with the refreshed installer.
-
 **First goal — two people using encrypted text on real devices.** Open the
 installed Linux client, invite one friend, talk in both directions, close
 the app and resume the same conversation. Send one message while the other
 person is offline. It should arrive once and stay visible after restart.
 
-[Linux v0.1.5](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.5)
-adds an optional [linked-device preview](../README.md#one-account-on-several-devices)
-to the signed APT, pacman and portable packages. Start on a trusted LAN
+[Linux v0.1.6](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.6)
+adds **Update** at the top right of **Account and Vault**. To get the button
+on an earlier system package, [update Wobbegong once](../README.md#updates)
+and reopen the desktop. Start on a trusted LAN
 or VPN. Keep the browser interface on loopback. Use a known relay and
 non-sensitive messages during the experimental trial. No public port,
 paid service, shared storage or automatic discovery is needed for this path.
 
 From the repository root, run `./watch_coverage` (also `./watch-coverage`)
-for progress, `./watch-coverage --list V015` for the [Linux release steps](RELEASE_015.md),
+for progress, `./watch-coverage --list V016` for the [Linux v0.1.6 release](#linux-v016-release),
+`./watch-coverage --list V015` for the [preceding release](RELEASE_015.md),
 `./watch-coverage --list ROADMAP` for the current roadmap,
 `./watch_coverage --list ROUTING` for the three routing rounds,
 `./watch_coverage --list PATCH` for the Linux v0.1.3 checklist,
@@ -44,6 +42,20 @@ requests when resolved. Keep device addresses, codes and keys out of this table.
 | MOB-02 MOB-03 MOB-07 | Engineering | Live device link verification | Run the ARM64 lab app on a physical Android phone with one pinned test router. Verify two-way messaging, catch-up and revocation without ADB. Check automatic paging, foreground and scheduled delivery, offline reading and reconnection. For MOB-02, repeat on physical GrapheneOS and scan the approval, separate account ID, encrypted updates in 1, 4 and 16 parts, router invitation and revocation. Standard builds still require loopback. |
 | DAY-06 MOB-07 | Engineering | One account on multiple devices | Repeat the 24-hour delivery check on independent physical hosts. Confirm the linked reply before starting the original, then check both desktops for duplicates. Repeat the emulator’s app vault rollback with a full physical phone backup after the owner and contact restart. Verify a physical Linux TPM. The single-disk cold boot without a TPM passed in KVM. |
 
+### Linux v0.1.6 release
+
+The signed Linux package `0.1.6-1` uses
+[`2827b6c`](https://github.com/bouldinnathan/Wobbegong/commit/2827b6c86f3ae8da3f9902d93664b23c9a2f0e35).
+On a disposable installation, pacman upgraded Wobbegong from `0.1.5-1`.
+The packaged desktop opened the confirmation prompt from Settings in a
+disposable browser with an emulated terminal.
+Pressing Enter canceled the update. Paired browsers can copy the command.
+
+The public APT and pacman indexes and the signed portable notice matched
+the release. The public installer offered 0.1.6-1 to a 0.1.5-1 user.
+Renew or replace the signed system and portable notices before
+**2027-01-31 07:18 UTC**. See the [publisher guide](../packaging/wobbegong-secure-linux/RELEASE.md).
+
 ### Linux v0.1.5 release
 
 The signed x86-64 package `0.1.5-1` uses
@@ -59,8 +71,7 @@ delivered texts for two separately approved contacts with the original
 profile closed. This was a single-host test using a pinned loopback router.
 The live APT download matched the signed index. An isolated pacman database
 offered `0.1.4-3` → `0.1.5-1` and the public installer started a disposable
-portable profile. Renew or replace the two signed notices before
-**2027-01-27 20:49 UTC**. See the [publisher guide](../packaging/wobbegong-secure-linux/RELEASE.md).
+portable profile. The v0.1.6 notices supersede that offer.
 
 ### Linux v0.1.4 release
 
@@ -322,7 +333,7 @@ browser access behind SSH. Review protocol changes independently.
 - [x] REL-19 [released] Update PRIVACY.md and SECURITY.md. Link shipped capabilities to the exact release, including discovery limits, repair, streaming and disk use.
 - [x] REL-20 [released] Make Enter accept a working default at every Wobbegong router prompt. Show plain-language examples and let users correct mistakes. On a fresh host with a usable LAN address, verify a second client can connect on TCP 19410 after setup and after reboot without an account or a manually entered address.
 
-- [ ] REL-21 [implemented] Ship the Wobbegong-only Update button at the top right of Account and Vault in the next Linux package.
+- [x] REL-21 [released] Ship the Wobbegong-only Update button at the top right of Account and Vault in Linux 0.1.6-1.
   1. Check the signed notice only on request. Keep the update command
      available to paired and headless users without granting terminal access.
   2. Confirm the desktop action targets only Wobbegong on APT and pacman.
@@ -4869,8 +4880,8 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
   adds `--update-only` for installed packages and `--wobbegong-only` for
   setup or repair. Daily package-only updates require a separate opt-in.
   The refreshed v0.1.5 installer uses a limited transaction when you decline
-  a full system upgrade. The application package remains at 0.1.5-1.
-  Development builds add [Update in Account and Vault](../clients/wobbegong-secure/README.md#update-from-account-and-vault)
+  a full system upgrade. That installer change left the app at 0.1.5-1.
+  Linux 0.1.6-1 adds [Update in Account and Vault](../clients/wobbegong-secure/README.md#update-from-account-and-vault)
   to check signed notices on request. **Update Wobbegong only** opens a confirmation
   in a local terminal on supported Linux desktops. Paired browsers and
   headless installations can copy a package-only update command.

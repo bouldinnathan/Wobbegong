@@ -293,7 +293,7 @@ def display(plan: Plan, listing: str | None, live: bool) -> str:
     if priority:
         first = priority[0]
         lines.append(textwrap.shorten(f"Highest priority  {first.code}  {first.title}", width, placeholder="..."))
-    for key in sorted(plan.views, key=lambda name: name not in ("V015", "ROADMAP")):
+    for key in sorted(plan.views, key=lambda name: name not in ("V016", "ROADMAP")):
         if key == "PRIORITY":
             continue
         items = plan.views[key]
@@ -371,7 +371,7 @@ def main() -> int:
     mode.add_argument("--watch", action="store_true", help="watch for changes even when piped")
     mode.add_argument("--plan", action="store_true", help="print the full plan, exit criteria and references")
     mode.add_argument("--list", nargs="?", const="", metavar="VIEW_OR_SECTION", type=str.upper,
-                      help="show all steps or a selection, e.g. --list V015 or --list ROADMAP")
+                      help="show all steps or a selection, e.g. --list V016 or --list ROADMAP")
     mode.add_argument("--check", nargs="+", metavar="ID", type=str.upper, help="mark steps verified")
     mode.add_argument("--uncheck", nargs="+", metavar="ID", type=str.upper, help="reopen steps")
     mode.add_argument("--state", nargs="+", metavar="STATE_OR_ID",

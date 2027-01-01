@@ -302,7 +302,7 @@ The separate [Wobbegong Local prototype](clients/wobbegong-local/README.md) runs
 
 For unreleased changes on `dev`, [run a separate Linux preview](DEVELOPMENT.md#try-the-development-build).
 From a checkout, `./watch-coverage --recent` shows the latest changes,
-`./watch-coverage --list V015` shows the v0.1.5 checklist,
+`./watch-coverage --list V016` shows the Linux v0.1.6 release task,
 `./watch-coverage --list ROADMAP` shows open roadmap work and
 `./watch-coverage --blockers` lists outstanding requests for help.
 
