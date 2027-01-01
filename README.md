@@ -6,11 +6,12 @@ Avoid sensitive conversations. [Security policy](SECURITY.md)
 
 Paste this in a desktop terminal as your regular user to install **v0.1.5**.
 You need `curl` and `sudo`. [Missing a tool?](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#fix-missing-tools)
-Arch and Manjaro prompt before upgrading the entire system. Scheduled
-updates are a separate choice. [Already installed?](#updates) · [No administrator access?](#portable-linux-desktop)
+On Arch and Manjaro, type `w` at the system upgrade prompt to install
+only Wobbegong. Pressing Enter cancels that step.
+[Install only Wobbegong](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#update-only-wobbegong) · [Already installed?](#updates) · [No administrator access?](#portable-linux-desktop)
 
 ```sh
-(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.5/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" 3dd29bad9efd7d4bace35bbbb8f790dab3601decd9daae0989a63dd072afac58 "$wbg_install" | sha256sum -c - && sh "$wbg_install" --desktop)
+(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/bouldinnathan/Wobbegong/3af6d99431ad396084b0f38f404e172158637d32/packaging/wobbegong-secure-linux/install-release.sh -o "$wbg_install" && printf "%s  %s\n" 15ba327923e217ff3da5bcb03944ba288f30112a176c16aa542bbfbaddf56e1f "$wbg_install" | sha256sum -c - && sh "$wbg_install" --desktop)
 ```
 
 Keep the suggested name or choose your own, then set a vault passphrase.
@@ -51,7 +52,7 @@ Close the desktop app if it has this vault open. Sign in to the Linux host
 as the user who will run the service, then paste this command.
 
 ```sh
-(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.5/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" 3dd29bad9efd7d4bace35bbbb8f790dab3601decd9daae0989a63dd072afac58 "$wbg_install" | sha256sum -c - && sh "$wbg_install" --headless)
+(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/bouldinnathan/Wobbegong/3af6d99431ad396084b0f38f404e172158637d32/packaging/wobbegong-secure-linux/install-release.sh -o "$wbg_install" && printf "%s  %s\n" 15ba327923e217ff3da5bcb03944ba288f30112a176c16aa542bbfbaddf56e1f "$wbg_install" | sha256sum -c - && sh "$wbg_install" --headless)
 ```
 
 As the service user, run this on a fresh installation. This also corrects
@@ -81,7 +82,7 @@ If you lose a paired browser, [review or end its access from the host](packaging
 Paste this on the router host as the user who will run the service.
 
 ```sh
-(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.5/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" 3dd29bad9efd7d4bace35bbbb8f790dab3601decd9daae0989a63dd072afac58 "$wbg_install" | sha256sum -c - && sh "$wbg_install" --router)
+(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/bouldinnathan/Wobbegong/3af6d99431ad396084b0f38f404e172158637d32/packaging/wobbegong-secure-linux/install-release.sh -o "$wbg_install" && printf "%s  %s\n" 15ba327923e217ff3da5bcb03944ba288f30112a176c16aa542bbfbaddf56e1f "$wbg_install" | sha256sum -c - && sh "$wbg_install" --router)
 ```
 
 **First router? Press Enter at both router questions.** The installer
@@ -137,9 +138,8 @@ See the [Linux guide](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md)
 for startup, pairing and upgrade details. The [Linux hosting guide](docs/LINUX_HOSTING.md)
 covers separate service limits, backups, NAS-hosted VMs and an experimental
 rootless router container.
-For automated provisioning, the installer also supports
-[unattended setup](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#unattended-setup)
-with explicit permission for full system upgrades on Arch and Manjaro.
+For [unattended setup](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#unattended-setup)
+on Arch and Manjaro, choose Wobbegong alone or explicitly allow a full system upgrade.
 
 ## Portable Linux desktop
 
@@ -159,14 +159,33 @@ Portable updates are manual.
 
 ## Updates
 
-The current Linux package is **0.1.5-1**. Run `wbg updates` to see automatic update settings, the last scheduled
-result when available and which running processes need a restart.
+**Already installed with APT or pacman?** Paste this to update only
+Wobbegong. It refreshes the signed Wobbegong repository and stops if
+system dependencies need upgrading. It leaves your role, vault, running
+services and update schedule alone.
+
+```sh
+(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/bouldinnathan/Wobbegong/3af6d99431ad396084b0f38f404e172158637d32/packaging/wobbegong-secure-linux/install-release.sh -o "$wbg_install" && printf "%s  %s\n" 15ba327923e217ff3da5bcb03944ba288f30112a176c16aa542bbfbaddf56e1f "$wbg_install" | sha256sum -c - && sh "$wbg_install" --update-only)
+```
+
+For daily Wobbegong-only updates around 04:00 local time, add `--auto-updates`
+after `--update-only` before the closing `)`. Use `--manual-updates` to
+turn off Wobbegong scheduling. The new timer replaces the old Wobbegong
+schedule and leaves independent system updates alone.
+[Limited setup, repair and unattended updates](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#update-only-wobbegong)
+use this newer installer. The original v0.1.5 download lacks
+`--update-only` and `--wobbegong-only`.
+
+The current Linux package is **0.1.5-1**. Run `wbg updates` to compare
+installed and running versions. Check the new timer directly with
+`systemctl status wobbegong-only-updates.timer`.
 
 If you installed from the former release repository, rerun the command for
 your install type once to switch your package feed to this repository.
 
-Choose automatic updates when you install. Ubuntu and Debian add the
-Wobbegong feed to `unattended-upgrades`. Arch and Manjaro schedule
+Setup without the Wobbegong-only option offers system-managed updates.
+If enabled, Ubuntu and Debian add the Wobbegong feed to
+`unattended-upgrades`. Arch and Manjaro schedule
 `pacman -Syu` at about 04:00 local time when enabled. That upgrades the
 **entire host**.
 Running Wobbegong processes use the new files on their next restart.
@@ -181,8 +200,8 @@ and the [portable desktop](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#of
 
 | OS or install type | Download | Install | Update |
 | --- | --- | --- | --- |
-| Ubuntu 24.04, Ubuntu 26.04 or Debian 13, x86-64 | Included in the command | [Desktop](#wobbegong), [headless](#headless-client) or [router](#router) | `sudo apt-get update && sudo apt-get install --only-upgrade wobbegong` |
-| Arch or Manjaro, x86-64 | Included in the command | [Desktop](#wobbegong), [headless](#headless-client) or [router](#router) | `sudo pacman -Syu` |
+| Ubuntu 24.04, Ubuntu 26.04 or Debian 13, x86-64 | Included in the command | [Desktop](#wobbegong), [headless](#headless-client) or [router](#router) | [Wobbegong only](#updates) or `sudo apt-get update && sudo apt-get install --only-upgrade wobbegong` |
+| Arch or Manjaro, x86-64 | Included in the command | [Desktop](#wobbegong), [headless](#headless-client) or [router](#router) | [Wobbegong only](#updates) or the full system upgrade `sudo pacman -Syu` |
 | Portable Linux, x86-64 | Included in the command | [Portable desktop](#portable-linux-desktop) | Close the app and repeat the [portable command](#portable-linux-desktop). |
 
 Ubuntu and Debian manual update.
@@ -191,13 +210,13 @@ Ubuntu and Debian manual update.
 sudo apt-get update && sudo apt-get install --only-upgrade wobbegong
 ```
 
-Arch and Manjaro manual update.
+Arch and Manjaro full system upgrade.
 
 ```sh
 sudo pacman -Syu
 ```
 
-Disable Wobbegong's automatic update setting on Ubuntu or Debian with
+To disable the older system-managed option on Ubuntu or Debian, use
 `sudo rm -f /etc/apt/apt.conf.d/52wobbegong-updates`. On Arch or Manjaro, run
 `sudo systemctl disable --now wobbegong-arch-updates.timer`.
 

@@ -12,11 +12,56 @@ package **`0.1.5-1`**, for x86-64 Ubuntu 24.04 and 26.04, Debian 13,
 Arch Linux and Manjaro. The earlier `0.1.4-1` and `0.1.4-2` packages were
 private candidates. The v0.1.3 installer does not recognize Ubuntu 26.04.
 
+## Update only Wobbegong
+
+For an existing APT or pacman installation, run this as your regular user.
+It refreshes only the signed Wobbegong repository and updates only the
+`wobbegong` package. It leaves your role and schedule unchanged. It won't
+open a vault or start or restart the desktop, headless client or router.
+
+```sh
+(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/bouldinnathan/Wobbegong/3af6d99431ad396084b0f38f404e172158637d32/packaging/wobbegong-secure-linux/install-release.sh -o "$wbg_install" && printf "%s  %s\n" 15ba327923e217ff3da5bcb03944ba288f30112a176c16aa542bbfbaddf56e1f "$wbg_install" | sha256sum -c - && sh "$wbg_install" --update-only)
+```
+
+This command checks a newer revision of the same Linux installer. The
+original v0.1.5 release download below is unchanged and lacks `--update-only`
+and `--wobbegong-only`. If a system dependency needs an upgrade, the limited
+operation stops. Update the operating system separately and retry.
+
+To change the command, edit the final `--update-only` before the closing `)`.
+
+| Goal | Use these final arguments |
+| --- | --- |
+| Update once without prompts, with existing `sudo -n` access | `--update-only --unattended` |
+| Update now and enable daily Wobbegong-only updates | `--update-only --auto-updates` |
+| Update now and disable Wobbegong scheduling | `--update-only --manual-updates` |
+| Install and set up a role | `--desktop --wobbegong-only`, `--headless --wobbegong-only` or `--router --wobbegong-only` |
+| Reinstall missing or damaged package files | `--repair --wobbegong-only` |
+
+Role setup keeps its normal launch and service behavior. On Arch and
+Manjaro, you can also enter `w` at the newer installer's system upgrade
+prompt. Replace `--accept-system-upgrade` with `--wobbegong-only` for
+unattended setup. For example, use `--router --wobbegong-only --unattended`.
+Keep portable and offline commands unchanged.
+
+Only opt in with `--auto-updates` if you want the system timer
+`wobbegong-only-updates.timer` to run daily around 04:00 local time.
+On both package managers it replaces the previous Wobbegong update
+policy, including Wobbegong's full-system Arch timer if enabled.
+Independent system timers can still update other software and Wobbegong.
+Check the timer and last run with
+`systemctl status wobbegong-only-updates.timer wobbegong-only-updates.service`.
+After updating, [restart when ready](#updates).
+
+If you still have the v0.1.5 uninstaller, run the command above with
+`--update-only --manual-updates` before uninstalling. This removes the
+new timer and service that the older uninstaller does not recognize.
+
 ## Save the installer for optional commands
 
-The one-line commands on the install page need no checkout. For options such
-as package repair, portable setup and update notices, save the same
-installer once as your regular user. This step only downloads and checks
+The one-line commands on the install page need no checkout. For the
+original package repair, portable setup and update notices, save the
+v0.1.5 installer once as your regular user. This step only downloads and checks
 the script. It leaves an existing folder alone.
 
 ```sh
@@ -77,9 +122,12 @@ the service and print its local URL without creating an account or printing
 a secret. [Pair it separately](#pair-a-headless-client). Use `--desktop`
 for a menu launcher without opening the app. Run `--repair` separately.
 
-**Arch and Manjaro stop unless you also pass `--accept-system-upgrade`.**
+**On Arch and Manjaro, the saved v0.1.5 installer requires
+`--accept-system-upgrade`.**
 This lets pacman trust Wobbegong’s publisher key system-wide and upgrade
 the whole host with `--noconfirm`. It does not enable daily upgrades.
+For a limited installation, use the
+[newer installer](#update-only-wobbegong) with `--wobbegong-only` instead.
 On all supported systems, update preferences stay unchanged unless you
 add `--manual-updates` or `--auto-updates`.
 
@@ -798,9 +846,11 @@ installed Wobbegong package. It reinstalls the same version or a newer one
 from the signed feed. It leaves vaults, router identity, roles and update
 choices alone. It cannot recover lost messages, keys or a damaged vault.
 
-On Arch and Manjaro, continuing allows a **full system upgrade** and trusts
+On Arch and Manjaro, the above command allows a **full system upgrade** and trusts
 the publisher key system-wide, even if the transaction later fails. Press
-Enter to cancel before either change. On Ubuntu and Debian, repair selects
+Enter to cancel before either change. To limit the repair, use
+[`--repair --wobbegong-only`](#update-only-wobbegong) with the newer installer.
+On Ubuntu and Debian, repair selects
 Wobbegong from its own feed and refuses package removals.
 
 **Interrupted Ubuntu or Debian update** — If dpkg reports an incomplete
@@ -1156,9 +1206,14 @@ recipient receipt confirms delivery.
 
 ## Updates
 
-Run `wbg updates` to check automatic updates, the last scheduled run when
-available, and installed and running versions. This command only reads
-status. A successful system update can leave an older process running.
+For a package-only update on any supported distribution, use
+[Update only Wobbegong](#update-only-wobbegong). The following system
+update options remain available.
+
+Run `wbg updates` to compare installed and running versions and check
+system-managed updates. The v0.1.5 CLI predates the package-only timer.
+Check that timer [directly](#update-only-wobbegong). A successful system
+update can leave an older process running.
 
 Ubuntu and Debian show separate
 results for refreshing package lists and installing updates. A schedule
@@ -1182,7 +1237,7 @@ An empty listing alone cannot tell you why the package is unavailable.
 Setup checks the installed revision before changing automatic update
 settings or starting a service.
 
-On Arch and Manjaro, rerunning the installer also requires
+On Arch and Manjaro, rerunning the original v0.1.5 installer also requires
 the same or a newer Wobbegong revision. If pacman cannot find a matching
 target, keep your installed version and check the feed before retrying.
 Setup verifies the installed package before enabling services or changing
@@ -1286,7 +1341,8 @@ even if the start command succeeded. A skipped service can be inactive.
 The installer can update an offline Ubuntu 24.04,
 Ubuntu 26.04 or Debian 13 machine. It must already have an older Wobbegong package from
 the official feed, the installed publisher key and all required dependencies.
-Arch and Manjaro need a full system update with `sudo pacman -Syu`.
+For Arch and Manjaro, use the online [Wobbegong-only update](#update-only-wobbegong)
+or a full system update with `sudo pacman -Syu`.
 
 Confirm the exact package version independently from the approved release.
 Use the same version in both commands. The public release example below

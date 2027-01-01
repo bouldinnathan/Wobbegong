@@ -124,8 +124,10 @@ bump `--package-release` so existing users receive the corrected packages
 through their package manager.
 
 Keep versioned installers immutable. Publish changes with the next version
-and generate the three system roles and the portable desktop command from
-the same `install-linux.sh` asset. The portable command pins the complete
+and generate the three system roles, the `--update-only` command and the
+portable desktop command from the same `install-linux.sh` asset. Check that
+`@UPDATE_ONLY@` in the release README template was replaced with the
+verified command. The portable command pins the complete
 package version including the revision. It requires the published package,
 detached signature and public key in the pacman feed. Publish the README
 only after the signed files are reachable.
@@ -134,7 +136,10 @@ Older one-paste commands must retain their original checksums.
 
 For an installer-only fix compatible with the current packages, publish
 the same `install-release.sh` from an immutable source commit. Pin that
-full commit and the script's SHA-256 digest in all three README commands.
+full commit and the script's SHA-256 digest in each affected command.
+The original v0.1.5 installer lacks the new package-only options. Keep
+its published release asset intact. Pin the newer source for native setup
+and package-only updates in the development README.
 Verify the downloaded bytes against the source. The installer already
 pins the public package key. Stable staging rejects a different signing key and
 copies the script unchanged into the next release.
@@ -410,7 +415,24 @@ then update the advisory. Do not clear a user's saved restriction.
 
 ## Manage updates
 
-The first install prompts for automatic updates. On Ubuntu and Debian the
+The [package-only command](PUBLIC_INSTALL.md#update-only-wobbegong) uses
+`--update-only` on installed APT and pacman systems. It leaves roles,
+vaults and running applications alone. It keeps the existing schedule
+unless given `--auto-updates` or `--manual-updates`.
+For limited role setup or repair, add `--wobbegong-only` to `--desktop`,
+`--headless`, `--router` or `--repair`. Both modes refresh and install from
+the signed Wobbegong repository alone and stop if system dependencies
+need upgrading. For unattended updates use `--update-only --unattended`.
+On Arch and Manjaro, limited unattended setup uses `--wobbegong-only` in
+place of `--accept-system-upgrade`. Portable and offline modes are unchanged.
+
+In limited mode, opting in to automatic updates replaces the old Wobbegong
+update policy with the daily `wobbegong-only-updates.timer` around 04:00
+local time on either package manager. Independent system timers remain
+unchanged. Use `--update-only --manual-updates` for a final package update
+and to turn off Wobbegong scheduling.
+
+The original system setup offers automatic updates. On Ubuntu and Debian the
 Wobbegong APT origin joins the host's allowed unattended-upgrade origins. On Arch
 and Manjaro the optional `wobbegong-arch-updates.timer` runs a full system upgrade at about
 04:00 local time. Existing desktop and service processes pick up the new
@@ -422,20 +444,20 @@ Ubuntu and Debian manual update.
 sudo apt-get update && sudo apt-get install --only-upgrade wobbegong
 ```
 
-Arch and Manjaro manual update.
+Arch and Manjaro full system upgrade.
 
 ```sh
 sudo pacman -Syu
 ```
 
-To disable Wobbegong's APT automatic update configuration, remove only its
+To disable the original APT automatic update configuration, remove only its
 configuration file.
 
 ```sh
 sudo rm -f /etc/apt/apt.conf.d/52wobbegong-updates
 ```
 
-To disable the scheduled pacman upgrades, turn off the timer.
+To disable Wobbegong's original full-system pacman upgrades, turn off the timer.
 
 ```sh
 sudo systemctl disable --now wobbegong-arch-updates.timer
