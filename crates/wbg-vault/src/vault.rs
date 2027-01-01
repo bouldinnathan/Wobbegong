@@ -6418,6 +6418,23 @@ impl VaultDb {
         Ok(matched != 0)
     }
 
+    /// Defer an unreadable packet without spending an attempt or delaying a replacement.
+    ///
+    /// # Errors
+    /// Returns an error if the retry time is out of range or the database write fails.
+    pub fn defer_unreadable_outbox(&self, entry: &OutboxEntry, until: u64) -> Result<()> {
+        self.lock_conn()?.execute(
+            "UPDATE outbox_journal SET next_retry_ms = MAX(next_retry_ms, ?1)
+             WHERE entry_id = ?2 AND packet_bytes = ?3",
+            params![
+                u64_to_sql(until, "next_retry_ms")?,
+                entry.entry_id,
+                entry.packet_bytes
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Atomically increments `attempts` by `1` and schedules `next_retry_ms` for `entry_id`.
     ///
     /// Returns the updated [`OutboxEntry`] if `entry_id` exists, or `Ok(None)` if absent.

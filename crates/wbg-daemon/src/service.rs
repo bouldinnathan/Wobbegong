@@ -157,6 +157,7 @@ const CONTACT_INVITE_REVOCATION: &[u8] = b"wbg.contact-invite.revoked.v1";
 const INVITE_REVOCATION_RELAY_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_LOCKED_INBOUND_BUFFER: usize = 256;
 const OUTBOX_DM_ACK_RETRY_MS: u64 = 1_200;
+const OUTBOX_UNREADABLE_RETRY_MS: u64 = 60 * 60 * 1_000;
 const MANUAL_DM_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_ACTIVE_OUTBOX_TARGETS: usize = 4;
 const WATCH_SYNC_LIFETIME_MS: u64 = 15_000;
@@ -5159,8 +5160,14 @@ impl DaemonCore {
         }
         let mut response = json!({ "messages": messages, "next_before": next_before });
         for (index, pending) in messages.iter().enumerate() {
-            if self.retry_held(&rt.vault, &format!("dm:{}", pending.message_id))? {
+            if pending.retry.is_some()
+                && let Some(hold) =
+                    self.retry_hold(&rt.vault, &format!("dm:{}", pending.message_id))?
+            {
                 response["messages"][index]["retry_held"] = json!(true);
+                if matches!(hold, DaemonError::UnreadableRetry) {
+                    response["messages"][index]["retry_unreadable"] = json!(true);
+                }
             }
             if pending.receipt_state == ReceiptState::AcceptedByCarrier
                 && rt.vault.dm_storage_acknowledged(&pending.message_id)?
@@ -5504,12 +5511,19 @@ impl DaemonCore {
         Ok(Some(self.dm_view(&rt.vault, &record)?))
     }
 
-    fn retry_held(&self, vault: &VaultDb, entry_id: &str) -> Result<bool> {
-        Ok(self.network.relay_only()
-            && vault.get_outbox_entry(entry_id)?.is_some_and(|entry| {
-                !decode_cbor_slice::<OutboxJournalTask>(&entry.packet_bytes)
-                    .is_ok_and(|task| task.permits_router_only())
-            }))
+    fn retry_hold(&self, vault: &VaultDb, entry_id: &str) -> Result<Option<DaemonError>> {
+        let Some(entry) = vault.get_outbox_entry(entry_id)? else {
+            return Ok(None);
+        };
+        Ok(
+            match decode_cbor_slice::<OutboxJournalTask>(&entry.packet_bytes) {
+                Err(_) => Some(DaemonError::UnreadableRetry),
+                Ok(task) if self.network.relay_only() && !task.permits_router_only() => {
+                    Some(DaemonError::RouterOnlyHold)
+                }
+                Ok(_) => None,
+            },
+        )
     }
 
     pub(crate) async fn request_dm_retry(&self, message_id: &str) -> Result<bool> {
@@ -5531,8 +5545,8 @@ impl DaemonCore {
             return Ok(false);
         }
 
-        if self.retry_held(&rt.vault, &entry_id)? {
-            return Err(DaemonError::RouterOnlyHold);
+        if let Some(hold) = self.retry_hold(&rt.vault, &entry_id)? {
+            return Err(hold);
         }
         let mut last_retry = self.last_manual_dm_retry.lock().await;
         if last_retry.is_some_and(|last| last.elapsed() < MANUAL_DM_RETRY_INTERVAL) {
@@ -6775,7 +6789,11 @@ impl DaemonCore {
                 continue;
             }
             let Ok(task) = decode_cbor_slice::<OutboxJournalTask>(&entry.packet_bytes) else {
-                let _ = vault_arc.ack_outbox_entry(entry_id);
+                // A later version may understand the original packet. No send took place.
+                vault_arc.defer_unreadable_outbox(
+                    &entry,
+                    now_ms.saturating_add(OUTBOX_UNREADABLE_RETRY_MS),
+                )?;
                 continue;
             };
             if self.network.relay_only() && !task.permits_router_only() {
@@ -8223,8 +8241,11 @@ impl DaemonCore {
 
     fn dm_view(&self, vault: &VaultDb, rec: &MessageRecord) -> Result<MessageView> {
         let mut view = Self::build_message_view(vault, rec)?;
-        if view.retry_pending == Some(true) {
-            view.retry_held = self.retry_held(vault, &format!("dm:{}", rec.message_id))?;
+        if view.retry_pending == Some(true)
+            && let Some(hold) = self.retry_hold(vault, &format!("dm:{}", rec.message_id))?
+        {
+            view.retry_held = true;
+            view.retry_unreadable = matches!(hold, DaemonError::UnreadableRetry);
         }
         Ok(view)
     }
@@ -8286,6 +8307,7 @@ impl DaemonCore {
                 .to_string(),
             retry_pending,
             retry_held: false,
+            retry_unreadable: false,
             sent_from_linked_device: vault.sent_from_linked_device(rec)?,
             // Match linked history for both ordinary and linked texts. The desktop
             // already has the ID. It only needs a short prefix for display ties.

@@ -32,6 +32,10 @@ pub enum DaemonError {
     #[error("Router only paused this retry to protect your previous address.")]
     RouterOnlyHold,
 
+    /// The queued packet must be retained for a compatible version.
+    #[error("This version cannot read the saved retry packet.")]
+    UnreadableRetry,
+
     /// This vault's owner blocked direct communication with an existing contact.
     #[error("Unblock DMs for this contact before sending or calling.")]
     DmContactBlocked,
@@ -306,6 +310,7 @@ impl DaemonError {
             Self::RelayTunnelRequired => (409, "Conflict", "relay_tunnel_required"),
             Self::InviteRouteIncompatible => (409, "Conflict", "invite_route_incompatible"),
             Self::RouterOnlyHold => (409, "Conflict", "router_only_hold"),
+            Self::UnreadableRetry => (409, "Conflict", "unreadable_retry"),
             Self::DmContactBlocked => (403, "Forbidden", "dm_contact_blocked"),
             Self::AttachmentAudienceMismatch => (403, "Forbidden", "attachment_audience_mismatch"),
             Self::SpaceMembershipUnavailable => (409, "Conflict", "space_membership_unavailable"),

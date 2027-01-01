@@ -261,12 +261,15 @@
     return receipt;
   }
 
-  function receiptDetails(receipt, retryUnavailable, held = false) {
+  const unreadableRetryHint = "This version can’t read the saved retry copy. It’s still on this device. Check for a Wobbegong update.";
+
+  function receiptDetails(receipt, retryUnavailable, message) {
     const stage = RECEIPT_STAGES[receipt] || RECEIPT_STAGES.QueuedLocal;
-    if (held) {
+    if (message?.retry_held) {
       return {
         label: stage.label + " · Retry paused",
-        hint: "This encrypted copy may contain an earlier IP address. Router only keeps it here. Switching back to your previous mode and restarting allows retries and may share that address.",
+        hint: message.retry_unreadable ? unreadableRetryHint :
+          "This encrypted copy may contain an earlier IP address. Router only keeps it here. Switching back to your previous mode and restarting allows retries and may share that address.",
       };
     }
     if (!retryUnavailable) return stage;
@@ -774,6 +777,8 @@
         message = "This attachment belongs to another conversation. Choose Share to another DM to send a separately encrypted copy.";
       } else if (detail === "router_only_hold") {
         message = "Router only paused this retry to protect your previous IP address.";
+      } else if (detail === "unreadable_retry") {
+        message = unreadableRetryHint;
       } else if (detail === "relay_tunnel_required") {
         message = routerConnectionHelp();
       } else if (detail === "invite_route_incompatible") {
@@ -1113,6 +1118,7 @@
       receipt_state: normalizeReceiptState(raw.receipt_state),
       retry_pending: typeof raw.retry_pending === "boolean" ? raw.retry_pending : null,
       retry_held: raw.retry_held === true,
+      retry_unreadable: raw.retry_unreadable === true,
       sent_from_linked_device: !deleted && scopeKind === "dm" && raw.sent_from_linked_device === true,
       dm_tie_order: scopeKind === "dm" && typeof raw.dm_tie_order === "string" &&
         /^[0-9a-f]{16}$/.test(raw.dm_tie_order) ? raw.dm_tie_order : null,
@@ -27511,7 +27517,7 @@
     row.appendChild(bindRecipientLabel(heading, message.contact_id, () => {
       heading.textContent = recipientName(message.contact_id) + " · " + sent;
     }));
-    const stage = receiptDetails(receipt, !message.retry, message.retry_held);
+    const stage = receiptDetails(receipt, !message.retry, message);
     const blocked = dmBlocked(message.contact_id);
     row.appendChild(makeEl("span", "receipt-badge receipt-" + receipt, stage.label));
     row.appendChild(makeEl("p", "muted-note", stage.hint +
@@ -27566,7 +27572,7 @@
       }
     } catch (err) {
       if (isCurrent()) {
-        if (["relay_tunnel_required", "router_only_hold", "dm_contact_blocked"].includes(err.code)) showToast(err.message, "error");
+        if (["relay_tunnel_required", "router_only_hold", "unreadable_retry", "dm_contact_blocked"].includes(err.code)) showToast(err.message, "error");
         else showToast(err.status === 409 ? "A delivery retry was just requested." : "Could not request a delivery retry.", "info");
       }
     } finally {
@@ -27898,7 +27904,7 @@
   function setDmReceiptBadge(badge, msg) {
     const unconfirmed = msg.sender_id === state.account?.account_id &&
       RECEIPT_RANK[msg.receipt_state] < RECEIPT_RANK.DeliveredToRecipient;
-    const stage = receiptDetails(msg.receipt_state, unconfirmed && msg.retry_pending === false, unconfirmed && msg.retry_held);
+    const stage = receiptDetails(msg.receipt_state, unconfirmed && msg.retry_pending === false, unconfirmed && msg);
     badge.className = "receipt-badge receipt-" + msg.receipt_state;
     badge.textContent = stage.label;
     badge.title = stage.hint;

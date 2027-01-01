@@ -948,9 +948,12 @@ pub struct MessageView {
     /// Whether an unconfirmed DM still has an encrypted retry queued locally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_pending: Option<bool>,
-    /// Router only cannot safely retry this already sealed envelope.
+    /// This version cannot retry the saved envelope in the current mode.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retry_held: bool,
+    /// The retry is held because the saved packet could not be decoded.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retry_unreadable: bool,
     /// The original account accepted this outgoing DM from a linked device.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sent_from_linked_device: bool,

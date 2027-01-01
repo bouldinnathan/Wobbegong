@@ -2910,6 +2910,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unreadable_packet_survives_reopen_without_stalling_the_next_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = DaemonHandle::spawn(client(dir.path())).await.unwrap();
+        create(&node, "Alice").await;
+        let core = &node.core;
+        let vault = core.unlocked.lock().await.as_ref().unwrap().vault.clone();
+        let mut next = core
+            .route_push_outbox_entry(
+                "next".into(),
+                Some("peer".into()),
+                None,
+                AppMessage::InviteHandshake {
+                    record_id: [1; 32],
+                    payload: vec![1],
+                },
+                0,
+            )
+            .unwrap();
+        // Only the explicit rebind pass below may select these rows.
+        next.next_retry_ms += 60_000;
+        let bad = wbg_vault::OutboxEntry {
+            entry_id: "dm:unreadable".into(),
+            packet_bytes: vec![0xff],
+            ..next.clone()
+        };
+        vault.enqueue_outbox(&bad).unwrap();
+        vault.enqueue_outbox(&next).unwrap();
+        core.flush_outbox(crate::service::OutboxPass::Rebind)
+            .await
+            .unwrap();
+        assert!(vault.get_outbox_entry("next").unwrap().unwrap().attempts > 0);
+        drop(vault);
+        core.lock_account().await;
+        core.unlock_account(crate::PassphraseRequest {
+            passphrase: "local fixture only".into(),
+        })
+        .await
+        .unwrap();
+        let vault = core.unlocked.lock().await.as_ref().unwrap().vault.clone();
+        let held = vault.get_outbox_entry(&bad.entry_id).unwrap().unwrap();
+        assert_eq!(held.packet_bytes, bad.packet_bytes);
+        assert_eq!(held.attempts, bad.attempts);
+        assert!(held.next_retry_ms > bad.next_retry_ms);
+        assert!(matches!(
+            core.retry_hold(&vault, &bad.entry_id).unwrap(),
+            Some(DaemonError::UnreadableRetry)
+        ));
+        next.entry_id.clone_from(&bad.entry_id);
+        vault.enqueue_outbox(&next).unwrap();
+        vault
+            .defer_unreadable_outbox(&bad, held.next_retry_ms)
+            .unwrap();
+        assert_eq!(vault.get_outbox_entry(&next.entry_id).unwrap(), Some(next));
+        drop(vault);
+        node.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn preferences_survive_restart_and_strict_refuses_single_relay_fallback() {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = client(dir.path());
