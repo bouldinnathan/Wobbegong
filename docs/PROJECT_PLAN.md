@@ -529,6 +529,14 @@ Run `./watch-coverage --list UPDATES`. REL-24 tracks getting the changes
 to existing installations. The new package requests the first restart,
 even when the old process is v0.1.8.
 
+**Linux self-update check passed on 2 January 2027.** In isolated Arch
+and Ubuntu 24.04 environments, the [f050b03 build](https://github.com/bouldinnathan/Wobbegong/commit/f050b033f97c203761ade3080f6492a4866cc68e)
+installed test revision `0.1.9-2` over `0.1.9-1` without a prompt.
+Pacman ran on the quarter hour. APT caught up after a missed check.
+Both kept Automatic enabled and scheduled the next quarter hour. The
+checks used local feeds signed with a disposable key and systemd user
+timers running the package commands. No public package was published.
+
 - [x] REL-25 Enable silent 15-minute Wobbegong-only updates on new and existing Linux desktop, router and headless packages.
   Direct APT and pacman upgrades and the installer reset managed choices
   including disabled timers to Automatic. Preserve customized units and
@@ -539,7 +547,7 @@ even when the old process is v0.1.8.
   Check the signed upgrade on both package managers during REL-24.
 - [x] REL-28 Lock and restart running Linux desktops after a verified package change, including the first upgrade from v0.1.8.
   Preserve saved account data and offline mode. Leave the current build
-  running on repeat checks. The owner chose a full restart even during calls.
+  running on repeat checks. Restart even during calls.
   Unsent drafts can be lost and interrupted transfers may need retrying.
 - [ ] REL-29 Check signed Windows and Linux ARM64 release notices every 15 minutes.
 - [ ] REL-30 Announce updates through the Home Assistant and container hosts.

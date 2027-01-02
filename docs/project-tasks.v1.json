@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2027-01-02T14:20:51Z",
+  "updated_at": "2027-01-02T14:35:25Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Linux upgrades now queue a full restart for replaced desktops, routers and headless clients without waiting for idle. An isolated v0.1.8 desktop with an unlocked test vault reopened locked on v0.1.9. The same account unlocked and a repeat check left it running. Package and window launchers were simulated. REL-24 covers signed delivery. Old machines without an updater need one initial upgrade."
+      "note": "Linux self-update passed on f050b03. Isolated pacman and APT upgraded 0.1.9-1 to 0.1.9-2 from signed test feeds at a quarter hour and on missed-run catch-up. No prompts. A separate v0.1.8 test restarted the desktop, router and unlocked headless client on v0.1.9 with a simulated service manager. The original desktop account reopened after unlock. REL-24 tracks publication. An old installation with no updater needs the first upgrade."
     },
     {
       "id": "B-02",
