@@ -2794,8 +2794,22 @@ async fn strict_shared_router_diagnosis_requires_an_actual_pending_dm() {
         b.get(&format!("{return_path}/messages")).await.1["messages"],
         json!([])
     );
+    let ingress = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("ingress"), true))
+        .await
+        .unwrap();
+    ingress.overlay().connect_relay(&pin).await.unwrap();
+    for api in [&b, &a] {
+        let extra = json!({"peer_spec": ingress.peer_spec()});
+        assert_eq!(api.post("/api/v1/peers/add-relay", extra).await.0, 200);
+    }
+    wait_for_trial_receipt(&a, &path, &held, "DeliveredToRecipient").await;
+    for api in [&a, &b] {
+        assert_eq!(api.get("/api/v1/network").await.1["active_strict"], true);
+    }
+    assert_eq!(diag().await["pending_dms"], 0);
     alice.shutdown().await;
     bob.shutdown().await;
+    ingress.shutdown().await;
     hub.shutdown().await;
 }
 
@@ -2964,6 +2978,41 @@ async fn shared_routers_retry_a_stored_dm_when_only_the_recipient_moves() {
 
 #[cfg(not(feature = "experimental-remote"))]
 #[tokio::test]
+async fn three_routers_prefer_a_forwarded_backup_before_a_direct_primary() {
+    let tmp = TempDir::new().unwrap();
+    let router = async |name: &str| {
+        DaemonHandle::spawn(fast_daemon_config(&tmp.path().join(name), true))
+            .await
+            .unwrap()
+    };
+    let primary = router("A").await;
+    let standby = router("B").await;
+    let ingress = router("C").await;
+    let pin = primary.peer_spec();
+    let (alice, a) = pinned_dm_client(&tmp.path().join("alice"), "Alice", &pin).await;
+    let (bob, b) = pinned_dm_client(&tmp.path().join("bob"), "Bob", &pin).await;
+    for (api, node) in [(&a, &standby), (&b, &standby), (&a, &ingress)] {
+        let extra = json!({"peer_spec": node.peer_spec()});
+        assert_eq!(api.post("/api/v1/peers/add-relay", extra).await.0, 200);
+    }
+    let [ab, _] = verified_trial_paths(&a, &b).await;
+    // Only C can forward to B. Both primary routes still point to A.
+    ingress
+        .overlay()
+        .connect_relay(&standby.peer_spec())
+        .await
+        .unwrap();
+    let prior = ingress.overlay().router_traffic().forwarded;
+    let sent = send_trial_dm(&a, &ab, "Use C to reach B").await;
+    assert_eq!(ingress.overlay().router_traffic().forwarded, prior + 1);
+    wait_for_trial_receipt(&a, &ab, &sent, "DeliveredToRecipient").await;
+    for node in [alice, bob, ingress, primary, standby] {
+        node.shutdown().await;
+    }
+}
+
+#[cfg(not(feature = "experimental-remote"))]
+#[tokio::test]
 async fn four_routers_use_separate_paths_to_the_two_mailboxes() {
     offline_dm_copies(true).await;
 }
@@ -3057,6 +3106,15 @@ async fn offline_dm_copies(two_hops: bool) {
     );
     assert!(primary.overlay().relay_peers().await.is_empty());
     assert!(standby.overlay().relay_peers().await.is_empty());
+    // Collect the other encrypted copy after B already confirmed delivery.
+    let collected = primary.overlay().router_traffic().mailbox_collected;
+    let reconnect = json!({"peer_spec": primary.peer_spec()});
+    assert_eq!(b.post("/api/v1/peers/add-relay", reconnect).await.0, 200);
+    wait_until(Duration::from_secs(3), || async {
+        primary.overlay().router_traffic().mailbox_collected > collected
+            && pending().await == (0, 0)
+    })
+    .await;
     let (_, history) = b.get(&format!("{ba}/messages")).await;
     let messages = history["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 1);

@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2027-01-02T10:17:32Z",
+  "updated_at": "2027-01-02T10:33:43Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Linux 0.1.8-1 published. The v0.1.9 preview recovered from silent DM and receipt loss, stored encrypted copies through separate four-router paths, and kept strict-mode holds. A compatible helper fetched a public silent MP4. Video drafts, updates and screen cleanup passed focused checks. See ./watch-coverage --list V019. Remaining work includes replica expiry, mixed versions, phone linking, 24-hour delivery, Windows and Supervisor."
+      "note": "Linux 0.1.8-1 published. The v0.1.9 preview recovered DMs across one to four routers, collected offline duplicates, preserved strict mode and upgraded a sender with a pending DM. Both browsers synced a shared DM copy without refetching it. The Linux desktop also fetched a public silent MP4. See ./watch-coverage --list V019. Remaining work includes larger networks, physical devices, Windows and Supervisor."
     },
     {
       "id": "B-02",

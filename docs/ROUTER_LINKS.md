@@ -613,6 +613,23 @@ primary and adds the new router after the existing saved choices. If
 there is no working primary, an available router takes that role.
 The **Home relay** setting stays the same.
 
+**Use two independent routers in the v0.1.9 preview**
+
+1. On **both desktops**, connect to the same two trusted Wobbegong
+   routers. Each person can use the address that works from their own
+   network. Compare fingerprints with the operators.
+2. Open **Mesh → Network diagnostics** on each desktop. Check for two
+   connected routers. Verify the contact's safety code with each other.
+3. Send a DM. If one router drops it, leave the message pending. The
+   client retries through the other shared router. **Delivered** means
+   the recipient's device confirmed it. An offline copy can wait on both
+   routers until the recipient reconnects.
+
+In default mode the routers need no link to each other for this setup.
+Strict mode still needs a permitted path through at least two routers.
+A file uses separate storage. To play a shared video, both people need
+access to a router holding the encrypted file, or their own saved copy.
+
 To do this from a private terminal on the client, run the command below.
 Enter a hostname or IP address at the prompt. Add the port if it differs
 from TCP 19410. For a service with an explicitly selected vault, put

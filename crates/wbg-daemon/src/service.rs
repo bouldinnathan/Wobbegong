@@ -2930,6 +2930,28 @@ impl DaemonCore {
                     .and_then(|addr| available.iter().find(|hop| hop.addr == addr))
             })
             .or_else(|| available.first());
+        // A standby rebind must not rotate a working primary's route ID.
+        if rebind
+            && preferred.is_none()
+            && let Some(hop) = next
+            && primary.as_ref() == Some(&hop.addr)
+        {
+            let registered = self.unlocked.lock().await.as_ref().and_then(|rt| {
+                let route = &rt.private_route;
+                (route.hops.first() == Some(hop)
+                    && route.target_pk == self.overlay.hop_public_key()
+                    && crate::dm_route::is_relay_tunnel_route(
+                        route,
+                        self.config.allows_remote_overlay(),
+                    ))
+                .then_some(route.route_id)
+            });
+            if let Some(id) = registered
+                && self.overlay.has_local_route_id(&id).await
+            {
+                return Ok(false);
+            }
+        }
         self.update_primary_relay(&mut primary, next, rebind).await
     }
 
@@ -3125,18 +3147,25 @@ impl DaemonCore {
         let offset = attempt as usize % paths.len();
         paths.rotate_left(offset);
         let mut result = None;
-        // Use at most two entries per pass. An offline copy and a receipt
-        // both need a second path, whereas a live DM waits for confirmation.
-        for path in paths.iter().take(2) {
+        // Check both entries before a direct fallback. After an unconfirmed
+        // send the retry must be able to bypass a silent forwarding path.
+        let prefer_forwarding = live.len() > 2 && attempt == 0;
+        let mut sent_to = [false; 2];
+        for round in 0..if prefer_forwarding { 4 } else { 2 } {
+            let index = round % 2;
+            if sent_to[index] {
+                continue;
+            }
+            let path = &paths[index];
             let key = path.hops[0].hop_pk;
-            let ingress = if live.len() <= 2 {
+            let ingress = if live.len() <= 2 || round >= 2 {
                 Ingress::Independent
-            } else if let Some(pair) = separate
-                && let Some(index) = entries.iter().position(|k| *k == key)
-            {
-                Ingress::Prefer(pair[index])
             } else {
-                Ingress::Normal
+                Ingress::Forward {
+                    preferred: separate
+                        .and_then(|pair| entries.iter().position(|k| *k == key).map(|i| pair[i])),
+                    required: prefer_forwarding,
+                }
             };
             if let Some(id) = msg_id {
                 // A mailbox proof only suppresses repeated stores briefly.
@@ -3166,6 +3195,7 @@ impl DaemonCore {
             let sent = self
                 .send_via_entry(path, &message, recipient, entry_id, attempt, ingress)
                 .await;
+            sent_to[index] = sent.is_ok();
             match sent {
                 Ok(true) => {
                     if let Some(id) = msg_id {
@@ -3257,7 +3287,11 @@ impl DaemonCore {
             let offset = attempt as usize % distinct_safety_hops.len();
             distinct_safety_hops.rotate_left(offset);
         }
-        if let Ingress::Prefer(key) = ingress {
+        if let Ingress::Forward {
+            preferred: Some(key),
+            ..
+        } = ingress
+        {
             distinct_safety_hops.sort_by_key(|hop| hop.hop_pk != key);
         }
         distinct_safety_hops.truncate(MAX_SAFETY_RELAY_CHECKS);
@@ -3313,7 +3347,9 @@ impl DaemonCore {
             return Ok(stored);
         }
 
-        if matches!(message, AppMessage::DmRouteUpdate { .. }) {
+        if matches!(ingress, Ingress::Forward { required: true, .. })
+            || matches!(message, AppMessage::DmRouteUpdate { .. })
+        {
             // Never contact a new endpoint or fall back to a direct route
             // just to advertise contact metadata.
             return Err(DaemonError::RemoteTransportDisabled);
@@ -9160,6 +9196,26 @@ async fn pinned_standby_returns_without_interrupting_the_other_router() {
         .unwrap();
     };
     wait_for_both().await;
+    core.reconcile_primary_relay(Some(&first.listen_addr_string()), true)
+        .await
+        .unwrap();
+    core.create_account(CreateAccountRequest {
+        alias: "Sender".into(),
+        passphrase: "standby-rebind-fixture".into(),
+        home_domain: None,
+    })
+    .await
+    .unwrap();
+    let route = async || {
+        core.unlocked
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .private_route
+            .clone()
+    };
+    let initial = route().await;
     let handshakes = first.overlay().bootstrap_handshakes();
     core.overlay
         .set_excluded_keys(vec![second.overlay().hop_public_key()])
@@ -9170,6 +9226,9 @@ async fn pinned_standby_returns_without_interrupting_the_other_router() {
     assert_eq!(live[0].hop_pk, first.overlay().hop_public_key());
     core.overlay.set_excluded_keys(Vec::new()).await;
     wait_for_both().await;
+    core.handle_tunnel_rebind(core.overlay.tunnel_bind_epoch())
+        .await;
+    assert_eq!(route().await, initial);
     assert_eq!(first.overlay().bootstrap_handshakes(), handshakes);
     client.shutdown().await;
     second.shutdown().await;

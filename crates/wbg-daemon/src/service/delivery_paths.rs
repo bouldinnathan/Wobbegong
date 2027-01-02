@@ -7,7 +7,10 @@ type Router = [u8; 32];
 pub(super) enum Ingress {
     Normal,
     Independent,
-    Prefer(Router),
+    Forward {
+        preferred: Option<Router>,
+        required: bool,
+    },
 }
 const WINDOW: Duration = Duration::from_secs(600);
 const LIMIT: usize = 256;
