@@ -32,6 +32,19 @@ struct RouteAnnouncement {
     signature: Vec<u8>,
     #[serde(default)]
     validity: Option<RouteValidity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    alternates: Option<AlternateRelays>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct AlternateRelays {
+    keys: Vec<[u8; 32]>,
+    signature: Vec<u8>,
+}
+
+struct VerifiedRoutes {
+    primary: PrivateRoute,
+    alternates: Vec<[u8; 32]>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -47,6 +60,18 @@ fn validity_input(signature: &[u8], expires_ms: u64) -> Vec<u8> {
         b"wbg.v1.dm-route.valid-until\0".as_slice(),
         signature,
         &expires_ms.to_be_bytes(),
+    ]
+    .concat()
+}
+
+// Sign the ordered fallback keys separately so existing clients can still
+// verify the primary. Endpoints always come from the sender's own pins.
+fn alternates_input(signature: &[u8], expires_ms: u64, keys: &[[u8; 32]]) -> Vec<u8> {
+    [
+        b"wbg.v1.dm-route.alternates\0".as_slice(),
+        signature,
+        &expires_ms.to_be_bytes(),
+        keys.as_flattened(),
     ]
     .concat()
 }
@@ -96,6 +121,7 @@ fn seal_route(
     author: &IdentityKeyPair,
     seq: u64,
     route_bytes: Vec<u8>,
+    keys: &[[u8; 32]],
 ) -> Result<SignedSubkey> {
     let signature = author
         .sign(&signature_input(cap, seq, &route_bytes))
@@ -108,6 +134,12 @@ fn seal_route(
             .to_vec(),
     };
     let plaintext = Zeroizing::new(encode_cbor_vec(&RouteAnnouncement {
+        alternates: (!keys.is_empty()).then(|| AlternateRelays {
+            keys: keys.to_vec(),
+            signature: author
+                .sign(&alternates_input(&signature, expires_ms, keys))
+                .to_vec(),
+        }),
         route_bytes,
         signature,
         validity: Some(validity),
@@ -122,7 +154,7 @@ fn open_route(
     entry: &SignedSubkey,
     allow_remote: bool,
 ) -> Option<PrivateRoute> {
-    open_route_at(cap, author, entry, allow_remote, unix_ms(), false)
+    Some(open_route_at(cap, author, entry, allow_remote, unix_ms(), false)?.primary)
 }
 
 fn open_route_at(
@@ -132,7 +164,7 @@ fn open_route_at(
     allow_remote: bool,
     now: u64,
     require_expiry: bool,
-) -> Option<PrivateRoute> {
+) -> Option<VerifiedRoutes> {
     if entry.subkey != ROUTE_SLOT {
         return None;
     }
@@ -161,8 +193,33 @@ fn open_route_at(
             announced.signature.as_slice().try_into().ok()?,
         )
         .ok()?;
-    let route = PrivateRoute::from_bytes(&announced.route_bytes).ok()?;
-    is_relay_tunnel_route(&route, allow_remote).then_some(route)
+    let primary = PrivateRoute::from_bytes(&announced.route_bytes).ok()?;
+    if !is_relay_tunnel_route(&primary, allow_remote) {
+        return None;
+    }
+    let alternates = if let Some(extra) = announced.alternates {
+        let expires = announced.validity?.expires_ms;
+        if !(1..ROUTE_RELAY_LIMIT).contains(&extra.keys.len())
+            || extra.keys.iter().enumerate().any(|(i, key)| {
+                primary.hops.iter().any(|hop| hop.hop_pk == *key) || extra.keys[..i].contains(key)
+            })
+        {
+            return None;
+        }
+        author
+            .verify_message(
+                &alternates_input(&announced.signature, expires, &extra.keys),
+                extra.signature.as_slice().try_into().ok()?,
+            )
+            .ok()?;
+        extra.keys
+    } else {
+        Vec::new()
+    };
+    Some(VerifiedRoutes {
+        primary,
+        alternates,
+    })
 }
 
 pub(crate) fn is_relay_tunnel_route(route: &PrivateRoute, allow_remote: bool) -> bool {
@@ -181,11 +238,11 @@ pub(crate) fn is_relay_tunnel_route(route: &PrivateRoute, allow_remote: bool) ->
         && terminal.addr == format_tunnel_addr(&route.target_pk)
 }
 
-fn cached_verified_dm_route(
+fn cached_verified_dm_routes(
     rt: &UnlockedRuntime,
     peer_id: &str,
     allow_remote: bool,
-) -> Option<PrivateRoute> {
+) -> Option<VerifiedRoutes> {
     let contact = rt.vault.get_contact(peer_id).ok()??;
     let peer = verified_descriptor(&contact)?;
     let (seq, bytes) = rt.vault.verified_dm_route(peer_id).ok()??;
@@ -197,7 +254,7 @@ fn cached_verified_dm_route(
     // A legacy record has no lifetime. Only a fresh directory lookup may use
     // one, never an old local cache in preference to the contact's own route.
     open_route_at(&cap, &peer, &entry, allow_remote, unix_ms(), true)
-        .filter(|route| rt.check_mesh_route(peer_id, route).is_ok())
+        .filter(|routes| rt.check_mesh_route(peer_id, &routes.primary).is_ok())
 }
 
 fn update_destination(
@@ -206,7 +263,8 @@ fn update_destination(
     allow_remote: bool,
 ) -> Option<PrivateRoute> {
     let local = rt.private_route.hops.first()?;
-    cached_verified_dm_route(rt, &contact.contact_id, allow_remote)
+    cached_verified_dm_routes(rt, &contact.contact_id, allow_remote)
+        .map(|routes| routes.primary)
         .or_else(|| PrivateRoute::from_bytes(&contact.route_blob).ok())
         .filter(|route| rt.check_mesh_route(&contact.contact_id, route).is_ok())
         .filter(|route| {
@@ -234,7 +292,7 @@ fn current_update_destination(
     let (cap, _) = route_keys(&rt.identity, &peer, rt.account_id, peer.account_id()).ok()?;
     let entry = SignedSubkey::from_cbor_bytes(signed_record).ok()?;
     let advertised = open_route_at(&cap, &rt.descriptor, &entry, allow_remote, unix_ms(), true)?;
-    if advertised != rt.private_route {
+    if advertised.primary != rt.private_route {
         return None;
     }
     update_destination(rt, contact, allow_remote)
@@ -271,11 +329,65 @@ impl PublishedRoute {
 }
 
 impl DaemonCore {
+    pub(crate) async fn live_dm_relay_keys(&self, relays: &[RouteHop]) -> Vec<[u8; 32]> {
+        if !self.dm_alternates_allowed() {
+            return Vec::new();
+        }
+        let Ok(pins) = crate::config::read_saved_relays(&self.config.data_dir) else {
+            return Vec::new();
+        };
+        let mut keys = Vec::new();
+        for relay in relays {
+            if !keys.contains(&relay.hop_pk)
+                && self.is_explicitly_pinned_remote_relay(&relay.to_peer_spec(), &pins)
+                && self.overlay.has_live_relay_tunnel(relay).await
+            {
+                keys.push(relay.hop_pk);
+            }
+        }
+        keys
+    }
+
+    pub(crate) async fn verified_dm_alternates(
+        &self,
+        vault: &VaultDb,
+        peer_id: &str,
+        dest: &PrivateRoute,
+    ) -> Vec<[u8; 32]> {
+        if !self.dm_alternates_allowed() {
+            return Vec::new();
+        }
+        let guard = self.unlocked.lock().await;
+        guard
+            .as_ref()
+            .filter(|rt| {
+                std::ptr::eq(rt.vault.as_ref(), vault) && rt.ensure_dm_allowed(peer_id).is_ok()
+            })
+            .and_then(|rt| {
+                cached_verified_dm_routes(rt, peer_id, self.config.allows_remote_overlay())
+            })
+            .filter(|routes| routes.primary == *dest)
+            .map(|routes| routes.alternates)
+            .unwrap_or_default()
+    }
+
+    async fn reachable_dm_routes(&self, relays: &[RouteHop], routes: &VerifiedRoutes) -> bool {
+        relays.contains(&routes.primary.hops[0])
+            || (!routes.alternates.is_empty()
+                && self
+                    .live_dm_relay_keys(relays)
+                    .await
+                    .iter()
+                    .any(|key| routes.alternates.contains(key)))
+            || self.reachable_dm_entry(relays, &routes.primary).await
+    }
+
     pub(crate) async fn publish_verified_dm_routes(&self, peer_id: Option<&str>) -> Result<()> {
         let mut relays = self.client_routers().await;
         if relays.is_empty() {
             return Ok(());
         }
+        let mut alternates = self.live_dm_relay_keys(&relays).await;
         let (updates, session) = {
             let guard = self.unlocked.lock().await;
             let Some(rt) = guard.as_ref() else {
@@ -290,6 +402,8 @@ impl DaemonCore {
             }
             relays.sort_by_key(|relay| relay != first_hop);
             relays.truncate(ROUTE_RELAY_LIMIT);
+            alternates.retain(|key| *key != first_hop.hop_pk && *key != rt.private_route.target_pk);
+            alternates.truncate(ROUTE_RELAY_LIMIT - 1);
             let contacts = match peer_id {
                 Some(id) => rt.vault.get_contact(id)?.into_iter().collect(),
                 None => rt.vault.list_contacts()?,
@@ -311,7 +425,14 @@ impl DaemonCore {
                     continue;
                 };
                 let seq = rt.vault.next_local_seq()?;
-                let entry = seal_route(&cap, &writer, &rt.identity, seq, route_bytes.clone())?;
+                let entry = seal_route(
+                    &cap,
+                    &writer,
+                    &rt.identity,
+                    seq,
+                    route_bytes.clone(),
+                    &alternates,
+                )?;
                 // Separate routers need not share a DHT. Send the encrypted
                 // record only to this contact over an approved forwarding path.
                 // Replace the last unsent announcement while holding the
@@ -473,7 +594,7 @@ impl DaemonCore {
             unix_ms(),
             true,
         )?;
-        rt.check_mesh_route(&peer_id, &route).ok()?;
+        rt.check_mesh_route(&peer_id, &route.primary).ok()?;
         rt.vault
             .remember_verified_dm_route(&peer_id, entry.seq, bytes)
             .ok()
@@ -552,18 +673,23 @@ impl DaemonCore {
             rt.ensure_dm_allowed(peer_id)?;
             (
                 Arc::downgrade(&rt.vault),
-                cached_verified_dm_route(rt, peer_id, allow_remote),
+                cached_verified_dm_routes(rt, peer_id, allow_remote),
             )
         };
         let replacement = match cached {
-            Some(route) if self.reachable_dm_entry(&relays, &route).await => Some(route),
+            Some(routes) if self.reachable_dm_routes(&relays, &routes).await => {
+                Some(routes.primary)
+            }
             // Only query the configured routers for a newer verified route.
             // Never probe an old direct address while Router only is active.
             None if self.require_private_tunnel(stored).is_err() => {
                 self.refresh_verified_dm_route(peer_id).await
             }
+            // A working primary alone doesn't advertise the contact's
+            // backups. Learn them on first use when we have a second tunnel.
             None if !is_relay_tunnel_route(stored, allow_remote)
-                || self.reachable_dm_entry(&relays, stored).await =>
+                || ((!self.dm_alternates_allowed() || relays.len() < 2)
+                    && self.reachable_dm_entry(&relays, stored).await) =>
             {
                 None
             }
@@ -636,7 +762,7 @@ impl DaemonCore {
                         bytes,
                     ))
                 })
-                .filter(|(_, route, _)| rt.check_mesh_route(peer_id, route).is_ok())
+                .filter(|(_, route, _)| rt.check_mesh_route(peer_id, &route.primary).is_ok())
                 .max_by_key(|(seq, _, _)| *seq)?;
             if seq > cache_seq
                 && rt
@@ -648,23 +774,81 @@ impl DaemonCore {
             }
             route
         };
-        let relay = &route.hops[0];
+        let relay = &route.primary.hops[0];
         let connected = self.client_routers().await;
         self.ensure_route_session(&session, peer_id).await.ok()?;
-        if !self.reachable_dm_entry(&connected, &route).await {
+        if !self.reachable_dm_routes(&connected, &route).await {
             self.ensure_route_session(&session, peer_id).await.ok()?;
             if !self.connect_verified_route_relay(relay).await {
                 return None;
             }
         }
         self.ensure_route_session(&session, peer_id).await.ok()?;
-        Some(route)
+        Some(route.primary)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_standbys_preserve_the_primary_and_reject_reordered_keys() {
+        let alice = IdentityKeyPair::from_seed(&[1; 32]);
+        let bob = IdentityKeyPair::from_seed(&[2; 32]);
+        let (cap, writer) = route_keys(
+            &alice,
+            &bob.descriptor(),
+            alice.account_id(),
+            bob.account_id(),
+        )
+        .unwrap();
+        let primary = PrivateRoute::with_relays(
+            vec![RouteHop::new("127.0.0.1:3030", [3; 32])],
+            RouteHop::new(format_tunnel_addr(&[4; 32]), [4; 32]),
+        )
+        .unwrap();
+        let keys = [[5; 32], [6; 32], [7; 32]];
+        let record =
+            seal_route(&cap, &writer, &alice, 7, primary.to_bytes().unwrap(), &keys).unwrap();
+        let descriptor = alice.descriptor();
+        let now = unix_ms();
+        let routes = open_route_at(&cap, &descriptor, &record, false, now, true).unwrap();
+        assert_eq!(routes.primary, primary);
+        assert_eq!(routes.alternates, keys);
+        assert!(
+            open_route_at(
+                &cap,
+                &descriptor,
+                &record,
+                false,
+                now + ROUTE_LIFETIME_MS,
+                true
+            )
+            .is_none()
+        );
+
+        // A v1 reader ignores the new field and can still verify the original proof.
+        #[derive(Deserialize)]
+        struct PrimaryOnly {
+            route_bytes: Vec<u8>,
+            signature: Vec<u8>,
+        }
+        let bytes = cap.open_subkey(&record).unwrap();
+        let old: PrimaryOnly = decode_cbor_slice(&bytes).unwrap();
+        descriptor
+            .verify_message(
+                &signature_input(&cap, 7, &old.route_bytes),
+                old.signature.as_slice().try_into().unwrap(),
+            )
+            .unwrap();
+        let mut changed: RouteAnnouncement = decode_cbor_slice(&bytes).unwrap();
+        changed.alternates.as_mut().unwrap().keys.swap(0, 1);
+        let reordered = cap
+            .seal_subkey(ROUTE_SLOT, 7, &writer, &encode_cbor_vec(&changed).unwrap())
+            .unwrap();
+        assert!(open_route(&cap, &descriptor, &reordered, false).is_none());
+    }
 
     #[test]
     fn verified_dm_route_requires_the_author_even_with_the_pair_keys() {
@@ -687,7 +871,15 @@ mod tests {
         )
         .unwrap();
 
-        let record = seal_route(&outgoing, &writer, &alice, 4, route.to_bytes().unwrap()).unwrap();
+        let record = seal_route(
+            &outgoing,
+            &writer,
+            &alice,
+            4,
+            route.to_bytes().unwrap(),
+            &[],
+        )
+        .unwrap();
         assert_eq!(
             open_route(&incoming, &alice.descriptor(), &record, false),
             Some(route.clone())
@@ -731,7 +923,7 @@ mod tests {
         assert!(open_route_at(&incoming, &alice.descriptor(), &legacy, false, now, true).is_none());
 
         let wrong_author =
-            seal_route(&outgoing, &writer, &bob, 5, route.to_bytes().unwrap()).unwrap();
+            seal_route(&outgoing, &writer, &bob, 5, route.to_bytes().unwrap(), &[]).unwrap();
         assert!(open_route(&incoming, &alice.descriptor(), &wrong_author, false).is_none());
         let opened = incoming.open_subkey(&record).unwrap();
         let wrong_seq = outgoing

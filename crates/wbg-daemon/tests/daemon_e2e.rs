@@ -2322,6 +2322,13 @@ async fn strict_dm_client(dir: &Path, alias: &str, pin: &str) -> (DaemonHandle, 
         br#"{"mode":"automatic","strict":true}"#,
     )
     .unwrap();
+    let (daemon, api) = pinned_dm_client(dir, alias, pin).await;
+    assert_eq!(api.get("/api/v1/network").await.1["active_strict"], true);
+    (daemon, api)
+}
+
+#[cfg(not(feature = "experimental-remote"))]
+async fn pinned_dm_client(dir: &Path, alias: &str, pin: &str) -> (DaemonHandle, IpcTestClient) {
     let daemon = DaemonHandle::spawn(strict_dm_config(dir)).await.unwrap();
     let api = IpcTestClient::from_handle(&daemon);
     assert_eq!(
@@ -2339,7 +2346,6 @@ async fn strict_dm_client(dir: &Path, alias: &str, pin: &str) -> (DaemonHandle, 
         .0,
         200
     );
-    assert_eq!(api.get("/api/v1/network").await.1["active_strict"], true);
     assert_eq!(wbg_daemon::load_saved_relays(dir), [pin]);
     (daemon, api)
 }
@@ -2731,15 +2737,7 @@ async fn router_claim_requires_both_hosts_and_survives_restart_until_revoked() {
 }
 
 #[cfg(not(feature = "experimental-remote"))]
-#[tokio::test]
-async fn strict_shared_router_diagnosis_requires_an_actual_pending_dm() {
-    let tmp = TempDir::new().unwrap();
-    let hub = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("hub"), true))
-        .await
-        .unwrap();
-    let pin = hub.peer_spec();
-    let (alice, a) = strict_dm_client(&tmp.path().join("alice"), "Alice", &pin).await;
-    let (bob, b) = strict_dm_client(&tmp.path().join("bob"), "Bob", &pin).await;
+async fn verified_trial_paths(a: &IpcTestClient, b: &IpcTestClient) -> [String; 2] {
     let (_, invite) = a.post("/api/v1/invites/create", json!({})).await;
     let (code, contact) = b
         .post(
@@ -2748,7 +2746,6 @@ async fn strict_shared_router_diagnosis_requires_an_actual_pending_dm() {
         )
         .await;
     assert_eq!(code, 200);
-    let diag = async || a.get("/api/v1/network").await.1["diagnostics"].clone();
     wait_until(Duration::from_secs(4), || async {
         a.get("/api/v1/contacts").await.1["contacts"]
             .as_array()
@@ -2758,7 +2755,7 @@ async fn strict_shared_router_diagnosis_requires_an_actual_pending_dm() {
     let contacts = a.get("/api/v1/contacts").await.1;
     let bob_id = contacts["contacts"][0]["contact_id"].as_str().unwrap();
     let alice_id = contact["contact_id"].as_str().unwrap();
-    for (api, id) in [(&a, bob_id), (&b, alice_id)] {
+    for (api, id) in [(a, bob_id), (b, alice_id)] {
         assert_eq!(
             api.post(
                 "/api/v1/contacts/verify",
@@ -2769,9 +2766,23 @@ async fn strict_shared_router_diagnosis_requires_an_actual_pending_dm() {
             200
         );
     }
+    [bob_id, alice_id].map(|id| format!("/api/v1/dms/{}", pct_seg(id)))
+}
+
+#[cfg(not(feature = "experimental-remote"))]
+#[tokio::test]
+async fn strict_shared_router_diagnosis_requires_an_actual_pending_dm() {
+    let tmp = TempDir::new().unwrap();
+    let hub = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("hub"), true))
+        .await
+        .unwrap();
+    let pin = hub.peer_spec();
+    let (alice, a) = strict_dm_client(&tmp.path().join("alice"), "Alice", &pin).await;
+    let (bob, b) = strict_dm_client(&tmp.path().join("bob"), "Bob", &pin).await;
+    let [path, return_path] = verified_trial_paths(&a, &b).await;
+    let diag = async || a.get("/api/v1/network").await.1["diagnostics"].clone();
     // The invitation and its handshake alone must not trigger a DM warning.
     assert_eq!(diag().await["last_shared_router_hold_ms"], Value::Null);
-    let path = format!("/api/v1/dms/{}", pct_seg(bob_id));
     let held = send_trial_dm(&a, &path, "Hold without falling back").await;
     assert_eq!(held["receipt_state"], "QueuedLocal");
     let snapshot = diag().await;
@@ -2780,14 +2791,137 @@ async fn strict_shared_router_diagnosis_requires_an_actual_pending_dm() {
     assert_eq!(snapshot["waiting_for_receipt"], 0);
     assert_eq!(snapshot["last_failure"], Value::Null);
     assert_eq!(
-        b.get(&format!("/api/v1/dms/{}/messages", pct_seg(alice_id)))
-            .await
-            .1["messages"],
+        b.get(&format!("{return_path}/messages")).await.1["messages"],
         json!([])
     );
     alice.shutdown().await;
     bob.shutdown().await;
     hub.shutdown().await;
+}
+
+#[cfg(not(feature = "experimental-remote"))]
+#[tokio::test]
+async fn shared_routers_deliver_once_after_primary_loss_and_total_outage() {
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = fast_daemon_config(&tmp.path().join("primary"), true);
+    let primary = DaemonHandle::spawn(cfg.clone()).await.unwrap();
+    cfg.listen_addr = primary.listen_addr();
+    let standby = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("standby"), true))
+        .await
+        .unwrap();
+    let pin = primary.peer_spec();
+    let (alice, a) = pinned_dm_client(&tmp.path().join("alice"), "Alice", &pin).await;
+    let (bob, b) = pinned_dm_client(&tmp.path().join("bob"), "Bob", &pin).await;
+    for (client, api) in [(&alice, &a), (&bob, &b)] {
+        let extra = json!({"peer_spec": standby.peer_spec()});
+        assert_eq!(api.post("/api/v1/peers/add-relay", extra).await.0, 200);
+        assert_eq!(client.overlay().relay_peers().await.len(), 2);
+        assert_eq!(api.get("/api/v1/network").await.1["active_strict"], false);
+    }
+    // Both desktops have both pins. Neither router has a link to the other.
+    assert!(primary.overlay().relay_peers().await.is_empty());
+    assert!(standby.overlay().relay_peers().await.is_empty());
+    let [ab, ba] = verified_trial_paths(&a, &b).await;
+    let exchange = async |label: &str| {
+        let sent = send_trial_dm(&a, &ab, &format!("Alice {label}")).await;
+        wait_for_trial_receipt(&a, &ab, &sent, "DeliveredToRecipient").await;
+        let reply = send_trial_dm(&b, &ba, &format!("Bob {label}")).await;
+        wait_for_trial_receipt(&b, &ba, &reply, "DeliveredToRecipient").await;
+    };
+    exchange("both up").await;
+    primary.shutdown().await;
+    wait_until(Duration::from_secs(4), || async {
+        alice.overlay().relay_peers().await.len() == 1
+            && bob.overlay().relay_peers().await.len() == 1
+    })
+    .await;
+    exchange("standby only").await;
+    standby.shutdown().await;
+    wait_until(Duration::from_secs(4), || async {
+        alice.overlay().relay_peers().await.is_empty()
+            && bob.overlay().relay_peers().await.is_empty()
+    })
+    .await;
+    let queued = send_trial_dm(&a, &ab, "both down").await;
+    assert_eq!(queued["receipt_state"], "QueuedLocal");
+    let restored = DaemonHandle::spawn(cfg).await.unwrap();
+    assert_eq!(restored.peer_spec(), pin);
+    wait_for_trial_receipt(&a, &ab, &queued, "DeliveredToRecipient").await;
+    for (api, path) in [(&a, &ab), (&b, &ba)] {
+        let (_, page) = api.get(&format!("{path}/messages")).await;
+        let messages = page["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 5);
+        for body in [
+            "Alice both up",
+            "Bob both up",
+            "Alice standby only",
+            "Bob standby only",
+            "both down",
+        ] {
+            assert!(messages.iter().any(|msg| msg["body"] == body), "{body}");
+        }
+    }
+    alice.shutdown().await;
+    bob.shutdown().await;
+    restored.shutdown().await;
+}
+
+#[cfg(not(feature = "experimental-remote"))]
+#[tokio::test]
+async fn shared_routers_retry_a_stored_dm_when_only_the_recipient_moves() {
+    let tmp = TempDir::new().unwrap();
+    let primary = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("primary"), true))
+        .await
+        .unwrap();
+    let standby = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("standby"), true))
+        .await
+        .unwrap();
+    let pin = primary.peer_spec();
+    let bob_dir = tmp.path().join("bob");
+    let (alice, a) = pinned_dm_client(&tmp.path().join("alice"), "Alice", &pin).await;
+    let (bob, b) = pinned_dm_client(&bob_dir, "Bob", &pin).await;
+    for api in [&a, &b] {
+        let extra = json!({"peer_spec": standby.peer_spec()});
+        assert_eq!(api.post("/api/v1/peers/add-relay", extra).await.0, 200);
+    }
+    let [ab, ba] = verified_trial_paths(&a, &b).await;
+    // Forgetting the saved pin changes Bob's next login, leaving A live for Alice.
+    let forget = json!({"peer_spec": pin});
+    assert_eq!(b.post("/api/v1/peers/forget", forget).await.0, 200);
+    bob.shutdown().await;
+    let router = IpcTestClient::from_handle(&primary);
+    wait_until(Duration::from_secs(3), || async {
+        router.get("/api/v1/host/router-links").await.1["activity"]["inbound_tunnels"] == 1
+    })
+    .await;
+    let stored = send_trial_dm(&a, &ab, "Stored on A, delivered via B").await;
+    assert_eq!(stored["receipt_state"], "StoredRemotely");
+    assert_eq!(stored["retry_pending"], true);
+
+    let mut cfg = strict_dm_config(&bob_dir);
+    cfg.automatic_relay_discovery = false;
+    let bob = DaemonHandle::spawn(cfg).await.unwrap();
+    let b = IpcTestClient::from_handle(&bob);
+    unlock_existing(&b).await;
+    wait_for_trial_receipt(&a, &ab, &stored, "DeliveredToRecipient").await;
+    assert_eq!(
+        a.get("/api/v1/status").await.1["relay_addr"],
+        primary.listen_addr_string()
+    );
+    assert_eq!(
+        bob.overlay().relay_peers().await,
+        [standby.overlay().local_route_hop()]
+    );
+    assert!(primary.overlay().relay_peers().await.is_empty());
+    assert!(standby.overlay().relay_peers().await.is_empty());
+    let (_, history) = b.get(&format!("{ba}/messages")).await;
+    let messages = history["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["message_id"], stored["message_id"]);
+    alice.shutdown().await;
+    bob.shutdown().await;
+    primary.shutdown().await;
+    standby.shutdown().await;
 }
 
 #[cfg(not(feature = "experimental-remote"))]

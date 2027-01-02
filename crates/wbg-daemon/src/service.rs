@@ -806,7 +806,10 @@ impl DaemonCore {
             .unwrap_or(false);
         self.emit_peer_status().await;
         self.outbox_notify.notify_one();
-        if changed && self.primary_relay_addr.lock().await.is_some() {
+        // A lost standby also changes the set of signed return paths.
+        if (changed || self.dm_alternates_allowed())
+            && self.primary_relay_addr.lock().await.is_some()
+        {
             self.schedule_directory_publication(false);
         }
         self.sync_notify.notify_one();
@@ -2536,21 +2539,17 @@ impl DaemonCore {
     }
 
     async fn ensure_configured_relays_connected(&self, restore_standbys: bool) {
-        if self.config.relay_enabled {
+        if self.config.relay_enabled || self.network.offline() {
             return;
         }
-        let relay_available = !self.overlay.relay_peers().await.is_empty();
-        if relay_available && (!restore_standbys || !self.config.reconnect_saved_relays) {
+        let relay_available = !self.client_routers().await.is_empty();
+        if relay_available && !restore_standbys {
             return;
         }
         let Ok(mut retries) = self.automatic_retries.try_lock() else {
             return;
         };
-        let configured = if relay_available {
-            Vec::new()
-        } else {
-            self.candidate_bootstrap_relays()
-        };
+        let configured = self.candidate_bootstrap_relays();
         let saved_session = self.saved_relay_reconnect_session().await;
         let can_use_saved = saved_session.is_some();
         if configured.is_empty() && !can_use_saved {
@@ -2564,14 +2563,16 @@ impl DaemonCore {
             let Ok((normalized, _)) = normalize_relay_endpoint(&spec) else {
                 continue;
             };
-            let Ok((addr, _)) = parse_peer_spec(&normalized) else {
+            let Ok((addr, key)) = parse_peer_spec(&normalized) else {
                 continue;
             };
             if saved_relay_at(&saved, &addr).is_some() {
                 if can_use_saved && let Ok(spec) = relay_spec_with_saved_key(&addr, &saved) {
                     candidates.push((spec.into_owned(), true));
                 }
-            } else {
+            } else if !relay_available || key.is_some() {
+                // A late pinned standby is still wanted after the first route
+                // comes up. Bare bootstrap hosts are only for cold starts.
                 candidates.push((normalized, false));
             }
         }
@@ -2602,7 +2603,7 @@ impl DaemonCore {
             return;
         }
         // Stop starting new dials once a cold start has a usable route. A later
-        // maintenance round can fill in saved standbys while that route is live.
+        // maintenance round can fill in pinned standbys while that route is live.
         let mut attempts = FuturesUnordered::new();
         let mut pending = BTreeMap::new();
         let mut connected = false;
@@ -3041,12 +3042,102 @@ impl DaemonCore {
         recipient: Option<(&VaultDb, &str)>,
         entry_id: Option<&str>,
     ) -> Result<bool> {
-        self.check_route_recipient(recipient, &message, entry_id)
+        self.send_route_attempt(dest, message, recipient, entry_id, 0)
+            .await
+    }
+
+    pub(crate) fn dm_alternates_allowed(&self) -> bool {
+        !self.network.offline() && !self.network.strict() && !self.managed_mesh()
+    }
+
+    // Reuse the recipient's terminal and route ID. Only a signed announcement
+    // and an independently pinned, live session can authorize a second entry.
+    async fn send_route_attempt(
+        &self,
+        dest: &PrivateRoute,
+        message: AppMessage,
+        recipient: Option<(&VaultDb, &str)>,
+        entry_id: Option<&str>,
+        attempt: u32,
+    ) -> Result<bool> {
+        let receipt = matches!(message, AppMessage::DmReceiptAck { .. });
+        let mut paths = vec![dest.clone()];
+        let mut independent = false;
+        if (receipt || matches!(message, AppMessage::DmRatchetFrame { .. }))
+            && self.dm_alternates_allowed()
+            && let Some((vault, peer)) = recipient
+            && crate::dm_route::is_relay_tunnel_route(dest, self.config.allows_remote_overlay())
+        {
+            let approved = self.verified_dm_alternates(vault, peer, dest).await;
+            if !approved.is_empty() {
+                let routers = self.client_routers().await;
+                let live = self.live_dm_relay_keys(&routers).await;
+                for key in approved {
+                    if !live.contains(&key)
+                        || key == dest.target_pk
+                        || key == self.overlay.hop_public_key()
+                    {
+                        continue;
+                    }
+                    if let Some(hop) = routers.iter().find(|h| h.hop_pk == key) {
+                        let mut path = dest.clone();
+                        path.hops[0] = hop.clone();
+                        paths.push(path);
+                    }
+                }
+                if paths.len() > 1 {
+                    // With just A and B, making B forward through A (or vice
+                    // versa) would leave either router able to block both paths.
+                    independent = live.len() <= 2;
+                    let offset = attempt as usize % paths.len();
+                    paths.rotate_left(offset);
+                }
+            }
+        }
+        let mut result = None;
+        // Receipts have no receipt of their own. Send one extra copy through
+        // an independent entry, so a false forwarding claim cannot strand it.
+        for (index, path) in paths.iter().take(2).enumerate() {
+            if index > 0 && !self.dm_alternates_allowed() {
+                break;
+            }
+            let sent = self
+                .send_via_entry(path, &message, recipient, entry_id, attempt, independent)
+                .await;
+            match sent {
+                Ok(stored) => {
+                    if !receipt {
+                        return Ok(stored);
+                    }
+                    result = Some(Ok(stored));
+                }
+                Err(
+                    error @ (DaemonError::DmContactBlocked
+                    | DaemonError::VaultLocked
+                    | DaemonError::Conflict(_)),
+                ) => return Err(error),
+                Err(error) if result.is_none() => result = Some(Err(error)),
+                Err(_) => {}
+            }
+        }
+        result.unwrap_or(Err(DaemonError::RemoteTransportDisabled))
+    }
+
+    async fn send_via_entry(
+        &self,
+        dest: &PrivateRoute,
+        message: &AppMessage,
+        recipient: Option<(&VaultDb, &str)>,
+        entry_id: Option<&str>,
+        attempt: u32,
+        independent: bool,
+    ) -> Result<bool> {
+        self.check_route_recipient(recipient, message, entry_id)
             .await?;
         if self.network.offline() || self.require_private_tunnel(dest).is_err() {
             return Err(DaemonError::RemoteTransportDisabled);
         }
-        self.check_managed_send(dest, &message).await?;
+        self.check_managed_send(dest, message).await?;
         for hop in &dest.hops {
             crate::mesh_access::check(&self.overlay, Some(&hop.hop_pk))?;
         }
@@ -3080,10 +3171,16 @@ impl DaemonCore {
             .cloned()
             .collect();
 
-        if let Some(ref pref) = preferred_addr {
+        if independent && self.dm_alternates_allowed() && connected_entry {
+            distinct_safety_hops.clear();
+        } else if let Some(ref pref) = preferred_addr {
             distinct_safety_hops.sort_by_key(|h| usize::from(h.addr != *pref));
         }
 
+        if attempt > 0 && distinct_safety_hops.len() > 1 {
+            let offset = attempt as usize % distinct_safety_hops.len();
+            distinct_safety_hops.rotate_left(offset);
+        }
         distinct_safety_hops.truncate(MAX_SAFETY_RELAY_CHECKS);
         for safety_hop in &distinct_safety_hops {
             let Some(entry) = entry else { break };
@@ -3098,7 +3195,7 @@ impl DaemonCore {
             let mut outbound = dest.clone();
             outbound.hops[0] = next;
             let safety = SafetyRoute::new(vec![safety_hop.clone()]);
-            self.check_route_recipient(recipient, &message, entry_id)
+            self.check_route_recipient(recipient, message, entry_id)
                 .await?;
             if let Ok(stored) = self
                 .overlay
@@ -3112,7 +3209,7 @@ impl DaemonCore {
 
         // Direct audio must be able to follow the same approved route as the call offer.
         let direct_audio = recipient.is_some()
-            && matches!(&message, AppMessage::VoiceCallFrame { room_id, kind, .. }
+            && matches!(message, AppMessage::VoiceCallFrame { room_id, kind, .. }
                 if room_id.starts_with("dmpair:") && kind == "audio");
         if session_route
             && (direct_audio
@@ -3127,11 +3224,11 @@ impl DaemonCore {
         {
             let mut outbound = dest.clone();
             outbound.hops[0] = dest.hops[0].router_session();
-            self.check_route_recipient(recipient, &message, entry_id)
+            self.check_route_recipient(recipient, message, entry_id)
                 .await?;
             let stored = self
                 .overlay
-                .send_message_route_report(Some(&safety), &outbound, message)
+                .send_message_route_report(Some(&safety), &outbound, message.clone())
                 .await?;
             self.network.degraded.store(false, Ordering::Relaxed);
             return Ok(stored);
@@ -3147,7 +3244,7 @@ impl DaemonCore {
             if connected_entry
                 && distinct_safety_hops.is_empty()
                 && let Some((vault, _)) = recipient
-                && let AppMessage::DmRatchetFrame { msg_id, .. } = &message
+                && let AppMessage::DmRatchetFrame { msg_id, .. } = message
                 && crate::dm_route::is_relay_tunnel_route(dest, self.config.allows_remote_overlay())
             {
                 self.record_shared_router_hold(vault, msg_id).await;
@@ -3165,11 +3262,11 @@ impl DaemonCore {
             return Err(DaemonError::RemoteTransportDisabled);
         }
         let empty_safety = SafetyRoute::empty();
-        self.check_route_recipient(recipient, &message, entry_id)
+        self.check_route_recipient(recipient, message, entry_id)
             .await?;
         Ok(self
             .overlay
-            .send_message_route_report(Some(&empty_safety), dest, message)
+            .send_message_route_report(Some(&empty_safety), dest, message.clone())
             .await?)
     }
 
@@ -3183,17 +3280,24 @@ impl DaemonCore {
     }
 
     pub(crate) async fn client_routers(&self) -> Vec<RouteHop> {
-        let peers = self.overlay.relay_peers().await;
-        if !self.network.relay_only() {
-            return peers;
+        if self.network.offline() {
+            return Vec::new();
         }
-        let Ok(saved) = read_saved_relays(&self.config.data_dir) else {
+        let saved = self
+            .network
+            .relay_only()
+            .then(|| read_saved_relays(&self.config.data_dir));
+        let Ok(saved) = saved.transpose() else {
             return Vec::new();
         };
         let mut permitted = Vec::new();
-        for peer in peers {
-            if self.is_explicitly_pinned_remote_relay(&peer.to_peer_spec(), &saved)
-                && self.overlay.has_live_relay_tunnel(&peer).await
+        let mut identities = BTreeSet::new();
+        for peer in self.overlay.relay_peers().await {
+            // A relay advertisement alone does not establish a return path.
+            if saved.as_ref().is_none_or(|pins| {
+                self.is_explicitly_pinned_remote_relay(&peer.to_peer_spec(), pins)
+            }) && self.overlay.has_live_relay_tunnel(&peer).await
+                && identities.insert(peer.hop_pk)
             {
                 permitted.push(peer);
             }
@@ -3445,7 +3549,7 @@ impl DaemonCore {
         Ok(self.status().await)
     }
 
-    fn is_explicitly_pinned_remote_relay(&self, spec: &str, saved: &[String]) -> bool {
+    pub(crate) fn is_explicitly_pinned_remote_relay(&self, spec: &str, saved: &[String]) -> bool {
         let Ok((dial_addr, _)) = normalize_relay_endpoint(spec) else {
             return false;
         };
@@ -6857,10 +6961,12 @@ impl DaemonCore {
                     }
                     let report = if let Some(route) = maybe_route.as_ref() {
                         match self
-                            .send_route_message_report_for(
+                            .send_route_attempt(
                                 route,
                                 message,
                                 Some((vault_arc, &contact_id)),
+                                Some(entry_id),
+                                entry.attempts,
                             )
                             .await
                         {
@@ -7010,7 +7116,13 @@ impl DaemonCore {
                                 .is_some_and(|id| self.mesh_route_allowed(id, r)))
                     {
                         match self
-                            .send_route_with_journal(r, message, recipient, Some(entry_id))
+                            .send_route_attempt(
+                                r,
+                                message,
+                                recipient,
+                                Some(entry_id),
+                                entry.attempts,
+                            )
                             .await
                         {
                             Err(DaemonError::DmContactBlocked) => continue,
@@ -8938,6 +9050,49 @@ fn verify_dm_receipt_proof(
 ) -> bool {
     let expected = dm_receipt_proof(key, acknowledging_peer, original_sender, message_id, state);
     bool::from(expected.as_slice().ct_eq(proof))
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn pinned_standby_returns_without_interrupting_the_other_router() {
+    let temp = tempfile::tempdir().unwrap();
+    let router = |name: &str| {
+        let mut config = DaemonConfig::new(temp.path().join(name));
+        config.relay_enabled = true;
+        crate::DaemonHandle::spawn(config)
+    };
+    let first = router("first").await.unwrap();
+    let second = router("second").await.unwrap();
+    let mut config = DaemonConfig::new(temp.path().join("client"));
+    config.automatic_relay_discovery = false;
+    config.bootstrap_relays = vec![first.peer_spec(), second.peer_spec()];
+    config.sync_interval = Duration::from_millis(100);
+    let client = crate::DaemonHandle::spawn(config).await.unwrap();
+    let core = &client.core;
+    let wait_for_both = || async {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while core.client_routers().await.len() != 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    wait_for_both().await;
+    let handshakes = first.overlay().bootstrap_handshakes();
+    core.overlay
+        .set_excluded_keys(vec![second.overlay().hop_public_key()])
+        .await;
+    core.ensure_configured_relays_connected(true).await;
+    let live = core.client_routers().await;
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].hop_pk, first.overlay().hop_public_key());
+    core.overlay.set_excluded_keys(Vec::new()).await;
+    wait_for_both().await;
+    assert_eq!(first.overlay().bootstrap_handshakes(), handshakes);
+    client.shutdown().await;
+    second.shutdown().await;
+    first.shutdown().await;
 }
 
 #[cfg(test)]
