@@ -26,8 +26,7 @@ mod systemd;
 enum CliAction {
     Help,
     Version,
-    Run(DaemonConfig),
-    RunRouter(DaemonConfig, String, [u8; 32]),
+    Run(DaemonConfig, Vec<(String, [u8; 32])>),
     CheckRouter,
 }
 
@@ -252,7 +251,7 @@ where
     }
     // A first router can answer LAN queries without seeking an upstream.
     let advertise_on_lan = managed_router && !no_relay_discovery && !private_router_directory;
-    let router_pin = if managed_router {
+    if managed_router {
         if data_dir.as_ref().is_none_or(|path| !path.is_absolute()) || profile.is_some() {
             return Err("a managed router requires its own absolute --data-dir");
         }
@@ -269,21 +268,25 @@ where
             // worker should maintain a CLI pin or discover peers from gossip.
             bootstrap_relays.clear();
             no_relay_discovery = true;
-            None
-        } else {
-            let [pin] = bootstrap_relays.as_slice() else {
+        } else if bootstrap_relays.len() != 1 {
+            return Err(
+                "a managed router needs one --bootstrap-relay choice (HOST:PORT#KEY, none or directory)",
+            );
+        }
+    }
+    let mut router_pins = Vec::new();
+    if relay_enabled && !offline {
+        for pin in &bootstrap_relays {
+            let Ok((_, Some(key))) = parse_peer_spec(pin) else {
                 return Err(
-                    "a managed router needs one --bootstrap-relay choice (HOST:PORT#KEY, none or directory)",
+                    "Use --bootstrap-relay HOST:PORT#KEY for another Wobbegong router. To run alone, use --bootstrap-relay none with --managed-router or omit --bootstrap-relay with plain --relay.",
                 );
             };
-            let Ok((_, Some(key))) = parse_peer_spec(pin) else {
-                return Err("a managed router requires a bootstrap relay with a key pin");
-            };
-            Some((pin.clone(), key))
+            if !router_pins.iter().any(|(known, _)| known == pin) {
+                router_pins.push((pin.clone(), key));
+            }
         }
-    } else {
-        None
-    };
+    }
 
     let mut cfg = if relay_enabled {
         if profile.is_some() || publish_public_handles {
@@ -386,10 +389,10 @@ where
         }
         cfg.relay_local_reserve_bytes = bytes;
     }
-    Ok(match router_pin {
-        _ if check_router => CliAction::CheckRouter,
-        Some((pin, key)) => CliAction::RunRouter(cfg, pin, key),
-        None => CliAction::Run(cfg),
+    Ok(if check_router {
+        CliAction::CheckRouter
+    } else {
+        CliAction::Run(cfg, router_pins)
     })
 }
 
@@ -442,7 +445,8 @@ fn usage_text() -> &'static str {
         "  --relay-advertise-addr <IP:PORT>  Advertise a forwarded endpoint in an experimental relay build\n",
         "  --relay-retention-hours <N>   Expire new opaque copies after N hours (requires --relay)\n",
         "  --relay-local-reserve-mib <MiB>  Keep this much router media quota free (requires --relay)\n",
-        "  --bootstrap-relay <ADDR>      Auto-connect to a blind relay endpoint (repeatable)\n",
+        "  --bootstrap-relay <ADDR>      Connect and reconnect to an upstream (repeatable)\n",
+        "    With --relay use HOST:PORT#KEY for each upstream, or omit it to run alone.\n",
         "  --allow-pinned-remote-relays  Allow non-loopback overlay and explicitly #KEY-pinned remote relays\n",
         "  --offline                     Skip relay discovery and automatic bootstrap or saved-relay connections\n",
         "  --no-relay-discovery          Disable discovery and managed-router LAN replies, keep saved relays\n",
@@ -499,10 +503,6 @@ async fn main() -> ExitCode {
         }
     };
 
-    let router_pin = match &parsed {
-        CliAction::RunRouter(_, pin, key) => Some((pin.clone(), *key)),
-        _ => None,
-    };
     match parsed {
         CliAction::Help => {
             print!("{}", usage_text());
@@ -513,7 +513,7 @@ async fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         CliAction::CheckRouter => ExitCode::SUCCESS,
-        CliAction::Run(config) | CliAction::RunRouter(config, _, _) => {
+        CliAction::Run(config, pins) => {
             #[cfg(target_os = "linux")]
             let managed = config.managed_router;
             if let Some(error) = config.vault_selection_error() {
@@ -559,9 +559,12 @@ async fn main() -> ExitCode {
                 handle.shutdown().await;
                 return ExitCode::from(1);
             }
-            if let Some((pin, key)) = router_pin {
+            if !pins.is_empty() {
+                let connections = pins
+                    .iter()
+                    .map(|(pin, key)| maintain_router_connection(&handle, pin, *key));
                 tokio::select! {
-                    () = maintain_router_connection(&handle, &pin, key) => {},
+                    _ = futures_util::future::join_all(connections) => {},
                     () = wait_for_shutdown_signal() => {},
                 }
             } else {
@@ -596,7 +599,7 @@ mod tests {
             .err(),
             Some("--relay-local-reserve-mib exceeds the media quota")
         );
-        let Ok(CliAction::Run(config)) = parse_cli_args([
+        let Ok(CliAction::Run(config, _)) = parse_cli_args([
             data_dir,
             "--relay".into(),
             "--relay-local-reserve-mib".into(),
@@ -615,7 +618,7 @@ mod tests {
         // existing media preferences in the user's router directory.
         let parsed = parse_cli_args(["--relay".into(), "--media-quota-mib=64".into()]);
         if let Some(directory) = wbg_daemon::config::default_router_directory() {
-            assert!(matches!(parsed, Ok(CliAction::Run(cfg)) if cfg.data_dir == directory));
+            assert!(matches!(parsed, Ok(CliAction::Run(cfg, _)) if cfg.data_dir == directory));
         } else {
             assert!(parsed.is_err());
         }
@@ -623,18 +626,19 @@ mod tests {
 
     #[test]
     fn offline_disables_automatic_relay_connections() {
-        let Ok(CliAction::Run(connected)) = parse_cli_args(Vec::<String>::new()) else {
+        let Ok(CliAction::Run(connected, _)) = parse_cli_args(Vec::<String>::new()) else {
             panic!("expected default configuration");
         };
         assert!(connected.reconnect_saved_relays);
         assert!(connected.automatic_relay_discovery);
         assert!(!connected.publish_public_handles);
-        let Ok(CliAction::Run(public)) = parse_cli_args(["--publish-public-handles".to_string()])
+        let Ok(CliAction::Run(public, _)) =
+            parse_cli_args(["--publish-public-handles".to_string()])
         else {
             panic!("expected public handle opt-in");
         };
         assert!(public.publish_public_handles);
-        let Ok(CliAction::Run(offline)) = parse_cli_args(vec![
+        let Ok(CliAction::Run(offline, _)) = parse_cli_args(vec![
             "--offline".to_string(),
             "--bootstrap-relay".to_string(),
             "127.0.0.1:8080".to_string(),
@@ -650,7 +654,7 @@ mod tests {
     fn overlay_interface_requires_experimental_linux_build() {
         let parsed = parse_cli_args(["--overlay-interface=lo".to_string()]);
         if cfg!(all(target_os = "linux", feature = "experimental-remote")) {
-            let Ok(CliAction::Run(config)) = parsed else {
+            let Ok(CliAction::Run(config, _)) = parsed else {
                 panic!("expected Linux overlay interface configuration");
             };
             assert_eq!(config.overlay_interface.as_deref(), Some("lo"));
@@ -684,7 +688,7 @@ mod tests {
             "--relay-advertise-addr=127.0.0.1:8080".to_string(),
         ]);
         if cfg!(feature = "experimental-remote") {
-            let Ok(CliAction::Run(config)) = parsed else {
+            let Ok(CliAction::Run(config, _)) = parsed else {
                 panic!("expected a forwarded relay endpoint in an experimental build");
             };
             assert_eq!(
@@ -724,7 +728,7 @@ mod tests {
 
         // Multiple #KEY-pinned relays + non-loopback listen + relay-advertise-addr succeed
         // while --ipc-addr still enforces 127.0.0.1.
-        let Ok(CliAction::Run(cfg)) = parse_cli_args([
+        let Ok(CliAction::Run(cfg, pins)) = parse_cli_args([
             "--allow-pinned-remote-relays".to_string(),
             "--relay".to_string(),
             "--listen-addr=198.51.100.10:8080".to_string(),
@@ -735,7 +739,17 @@ mod tests {
             panic!("expected pinned remote relay configuration to parse");
         };
         assert!(cfg.allow_pinned_remote_relays);
+        assert_eq!(
+            pins,
+            [
+                (pinned_a.clone(), [0x11; 32]),
+                (pinned_b.clone(), [0x22; 32])
+            ]
+        );
         assert_eq!(cfg.bootstrap_relays, vec![pinned_a, pinned_b]);
+        assert!(
+            parse_cli_args(["--relay".into(), "--bootstrap-relay=127.0.0.1:19410".into()]).is_err()
+        );
         assert!(
             parse_cli_args([
                 "--allow-pinned-remote-relays".to_string(),
@@ -762,7 +776,7 @@ mod tests {
             )
         };
         let directory = "--bootstrap-relay=directory";
-        let Ok(CliAction::Run(private)) =
+        let Ok(CliAction::Run(private, _)) =
             managed(&[directory, "--relay-advertise-addr=192.168.1.2:19410"])
         else {
             panic!("expected directory worker without a CLI-maintained pin");
@@ -771,7 +785,7 @@ mod tests {
         assert!(!private.allow_mailbox_checks);
         assert!(!private.notify_first_router);
         assert!(
-            matches!(managed(&[directory, "--notify-first-router"]), Ok(CliAction::Run(cfg)) if cfg.notify_first_router)
+            matches!(managed(&[directory, "--notify-first-router"]), Ok(CliAction::Run(cfg, _)) if cfg.notify_first_router)
         );
         assert!(managed(&["--bootstrap-relay=none", "--notify-first-router"]).is_err());
         assert!(private.bootstrap_relays.is_empty());
@@ -793,34 +807,34 @@ mod tests {
         ] {
             assert!(managed(&[directory, conflict]).is_err(), "{conflict}");
         }
-        let Ok(CliAction::Run(first)) = managed(&["--bootstrap-relay=none"]) else {
+        let Ok(CliAction::Run(first, _)) = managed(&["--bootstrap-relay=none"]) else {
             panic!("expected a standalone router");
         };
         assert!(!first.private_router_directory && first.advertise_on_lan);
         assert!(!first.allow_mailbox_checks);
-        assert!(matches!(managed(&[&pin]), Ok(CliAction::RunRouter(..))));
+        assert!(matches!(managed(&[&pin]), Ok(CliAction::Run(_, pins)) if pins.len() == 1));
 
         let standalone = "--bootstrap-relay=none";
         let checks = "--allow-mailbox-checks";
         let copies = "--allow-mailbox-copies";
         assert!(
-            matches!(managed(&[standalone, copies]), Ok(CliAction::Run(cfg))
+            matches!(managed(&[standalone, copies]), Ok(CliAction::Run(cfg, _))
             if cfg.allow_mailbox_copies && cfg.allow_mailbox_checks)
         );
         assert!(
-            matches!(managed(&[standalone, checks]), Ok(CliAction::Run(cfg))
+            matches!(managed(&[standalone, checks]), Ok(CliAction::Run(cfg, _))
             if !cfg.allow_mailbox_copies)
         );
         assert!(managed(&[standalone, copies, "--listen-addr=198.51.100.5:19410"]).is_err());
         assert!(managed(&[standalone, copies, copies]).is_err());
         assert!(
-            matches!(managed(&[standalone, checks]), Ok(CliAction::Run(cfg)) if cfg.allow_mailbox_checks)
+            matches!(managed(&[standalone, checks]), Ok(CliAction::Run(cfg, _)) if cfg.allow_mailbox_checks)
         );
         assert!(
-            matches!(managed(&[directory, checks]), Ok(CliAction::Run(cfg)) if cfg.allow_mailbox_checks)
+            matches!(managed(&[directory, checks]), Ok(CliAction::Run(cfg, _)) if cfg.allow_mailbox_checks)
         );
         assert!(
-            matches!(managed(&[&pin, checks]), Ok(CliAction::RunRouter(cfg, ..)) if cfg.allow_mailbox_checks)
+            matches!(managed(&[&pin, checks]), Ok(CliAction::Run(cfg, ..)) if cfg.allow_mailbox_checks)
         );
         assert!(parse_cli_args([checks.into()]).is_err());
         assert!(parse_cli_args(["--relay".into(), checks.into()]).is_err());
@@ -842,19 +856,19 @@ mod tests {
         assert!(Mode::Copies.save(root).is_err());
         write_atomic_0600(&root.join("profile-role"), b"router\n").unwrap();
         Mode::Checks.save(root).unwrap();
-        assert!(matches!(managed(&[standalone]), Ok(CliAction::Run(cfg))
+        assert!(matches!(managed(&[standalone]), Ok(CliAction::Run(cfg, _))
             if cfg.mailbox_background_eligible() && cfg.mailbox_background_mode() == Mode::Checks));
         assert!(managed(&[standalone, copies]).is_err());
         assert!(managed(&[standalone, "--relay-advertise-addr=198.51.100.5:19410"]).is_err());
         Mode::Copies.save(root).unwrap();
-        assert!(matches!(managed(&[standalone]), Ok(CliAction::Run(cfg))
+        assert!(matches!(managed(&[standalone]), Ok(CliAction::Run(cfg, _))
             if cfg.allow_mailbox_copies && cfg.allow_mailbox_checks));
         assert!(managed(&[standalone, checks]).is_err());
         write_atomic_0600(&root.join("router-mailbox-mode"), b"checks\ncopies\n").unwrap();
         assert!(managed(&[standalone]).is_err());
         Mode::Off.save(root).unwrap();
         assert!(managed(&[standalone, copies]).is_err());
-        assert!(matches!(managed(&[standalone]), Ok(CliAction::Run(cfg))
+        assert!(matches!(managed(&[standalone]), Ok(CliAction::Run(cfg, _))
             if !cfg.allow_mailbox_checks && !cfg.allow_mailbox_copies));
     }
 }
