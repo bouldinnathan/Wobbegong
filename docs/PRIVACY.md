@@ -25,7 +25,16 @@ size, service relationships, and endpoint behavior can still be identifying.
   the package repository and installs Wobbegong updates every quarter hour,
   even when the desktop is closed or opened offline. Distribution services
   can see the computer’s IP address and request timing. Choosing **Open
-  offline** skips the desktop checks only.
+  offline** skips the desktop checks only. Normal installation or upgrade
+  enables Automatic for existing managed installations, including computers
+  that previously selected Manual or Ask first. You can change the setting
+  again after the upgrade.
+- **Android Trial updates.** This version turns on checks by default, even
+  after an earlier Manual choice. While the app is open on an unmetered
+  connection, it checks GitHub every 15 minutes. GitHub sees the IP address
+  and timing. A check can download up to 128 MiB to verify the APK.
+  Android asks before installation. Choose Manual to stop checks. Test
+  and Lab APKs do not use this channel.
 - **DM calls.** Choosing **Voice call** or **Answer** requests microphone
   access in standard voice mode. Camera and screen sharing each require
   separate actions. **Mute** stops microphone capture. Reconnecting leaves
@@ -62,7 +71,7 @@ VPN and non-sensitive conversations.
 | Queued saves | Choosing **Queue offline save** lets encrypted parts persist on this device through a lock or restart. The encrypted vault holds the message reference and progress. Unlocking resumes requests for missing parts. Cancelling removes unfinished parts for that job. Completed copies require separate removal. |
 | Local deletion | [DM timers](#local-dm-timers) start off. When enabled, they can delete unread and unsent messages from this vault across paired browsers. Copies on other devices, routers or backups may remain. |
 | Recovery | Restart locks the vault. Keep the original vault files and passphrase. A stopped-vault snapshot can be checked, but the app has no snapshot restore command or operator password reset. |
-| Updates | In addition to the [startup check](#desktop-privacy), **Settings → Update → Check for updates** requests a signed status check. Installing requires separate confirmation. Signed update restrictions can persist in the Linux user's installer state outside the chat vault. A portable installation can also leave browser data on the host. |
+| Updates | In addition to the [startup check](#desktop-privacy), **Settings → Update → Check for updates** requests a signed status check. Automatic mode installs updates without a prompt. Signed update restrictions can persist in the Linux user's installer state outside the chat vault. A portable installation can also leave browser data on the host. |
 
 See the [media guide](MEDIA.md) and [Linux instructions](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md).
 The Android trial is internal. There is no public APK. The longer-term

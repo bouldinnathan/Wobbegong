@@ -334,10 +334,16 @@ The separate [Wobbegong Local prototype](clients/wobbegong-local/README.md) runs
 
 For unreleased changes on `dev`, [run a separate Linux preview](DEVELOPMENT.md#try-the-development-build).
 
-**Linux v0.1.9 update modes are in development.** These commands require
-the newer native package. Choose one. It asks for confirmation and
-administrator access, updates only Wobbegong now and sets the computer’s
-future update policy.
+**Linux v0.1.9 defaults to silent updates.** The new installer and native
+APT and pacman packages enable Wobbegong-only updates on new and existing
+desktops, routers and headless clients. This rollout replaces previous
+Wobbegong schedule choices, including Manual and Ask first. Once enabled,
+the timer needs no open window, terminal or password prompt.
+
+An older computer with updates off must receive the new package once.
+Use the normal system updater when the package is available. These commands
+are optional. They require the new native client and administrator access.
+Ask first and Manual last until the next normal installation or upgrade.
 
 | Mode | Command | What happens afterward |
 | --- | --- | --- |

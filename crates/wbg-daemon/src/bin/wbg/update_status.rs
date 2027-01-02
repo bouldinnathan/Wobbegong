@@ -651,18 +651,18 @@ fn install_update(action: &str, args: &[String]) -> Result<(), &'static str> {
     // replaces local confirmation, package authentication or the saved floor.
     let usage = "Usage: wbg updates install|automatic|ask|manual";
     let (flag, schedule) = match action {
-        "install" => (None, "Keep your current update schedule."),
+        "install" => (None, "Enable automatic Wobbegong-only updates every 15 minutes on this computer."),
         "automatic" => (
             Some("--auto-updates"),
             "Automatically update only Wobbegong every 15 minutes.",
         ),
         "ask" => (
             Some("--ask-updates"),
-            "Turn off scheduled installation and ask before updating in the desktop app.",
+            "Ask before updating in the desktop app until the next package upgrade.",
         ),
         "manual" => (
             Some("--manual-updates"),
-            "Turn off scheduled installation and automatic desktop checks.",
+            "Turn off scheduled installation and automatic desktop checks until the next package upgrade.",
         ),
         _ => return Err(usage),
     };

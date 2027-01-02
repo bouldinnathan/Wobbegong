@@ -57,6 +57,49 @@ PUBLIC = PackageProfile(
 )
 
 
+def package_hooks(profile, family):
+    """Run the same update policy for native upgrades that bypass the installer."""
+    if profile is PRIVATE:
+        return {}
+    if profile is not PUBLIC or family not in ("debian", "arch"):
+        raise ValueError("Expected a public Debian or Arch package")
+    lines = (PACKAGE_DIR / "install-release.sh").read_text().split("\n")
+    begin, end = "# BEGIN PACKAGE UPDATE POLICY", "# END PACKAGE UPDATE POLICY"
+    if lines.count(begin) != 1 or lines.count(end) != 1:
+        raise ValueError("Expected one package update policy block")
+    policy = "\n".join(lines[lines.index(begin) + 1:lines.index(end)])
+    if "package_update_policy() {" not in policy.splitlines():
+        raise ValueError("Missing package update policy function")
+    # A hook error must stop the policy without failing the package transaction.
+    # Using an if/|| around the inner subshell would also disable its errexit.
+    hook = f"""_wbg_update_hook() (
+    set +e
+    (
+        set -eu
+        export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+        manager={"apt" if family == "debian" else "pacman"}
+{policy}
+        package_update_policy "$1"
+    )
+    if [ "$?" -ne 0 ]; then
+        echo 'Warning: Wobbegong could not configure automatic updates. Check wbg updates.' >&2
+    fi
+    exit 0
+)
+"""
+    if family == "debian":
+        return {
+            name: (f'#!/bin/sh\n[ "${{1:-}}" = {event} ] || exit 0\n'
+                   f'{hook}_wbg_update_hook {action}\n').encode()
+            for name, event, action in (("postinst", "configure", "install"), ("prerm", "remove", "remove"))
+        }
+    return {"wobbegong.install": (hook + """
+post_install() { _wbg_update_hook install; }
+post_upgrade() { _wbg_update_hook install; }
+pre_remove() { _wbg_update_hook remove; }
+""").encode()}
+
+
 def installed_files(payload, manifest, license_text, third_party_notices=None, *, profile, family):
     if profile is not PRIVATE and profile is not PUBLIC:
         raise ValueError("Select a defined native package profile")

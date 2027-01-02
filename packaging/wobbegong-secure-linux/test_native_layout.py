@@ -3,12 +3,13 @@
 from configparser import ConfigParser
 from pathlib import Path
 import shlex
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import native_layout
-from native_layout import PACKAGE_DIR, PRIVATE, PUBLIC, installed_files
+from native_layout import PACKAGE_DIR, PRIVATE, PUBLIC, installed_files, package_hooks
 
 
 ROUTER_SETTINGS = "org.wobbegong.WobbegongRouterSettings.desktop"
@@ -33,6 +34,43 @@ def headless(files):
 
 
 class NativeLayoutTests(unittest.TestCase):
+    def test_only_public_install_upgrade_and_removal_run_the_update_policy(self):
+        # Never run the real policy on the build host.
+        fixture = """exit 99
+# BEGIN PACKAGE UPDATE POLICY
+package_update_policy() {
+    echo "$manager $1 $PATH"
+    false
+    echo "continued after failure"
+}
+# END PACKAGE UPDATE POLICY
+exit 99
+"""
+        with tempfile.TemporaryDirectory() as directory, patch.object(native_layout, "PACKAGE_DIR", Path(directory)):
+            source = Path(directory) / "install-release.sh"
+            for family in ("debian", "arch"):
+                self.assertEqual(package_hooks(PRIVATE, family), {})
+            source.write_text(fixture + fixture)
+            with self.assertRaises(ValueError):
+                package_hooks(PUBLIC, "arch")
+            source.write_text(fixture)
+            deb = package_hooks(PUBLIC, "debian")
+            arch = package_hooks(PUBLIC, "arch")["wobbegong.install"].decode()
+        cases = [
+            (deb["postinst"].decode(), "configure", "apt install"),
+            (deb["prerm"].decode(), "remove", "apt remove"),
+            (deb["prerm"].decode(), "upgrade", ""),
+            (deb["postinst"].decode(), "abort-upgrade", ""),
+            (arch + 'post_install "$1"', "1", "pacman install"),
+            (arch + 'post_upgrade "$1"', "2", "pacman install"),
+            (arch + 'pre_remove "$1"', "2", "pacman remove"),
+        ]
+        for script, arg, expected in cases:
+            result = subprocess.run(["/bin/sh", "-ec", script, "hook", arg], check=True,
+                                    text=True, capture_output=True, timeout=2)
+            self.assertEqual(result.stdout, expected + " /usr/sbin:/usr/bin:/sbin:/bin\n" if expected else "")
+            self.assertEqual("Warning:" in result.stderr, bool(expected))
+
     def test_public_does_not_depend_on_private_templates(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

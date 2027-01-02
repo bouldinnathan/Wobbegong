@@ -7,7 +7,7 @@ import re
 import shutil
 import subprocess
 
-from native_layout import PACKAGE_DIR, PRIVATE, PUBLIC
+from native_layout import PACKAGE_DIR, PRIVATE, PUBLIC, package_hooks
 
 
 def package_version(version, epoch, revision):
@@ -37,6 +37,9 @@ def write_package(destination, payload_archive, version, epoch, target_dir, glib
         with payload_archive.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         recipe = (PACKAGE_DIR / "PKGBUILD.in").read_text()
+        hooks = package_hooks(profile, "arch")
+        for name, script in hooks.items():
+            (recipe_dir / name).write_bytes(script)
         glibc_dependency = f"glibc>={glibc_minimum}" if glibc_minimum else "glibc"
         substitutions = {
             "@VERSION@": version,
@@ -46,6 +49,7 @@ def write_package(destination, payload_archive, version, epoch, target_dir, glib
             "@PACKAGE_NAME@": profile.name,
             "@PACKAGE_DESCRIPTION@": profile.arch_description,
             "@PACKAGE_LICENSE@": profile.arch_license,
+            "@INSTALL_SCRIPT@\n": "install=wobbegong.install\n" if hooks else "",
         }
         for token, value in substitutions.items():
             recipe = recipe.replace(token, value)

@@ -179,10 +179,11 @@ def _source_blob(commit, path):
 
 
 def check_public_layout(commit: str, package_dir: Path) -> None:
-    # Native launch commands come from both the templates and the generator.
+    # Native launch commands and package hooks come from templates and generators.
     # A newer checkout can require CLI commands absent from an older archive.
     _check(re.fullmatch("[0-9a-f]{40}", commit), "Expected a full source commit")
-    for name in ("native_layout.py", "public.desktop.in", "public-router-settings.desktop.in",
+    for name in ("native_layout.py", "arch.py", "debian.py", "PKGBUILD.in", "install-release.sh",
+                 "public.desktop.in", "public-router-settings.desktop.in",
                  "native-headless.service.in", "public-router.service.in"):
         path = package_dir / name
         message = (f"Cannot match {name} to the Linux build commit. "

@@ -3944,14 +3944,17 @@ From the unlock screen, the version screen opens directly. You can also
 use the button on the startup error screen or long-press the launcher
 icon after the first launch if your launcher supports shortcuts.
 
-The screen shows the installed version and build number without going online.
-**Manual** is the default. Tap **Check for updates** to download and verify
-the universal APK. Checking contacts GitHub and reveals your IP address.
+The screen shows the installed version and build number. **Ask first** is
+the default on new and existing signed Trial installations. This update
+resets an earlier **Manual** choice once. Switch back to **Manual** to
+stop scheduled checks. The app remembers your new choice on subsequent
+launches and upgrades. To check once in either mode, tap
+**Check for updates** to download and verify the universal APK.
 
-In development builds of the signed trial, turn on **Ask first** here to
-check when the main app is in the foreground on an unmetered connection.
-The app checks when due and every 15 minutes while active. The first check
-and a changed file can download up to 128 MiB to verify the APK. If GitHub
+**Ask first** checks when due and every 15 minutes while the main app is
+in the foreground on an unmetered connection. Checks contact GitHub and
+reveal your IP address. The first check and a changed file can download
+up to 128 MiB to verify the APK. If GitHub
 provides no reliable file identifier, use **Check for updates** manually.
 An unchanged identifier skips the download. Test and Lab builds have no
 trial update channel.
@@ -3959,8 +3962,7 @@ trial update channel.
 An automatic check shows a notice only for a newer, compatible signed
 build. It discards the temporary APK. Save drafts before opening **Version
 & updates**, then tap **Check for updates** to download and verify the
-current file again. Turn the switch back to **Manual** to stop scheduled
-checks. No app update service runs in the background.
+current file again. No app update service runs in the background.
 
 The updater accepts only a newer version of the same package signed by the
 current certificate. It checks the downloaded APK itself, then asks Android

@@ -4,7 +4,7 @@ set -eu
 feed='https://raw.githubusercontent.com/bouldinnathan/Wobbegong/refs/heads/packages'
 publisher='6FBAD2C7D57EFB7F47EDCC0866CED987EB41D252'
 mode=desktop
-update_mode=prompt
+update_mode=default
 unattended=no
 system_upgrade=no
 limited=no
@@ -734,9 +734,9 @@ Update an installed Linux package without upgrading other software
   sh install-linux.sh --update-only --ask-updates
   sh install-linux.sh --update-only --manual-updates
 
-The first command keeps the current mode. The others set future behavior.
-Automatic updates only Wobbegong every 15 minutes. Ask first prompts in the
-app before installing. Manual waits for you to check for updates.
+Setup and upgrades switch existing installations to Automatic. It updates
+only Wobbegong every 15 minutes, without a terminal or recurring password.
+Explicit Ask first and Manual choices apply until the next package upgrade.
 Add --unattended when passwordless sudo is already available.
 
 For setup or repair without a system upgrade
@@ -803,7 +803,7 @@ for option do
             PATH=/usr/sbin:/usr/bin:/sbin:/bin
             export PATH ;;
         --auto-updates|--ask-updates|--manual-updates)
-            [ "$update_mode" = prompt ] || die 'Choose only one update preference.'
+            [ "$update_mode" = default ] || die 'Choose only one update preference.'
             case "$option" in
                 --auto-updates) update_mode=automatic ;;
                 --ask-updates) update_mode=ask ;;
@@ -817,7 +817,6 @@ done
 
 if [ "$mode" = update-only ]; then
     limited=yes
-    [ "$update_mode" != prompt ] || update_mode=keep
 fi
 if [ "$limited" = yes ]; then
     [ "$system_upgrade" = no ] || die 'Cannot combine Wobbegong-only updates with --accept-system-upgrade.'
@@ -830,7 +829,6 @@ if [ "$limited" = yes ]; then
 fi
 if [ "$unattended" = yes ]; then
     [ "$role_selected" = yes ] || die 'Use --unattended with exactly one of --desktop, --headless, --router or --update-only.'
-    [ "$update_mode" != prompt ] || update_mode=keep
     PATH=/usr/sbin:/usr/bin:/sbin:/bin
     export PATH
 elif [ "$system_upgrade" = yes ]; then
@@ -840,14 +838,20 @@ fi
 # Keep authorization noninteractive even on error and rollback. Do not
 # disconnect stdin from tee or cmp, which receive repository settings.
 run_privileged() {
+    # This installer applies the policy after a successful transaction. Keep
+    # package hooks quiet during repair, offline installs and explicit choices.
+    if [ "$1" = apt-get ] || [ "$1" = pacman ]; then
+        if [ "$unattended" = yes ] && [ "$1" = apt-get ]; then
+            shift
+            if [ "$1" = install ]; then
+                set -- --no-remove -o Dpkg::Options::=--force-confold "$@"
+            fi
+            set -- DEBIAN_FRONTEND=noninteractive apt-get "$@"
+        fi
+        set -- WBG_INSTALLER_SCHEDULE=1 "$@"
+    fi
     if [ "$unattended" = no ]; then
         sudo "$@"
-    elif [ "$1" = apt-get ]; then
-        shift
-        if [ "$1" = install ]; then
-            set -- --no-remove -o Dpkg::Options::=--force-confold "$@"
-        fi
-        sudo -n DEBIAN_FRONTEND=noninteractive apt-get "$@" </dev/null
     elif [ "$1" = tee ] || [ "$1" = cmp ]; then
         sudo -n "$@"
     else
@@ -1351,6 +1355,7 @@ commit_feed() {
     fi
 }
 
+# BEGIN PACKAGE UPDATE POLICY
 write_source() {
     if [ "$manager" = apt ]; then
         printf 'Types: deb\nURIs: %s/apt\nSuites: stable\nComponents: main\nArchitectures: amd64\nSigned-By: /etc/apt/keyrings/wobbegong.gpg\n' "$1"
@@ -1494,9 +1499,7 @@ check_update_policy() {
             printf '%s\n' ask | matches_file "$mode_file" ||
             printf '%s\n' manual | matches_file "$mode_file" || review_policy "$mode_file"
     fi
-    if [ -e "$only_timer" ] || [ -e "$only_service" ]; then
-        no_update_overrides || review_policy 'the Wobbegong systemd overrides'
-    fi
+    no_update_overrides || review_policy 'the Wobbegong systemd overrides'
     if policy_present "$only_service"; then
         write_only_service | matches_file "$only_service" || review_policy "$only_service"
     fi
@@ -1522,6 +1525,68 @@ check_update_policy() {
         fi
     fi
 }
+
+configure_updates() {
+    [ "$update_mode" != keep ] || return 0
+    check_update_policy
+    if [ "$update_mode" = automatic ]; then
+        write_only_service | run_privileged tee "$only_service" >/dev/null
+        write_only_timer | run_privileged tee "$only_timer" >/dev/null
+        run_privileged chmod 0644 "$only_service" "$only_timer"
+        run_privileged systemctl daemon-reload
+        run_privileged systemctl enable --now wobbegong-only-updates.timer
+    elif [ -f "$only_timer" ] || [ -f "$only_service" ]; then
+        if [ -f "$only_timer" ]; then
+            run_privileged systemctl disable --now wobbegong-only-updates.timer
+        fi
+        run_privileged rm -f -- "$only_timer" "$only_service"
+        run_privileged systemctl daemon-reload
+    fi
+    if [ "$manager" = apt ]; then
+        run_privileged rm -f "$apt_updates"
+    elif [ -f "$arch_timer" ]; then
+        run_privileged systemctl disable --now wobbegong-arch-updates.timer
+    fi
+    printf '%s\n' "$update_mode" >"$work/update-mode"
+    run_privileged install -D -m 0644 "$work/update-mode" "$mode_file"
+    case "$update_mode" in
+        automatic) echo 'Automatic updates enabled for Wobbegong alone every 15 minutes.' ;;
+        ask) echo 'Wobbegong will ask before installing updates while the app is open.' ;;
+        manual) echo 'Manual updates selected. Check for updates in Settings when ready.' ;;
+    esac
+    echo 'Independent system update jobs are unchanged.'
+}
+
+# Native packages also run this block on direct APT and pacman upgrades.
+# No package-manager calls here. The transaction already holds its lock.
+package_update_policy() {
+    [ "${WBG_INSTALLER_SCHEDULE:-}" != 1 ] || return 0
+    die() { echo "$1" >&2; exit 1; }
+    run_privileged() { "$@"; }
+    update_mode=automatic
+    if [ "$1" = remove ]; then
+        check_update_policy
+        if [ -f "$only_timer" ]; then
+            systemctl disable --now wobbegong-only-updates.timer
+        fi
+        rm -f -- "$only_timer" "$only_service" "$mode_file"
+        systemctl daemon-reload
+        return
+    fi
+    if [ "$manager" = apt ]; then
+        source_file=/etc/apt/sources.list.d/wobbegong.sources
+    else
+        source_file=/etc/pacman.d/wobbegong.conf
+    fi
+    single_file "$source_file" &&
+        write_source 'https://raw.githubusercontent.com/bouldinnathan/Wobbegong/refs/heads/packages' | matches_file "$source_file" ||
+        die 'No matching signed Wobbegong repository. Skipping automatic setup.'
+    umask 022
+    work=$(mktemp -d /tmp/wobbegong-policy.XXXXXXXX)
+    trap 'rm -rf -- "$work"' EXIT
+    configure_updates
+}
+# END PACKAGE UPDATE POLICY
 
 install_source() {
     write_source "$feed" | run_privileged tee "$source_file" >/dev/null
@@ -1592,34 +1657,16 @@ elif [ "$manager" = pacman ]; then
         done
     fi
 fi
-if [ "$update_mode" = prompt ]; then
-    default_mode=automatic
-    [ -z "$installed" ] || default_mode=keep
-    if [ "$mode" = router ] && [ -e "$config/router.env" ]; then default_mode=keep; fi
-    for policy in "$mode_file" "$only_timer" "$only_service" "$apt_updates" "$arch_timer" "$arch_service"; do
-        if [ -e "$policy" ] || [ -L "$policy" ]; then default_mode=keep; fi
-    done
-    printf '%s\n' 'How should this computer update Wobbegong?' \
-        '  1. Automatic (recommended) — update only Wobbegong every 15 minutes, even when the app is closed.' \
-        '  2. Ask first — the app checks for updates and asks before installing.' \
-        '  3. Manual — wait for you to check for updates.'
-    if [ "$default_mode" = keep ]; then
-        printf 'Choose 1, 2 or 3. Press Enter to keep your current settings: '
-    else
-        printf 'Choose 1, 2 or 3. Press Enter for Automatic: '
+if [ "$update_mode" = default ]; then
+    update_mode=automatic
+    # A local administrator may have replaced the shipped settings.
+    if ! (check_update_policy); then
+        echo 'Leaving custom update settings unchanged.'
+        update_mode=keep
     fi
-    IFS= read -r answer || answer=keep
-    case "$answer" in
-        1|[aA]|auto|automatic|[yY]|[yY][eE][sS]) update_mode=automatic ;;
-        2|ask|Ask) update_mode=ask ;;
-        3|[mM]|manual|[nN]|[nN][oO]) update_mode=manual ;;
-        '') update_mode=$default_mode ;;
-        keep) update_mode=keep ;;
-        *) die 'Expected 1, 2, 3 or Enter. No changes made.' ;;
-    esac
 fi
 check_update_policy
-if [ "$manager" = pacman ] && [ -f "$arch_timer" ] &&
+if [ "$mode" != repair ] && [ "$manager" = pacman ] && [ -f "$arch_timer" ] &&
         systemctl is-enabled --quiet wobbegong-arch-updates.timer 2>/dev/null; then
     if [ "$update_mode" = keep ]; then
         echo 'The existing full-system timer is still enabled. Use --update-only --auto-updates to switch it to Wobbegong alone.'
@@ -1766,47 +1813,6 @@ else
 fi
 commit_feed
 
-configure_updates() {
-    if [ "$update_mode" = keep ]; then
-        # Migrate only our enabled daily timer. Do not start a stopped unit,
-        # update a custom job, or change any policy marker or system schedule.
-        if [ "$mode" != repair ] && single_file "$only_timer" && single_file "$only_service" &&
-                legacy_only_timer && write_only_service | matches_file "$only_service" &&
-                systemctl is-enabled --quiet wobbegong-only-updates.timer && no_update_overrides; then
-            write_only_timer | run_privileged tee "$only_timer" >/dev/null
-            run_privileged systemctl daemon-reload
-            echo 'Your existing Wobbegong-only timer now checks every 15 minutes.'
-        fi
-        return 0
-    fi
-    check_update_policy
-    if [ "$update_mode" = automatic ]; then
-        write_only_service | run_privileged tee "$only_service" >/dev/null
-        write_only_timer | run_privileged tee "$only_timer" >/dev/null
-        run_privileged chmod 0644 "$only_service" "$only_timer"
-        run_privileged systemctl daemon-reload
-        run_privileged systemctl enable --now wobbegong-only-updates.timer
-    elif [ -f "$only_timer" ] || [ -f "$only_service" ]; then
-        if [ -f "$only_timer" ]; then
-            run_privileged systemctl disable --now wobbegong-only-updates.timer
-        fi
-        run_privileged rm -f -- "$only_timer" "$only_service"
-        run_privileged systemctl daemon-reload
-    fi
-    if [ "$manager" = apt ]; then
-        run_privileged rm -f "$apt_updates"
-    elif [ -f "$arch_timer" ]; then
-        run_privileged systemctl disable --now wobbegong-arch-updates.timer
-    fi
-    printf '%s\n' "$update_mode" >"$work/update-mode"
-    run_privileged install -D -m 0644 "$work/update-mode" "$mode_file"
-    case "$update_mode" in
-        automatic) echo 'Automatic updates enabled for Wobbegong alone every 15 minutes.' ;;
-        ask) echo 'Wobbegong will ask before installing updates while the app is open.' ;;
-        manual) echo 'Manual updates selected. Check for updates in Settings when ready.' ;;
-    esac
-    echo 'Independent system update jobs are unchanged.'
-}
 configure_updates
 
 # Keep optional media tools out of the Wobbegong transaction. A failed helper

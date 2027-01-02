@@ -20124,7 +20124,7 @@ class WobbegongSecureClientTests(unittest.TestCase):
             expect(now).to_be_visible()
             expect(page.locator("#vault-update-installed")).to_have_text("0.1.9-1")
             expect(page.locator("#vault-update-offered")).to_have_text("0.1.10-1")
-            expect(page.locator("#vault-update-steps")).to_contain_text("Other packages and your update schedule stay unchanged")
+            expect(page.locator("#vault-update-steps")).to_contain_text("automatic updates for Wobbegong alone")
             expect(page.locator("#vault-update-steps")).to_contain_text("administrator password")
             now.evaluate("button => button.click()")
             self.assertEqual(launches, [])
@@ -20246,16 +20246,29 @@ class WobbegongSecureClientTests(unittest.TestCase):
             self.assertEqual(len(checks), previous + 2)
             mode = "automatic"
             outcome = "available"
-            page.reload()
-            expect(prompt).to_contain_text("Automatic updates are selected")
+            with page.expect_response("**/api/v1/updates/check"):
+                page.reload()
+            expect(prompt).to_be_hidden()
             expect(yes).to_be_hidden()
             page.locator("#btn-footer-vault").click()
             update.click()
+            expect(result).to_have_text("Test available")
+            expect(page.locator("#vault-update-privacy")).to_contain_text("Automatic mode")
+            expect(page.locator("#vault-update-system")).to_be_hidden()
             expect(preference).to_be_hidden()
             expect(now).to_be_hidden()
             expect(manual).to_be_hidden()
+            outcome = "unavailable"
             check_button.click()
-            expect(result).to_contain_text("Automatic updates are selected")
+            expect(result).to_have_text("Test unavailable")
+            expect(manual).to_be_hidden()
+            expect(primary_copy).to_be_hidden()
+            expect(now).to_be_hidden()
+            outcome = "withdrawn"
+            check_button.click()
+            expect(result).to_contain_text("Updates paused")
+            expect(manual).to_be_hidden()
+            expect(now).to_be_hidden()
             outcome = "current"
             installed = "0.1.8-1"
             check_button.click()

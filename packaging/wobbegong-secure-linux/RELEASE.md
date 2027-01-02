@@ -428,17 +428,20 @@ then update the advisory. Do not clear a user's saved restriction.
 ### Linux v0.1.9 development builds
 
 The [development update modes](PUBLIC_INSTALL.md#development-update-modes)
-require the matching installer and native client. An unattended run or
-`--update-only` without a mode flag preserves the existing preference.
+require the matching installer and native client. Normal setup, unattended
+installs and `--update-only` select Automatic unless given an explicit
+mode flag. Public Debian and pacman packages apply the same policy on
+direct upgrades from the configured signed repository. The installer
+suppresses the package hook while it handles the transaction itself.
 Run `wbg updates` to compare `/etc/wobbegong/update-mode` with the timer state.
 
 **Automatic** schedules `wobbegong-only-updates.timer` at minutes 00,
 15, 30 and 45, with one catch-up after missed runs. Neither full-system
-pacman upgrades nor shared APT jobs run on this timer. An ordinary update
-migrates the enabled, unmodified daily Wobbegong-only timer. Disabled,
-custom and full-system schedules do not migrate. The installer refuses
-to overwrite custom units.
-**Ask first** and **Manual** turn off Wobbegong’s scheduled installation.
+pacman upgrades nor shared APT jobs run on this timer. Existing managed
+preferences and disabled timers switch to Automatic. The installer leaves
+custom units, overrides, masks and independent jobs alone.
+**Ask first** and **Manual** turn off Wobbegong’s scheduled installation
+until the next normal installation or upgrade.
 Ask first checks after unlock and every 15 minutes while the local desktop
 is visible. Manual waits for a user request. The portable desktop still
 requires manual installation.

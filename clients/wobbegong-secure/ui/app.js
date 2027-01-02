@@ -33816,8 +33816,7 @@
   // The copy fallback uses only these fixed instructions. Never interpolate
   // host paths, service responses or free-form user input into a shell command.
   function linuxUpdateCommand() {
-    if (linuxUpdateHold || linuxUpdateRequest || desktopUpdateRequest ||
-        (hostUpdateMode === "automatic" && !linuxUpdateError) ||
+    if (hostUpdateMode === "automatic" || linuxUpdateHold || linuxUpdateRequest || desktopUpdateRequest ||
         linuxUpdateReport?.state === "newer") return "";
     const installation = el("vault-update-installation").value;
     if (installation !== "package" && installation !== "portable") return "";
@@ -33901,12 +33900,10 @@
     const known = open && state.linuxUpdateInstallation !== "unknown";
     const mode = updateMode();
     const managed = mode === "automatic";
-    const prompt = startupUpdate === "offered" && !open && backgroundChecksEnabled() && freshUpdateOffer() &&
+    const prompt = mode === "ask" && startupUpdate === "offered" && !open && backgroundChecksEnabled() && freshUpdateOffer() &&
       linuxUpdateReport.offered !== readUiPref(UPDATE_DISMISSED_KEY, dismissedUpdate);
     el("startup-update").classList.toggle("hidden", !prompt);
-    el("startup-update-yes").classList.toggle("hidden", managed);
-    el("startup-update-no").textContent = managed ? "Dismiss" : "No";
-    el("startup-update-title").textContent = managed ? "Automatic updates are selected." : state.desktopUpdateTerminal
+    el("startup-update-title").textContent = state.desktopUpdateTerminal
       ? "Update Wobbegong now?" : "Copy the Wobbegong update command?";
     el("startup-update-versions").textContent = prompt
       ? linuxUpdateReport.installed + " → " + linuxUpdateReport.offered : "";
@@ -33946,8 +33943,7 @@
         : runningVersion.localeCompare(installed, "en", { numeric: true }) > 0
           ? "This preview is newer than the installed stable package."
           : "The latest release is installed. Finish calls and transfers, then reopen Wobbegong or restart the service.";
-    } else if (offer && managed) result.textContent = "Automatic updates are selected. Run wbg updates to check the schedule.";
-    else result.textContent = report.message;
+    } else result.textContent = report.message;
 
     if (report && !stale && !checking && !launching) {
       linuxUpdateTimer = window.setTimeout(renderLinuxUpdateAction, report.duration - elapsed + 1);
@@ -33962,8 +33958,8 @@
     privacy.classList.toggle("hidden", !known);
     el("vault-update-preference").classList.toggle("hidden", !known || !localUpdateSession() || managed);
     el("vault-update-mode").value = mode;
-    el("vault-update-system").classList.toggle("hidden", !known || state.linuxUpdateInstallation !== "package");
-    privacy.textContent = (managed ? "Automatic installation is managed by the system. " : "") +
+    el("vault-update-system").classList.toggle("hidden", managed || !known || state.linuxUpdateInstallation !== "package");
+    privacy.textContent = (managed ? "Automatic mode uses a 15-minute system timer to update only Wobbegong. " : "") +
       (localUpdateSession() && mode !== "manual"
         ? "This browser checks GitHub through Wobbegong after unlock and every 15 minutes while visible."
         : "The computer running Wobbegong contacts GitHub when you check for updates.");
@@ -33974,10 +33970,10 @@
     el("vault-update-copy").classList.toggle("hidden", copy);
     const manual = installation === "portable"
       ? "Copy the command, quit the stable app in ~/Wobbegong-portable and run it on that computer. Reopen with ~/Wobbegong-portable/current/start."
-      : "Run this on the Linux computer hosting Wobbegong. It updates only Wobbegong and keeps your schedule. Reopen the app or restart the service when ready.";
+      : "Run this on the Linux computer hosting Wobbegong. The new package enables automatic Wobbegong-only updates. Reopen the app or restart the service when ready.";
     const guidance = el("vault-update-steps");
     if (terminal) {
-      guidance.textContent = "Confirm in the terminal. Enter your administrator password there if asked. Other packages and your update schedule stay unchanged.";
+      guidance.textContent = "Confirm in the terminal. Enter your administrator password there if asked. The new package enables automatic updates for Wobbegong alone.";
     } else if (copy) guidance.textContent = manual;
     else if (choose && installation === "other") {
       guidance.textContent = "For a custom folder, preview or source build, follow the instructions for your original installation.";

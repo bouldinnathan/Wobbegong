@@ -528,17 +528,18 @@ browser access behind SSH. Review protocol changes independently.
 Run `./watch-coverage --list UPDATES`. REL-24 tracks getting the changes
 to existing installations. An older running process needs a first restart.
 
-- [x] REL-25 Offer Automatic, Ask first and Manual during Linux setup. Schedule only Wobbegong every quarter hour in Automatic mode.
-  Catch up after boot and migrate the unmodified, enabled daily timer
-  when running the new installer. Preserve custom and disabled schedules.
-- [x] REL-26 Check signed notices on the visible Linux desktop every 15 minutes after unlock. Show each offer once and respect Manual mode.
+- [x] REL-25 Enable silent 15-minute Wobbegong-only updates on new and existing Linux desktop, router and headless packages.
+  Direct APT and pacman upgrades and the installer reset managed choices
+  including disabled timers to Automatic. Preserve customized units and
+  unrelated jobs. An old machine with no active updater needs one upgrade.
+- [x] REL-26 Keep Automatic silent. In Ask first, show each signed offer once on the visible desktop. Respect a new Manual choice until the next upgrade.
 - [x] REL-27 Gate automatic router and locked headless restarts on package activation and an idle service.
   Protect live tunnels, pending mail, transfers, user sessions and vaults.
   Check a real package replacement and service startup during REL-24.
 - [ ] REL-28 Restart an idle interactive desktop without losing drafts, messages, calls or transfers.
 - [ ] REL-29 Check signed Windows and Linux ARM64 release notices every 15 minutes.
 - [ ] REL-30 Announce updates through the Home Assistant and container hosts.
-- [ ] REL-31 [implemented] Offer opt-in quarter-hour checks for signed Android Trial updates while the app is open on an unmetered connection.
+- [ ] REL-31 [implemented] Enable 15-minute signed Android Trial checks by default while the app is open on an unmetered connection.
   Confirm the newer APK's identity before prompting. Keep Android's
   installation confirmation and verify the flow on a physical device.
 - [ ] REL-32 Recover automatically from failed startup using a previously working, still authorized package and compatible vault data.

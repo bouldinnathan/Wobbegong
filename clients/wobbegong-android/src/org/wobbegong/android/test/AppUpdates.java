@@ -41,13 +41,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import javax.net.ssl.HttpsURLConnection;
 
-/** An opt-in Android trial update. No WebView, vault access or background network checks. */
+/** Signed Android Trial updates. No WebView, vault access or background network checks. */
 public final class AppUpdates extends Activity {
     private static final String SOURCE =
         "https://github.com/bouldinnathan/Wobbegong/releases/download/android-trial/wobbegong-android.apk";
     private static final int MAX_BYTES = 128 * 1024 * 1024;
     private static final long INTERVAL = 15 * 60_000L;
-    private static final String ASK_FIRST = "ask-first";
+    // Reset the previous trial's Manual choice once. Honor choices made after the switch.
+    private static final String ASK_FIRST = "ask-first-v2";
     private static final String KEEP_DATA = " Keep Wobbegong Trial and its data on this device.";
     private static WeakReference<AppUpdates> current = new WeakReference<>(null);
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -96,7 +97,7 @@ public final class AppUpdates extends Activity {
 
         @Override public void run() {
             handler.removeCallbacks(this);
-            if (!settings.getBoolean(ASK_FIRST, false) || owner.isFinishing() || owner.isDestroyed()) return;
+            if (!Policy.askFirst(settings) || owner.isFinishing() || owner.isDestroyed()) return;
             long now = System.currentTimeMillis();
             long delay = Policy.remaining(now, settings.getLong("attempt", 0));
             handler.postDelayed(this, delay == 0 ? INTERVAL : delay);
@@ -137,7 +138,7 @@ public final class AppUpdates extends Activity {
                 PackageInfo update = verify(manager, installed, file);
                 handler.post(() -> {
                     if (worker != task || owner.isFinishing() || owner.isDestroyed()
-                            || !settings.getBoolean(ASK_FIRST, false)) return;
+                            || !Policy.askFirst(settings)) return;
                     settings.edit().putString("verified-tag", tag).apply();
                     if (update.applicationInfo.minSdkVersion > Build.VERSION.SDK_INT ||
                             !Policy.newer(code(installed), code(update))) return;
@@ -239,7 +240,7 @@ public final class AppUpdates extends Activity {
         SharedPreferences prefs = preferences(this);
         Switch schedule = new Switch(this);
         schedule.setFilterTouchesWhenObscured(true);
-        schedule.setChecked(prefs.getBoolean(ASK_FIRST, false));
+        schedule.setChecked(Policy.askFirst(prefs));
         schedule.setText(schedule.isChecked() ? "Ask first" : "Manual");
         schedule.setOnCheckedChangeListener((toggle, enabled) -> {
             toggle.setText(enabled ? "Ask first" : "Manual");
@@ -247,8 +248,8 @@ public final class AppUpdates extends Activity {
         });
         pane.addView(schedule);
         TextView explanation = new TextView(this);
-        explanation.setText("Manual checks only when you tap. Turn on Ask first to check GitHub every "
-            + "15 minutes while the main screen is active on an unmetered network. GitHub sees your IP. "
+        explanation.setText("Ask first checks GitHub every 15 minutes while the main screen is active "
+            + "on an unmetered network. Switch to Manual to check only when you tap. GitHub sees your IP. "
             + "The first check and changed builds can download up to 128 MiB to verify the signature. "
             + "Without a change marker, check manually. Android always asks before installing.");
         pane.addView(explanation);
@@ -495,6 +496,10 @@ public final class AppUpdates extends Activity {
 
         static boolean newer(long installed, long candidate) {
             return candidate > installed && candidate <= 2_100_000_000L;
+        }
+
+        static boolean askFirst(SharedPreferences settings) {
+            return settings.getBoolean(ASK_FIRST, true);
         }
 
         static long remaining(long now, long last) {

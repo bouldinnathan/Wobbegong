@@ -5,7 +5,7 @@ import os
 import shutil
 import subprocess
 
-from native_layout import installed_files
+from native_layout import installed_files, package_hooks
 
 
 GLIBC = (2, 41, 0)
@@ -56,6 +56,8 @@ def write_package(destination, payload, manifest, license_text, version, epoch, 
         for name, (data, _) in sorted(files.items())
     )
     files.update({"DEBIAN/control": (control.encode(), 0o644), "DEBIAN/md5sums": (md5sums.encode(), 0o644)})
+    for name, script in package_hooks(profile, "debian").items():
+        files[f"DEBIAN/{name}"] = (script, 0o755)
     root = destination.parent / "debian-root"
     for name, (data, mode) in files.items():
         path = root / name

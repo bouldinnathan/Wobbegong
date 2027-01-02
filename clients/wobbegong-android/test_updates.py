@@ -209,6 +209,7 @@ class TrialTests(unittest.TestCase):
 JVM_CHECK = r"""
 package org.wobbegong.android.test;
 import org.wobbegong.android.test.MailboxCheckService.Interruption;
+import android.content.SharedPreferences;
 import android.content.pm.PackageInstaller;
 import java.io.*;
 import java.net.HttpURLConnection;
@@ -1440,6 +1441,17 @@ public class Check {
         assert !Policy.newer(3, 3);
         assert !Policy.newer(3, 2);
         assert !Policy.newer(3, Long.MAX_VALUE);
+        // An old Manual choice resets once. New choices survive later upgrades.
+        for (Boolean saved : new Boolean[] {null, false, true}) {
+            SharedPreferences prefs = (SharedPreferences) java.lang.reflect.Proxy.newProxyInstance(
+                Check.class.getClassLoader(), new Class<?>[] {SharedPreferences.class}, (proxy, method, values) -> {
+                    assert "getBoolean".equals(method.getName());
+                    if ("ask-first".equals(values[0])) return false;
+                    assert "ask-first-v2".equals(values[0]);
+                    return saved == null ? values[1] : saved;
+                });
+            assert Policy.askFirst(prefs) == (saved == null || saved);
+        }
         // Resuming the trial cannot turn a 15-minute check into one per tap.
         assert Policy.remaining(1_000_000, 0) == 0;
         assert Policy.remaining(1_000_000, 1_000_000) == 900_000;

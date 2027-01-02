@@ -182,6 +182,10 @@ class ReleaseInventoryTests(unittest.TestCase):
     def test_public_launchers_must_match_the_archive_commit(self):
         inputs = {
             "native_layout.py": b"flag = '--offline'",
+            "arch.py": b'hooks = package_hooks(profile, "arch")',
+            "debian.py": b'package_hooks(profile, "debian")',
+            "PKGBUILD.in": b"@INSTALL_SCRIPT@",
+            "install-release.sh": b"package_update_policy() {",
             "public.desktop.in": b"Exec=/usr/bin/wobbegong",
             "public-router-settings.desktop.in": b"Exec=/usr/bin/wbg router settings",
             "native-headless.service.in": b"ExecStart=/usr/bin/wobbegong @NETWORK_FLAG@",

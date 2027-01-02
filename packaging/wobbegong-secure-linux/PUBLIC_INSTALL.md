@@ -100,11 +100,13 @@ These options require the **v0.1.9 development** Linux package and
 installer. The v0.1.8 download commands on this page still use the daily
 timer and do not accept `--ask-updates`.
 
-On a fresh interactive installation, **Enter** selects **1. Automatic**.
-On an existing installation, **Enter** keeps your choice.
-Select **2. Ask first** or **3. Manual** to turn off Wobbegong’s automatic
-installation schedule. The one-time Arch or Manjaro system upgrade
-question is separate.
+Setup, unattended installs, `--update-only` and direct APT or pacman
+package upgrades switch managed installations to **Automatic** without
+asking a scheduling question. This includes previously disabled timers,
+Ask first and Manual. The one-time Arch or Manjaro system upgrade question
+is separate. Scheduled updates never request a full system upgrade.
+An old installation with no updater needs to receive the package once
+through a system update or the new installer.
 
 For an installed APT or pacman package, choose **one** row. Run the
 command as your regular user, confirm in the terminal and authorize
@@ -126,13 +128,15 @@ development installer.
   while the local desktop is visible. A headless client or router with no
   open desktop cannot show a prompt.
 - **Manual** waits for **Settings → Update → Check for updates** or a
-  command. Use `wbg updates install` for a one-time update in any mode.
+  command. An ordinary `wbg updates install` switches back to Automatic.
 
 Check the selected mode and actual timer status with `wbg updates`.
-An ordinary installer update preserves the mode and migrates an enabled,
-unmodified daily Wobbegong-only timer to the quarter-hour schedule.
-Disabled, customized and full-system schedules do not migrate. Independent
-system jobs remain separate. [Portable desktops](#portable-desktop)
+Automatic updates run without a desktop prompt, terminal or administrator
+password. An explicit Ask first or Manual choice lasts until the next
+ordinary installation or upgrade. Wobbegong replaces its own old daily
+and full-system policies. Customized units, masks, independent operating
+system jobs and unrelated packages are left alone. Repair and offline
+transfers preserve the schedule. [Portable desktops](#portable-desktop)
 require manual installation.
 
 After switching from v0.1.8, restart the desktop or service once. A running

@@ -2,6 +2,7 @@
 """Exercise the release installer in a disposable filesystem with no network."""
 
 import platform
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -29,6 +30,15 @@ ADDRESSES = """\
 3: wlan0    inet 192.168.1.50/24 brd 192.168.1.255 scope global dynamic wlan0
 """
 STUB = r"""#!/bin/sh
+# Strip the package-hook coordination variable before matching commands.
+if [ "${0##*/}" = sudo ]; then
+    if [ "${1:-}" = WBG_INSTALLER_SCHEDULE=1 ]; then
+        shift
+    elif [ "${2:-}" = WBG_INSTALLER_SCHEDULE=1 ]; then
+        shift 2
+        set -- -n "$@"
+    fi
+fi
 echo "${0##*/} $*" >> "$HOME/calls"
 # Record the original invocation before emulating noninteractive sudo.
 if [ "${0##*/}" = sudo ] && [ "${1:-}" = -n ]; then
@@ -161,7 +171,7 @@ class RouterInstallerTests(unittest.TestCase):
         for directory in ("/lib", "/lib64", "/usr/lib", "/usr/lib64"):
             if Path(directory).is_dir():
                 cls.base.extend(["--ro-bind", directory, directory])
-        for name in "sh id uname awk grep cat mkdir mktemp rm cmp cp install tee stat".split():
+        for name in "sh id uname awk grep cat mkdir mktemp rm cmp cp install tee stat chmod".split():
             binary = shutil.which(name)
             if not binary:
                 raise unittest.SkipTest(f"Missing installer prerequisite: {name}")
@@ -193,7 +203,7 @@ class RouterInstallerTests(unittest.TestCase):
             "--ro-bind", self.home / "os-release", "/etc/os-release",
             "--ro-bind", self.home / "passwd", "/etc/passwd", "--ro-bind", INSTALLER, "/installer",
         ]
-        (self.home / "etc").mkdir(exist_ok=True)
+        (self.home / "etc/systemd/system").mkdir(exist_ok=True, parents=True)
         menu = self.home / "menu.desktop"
         if menu.exists():
             command.extend(["--setenv", "DISPLAY", ":99", "--ro-bind", menu,
@@ -287,7 +297,7 @@ class RouterInstallerTests(unittest.TestCase):
                 self.assertNotIn("router approve", calls)
                 self.assertNotIn("SHA256:", self.output)
 
-    def test_rerun_preserves_saved_settings_and_blank_keeps_update_preference(self):
+    def test_rerun_preserves_router_and_enables_silent_updates(self):
         saved = (
             "WBG_ROUTER_LISTEN=10.1.0.2:20000\n"
             "WBG_ROUTER_BOOTSTRAP=10.1.0.3:19410#AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\n"
@@ -298,7 +308,7 @@ class RouterInstallerTests(unittest.TestCase):
         self.assertEqual(self.config.read_text(), saved)
         self.assertNotIn("wbg relay trust", calls)
         self.assertNotIn("unattended-upgrades", calls)
-        self.assertNotIn("52wobbegong-updates", calls)
+        self.assertIn("enable --now wobbegong-only-updates.timer", calls)
 
     def test_declining_arch_upgrade_continues_with_only_wobbegong(self):
         for answer in ("", "n", "No", "invalid\nn"):
@@ -370,6 +380,42 @@ class RouterInstallerTests(unittest.TestCase):
             with self.subTest(options=options):
                 self.unattended(*options, expected=1)
 
+    def test_direct_package_upgrade_activates_and_removal_cleans_only_owned_units(self):
+        # Execute real hooks in the networkless root, with a recording systemctl.
+        layout = runpy.run_path(str(INSTALLER.with_name("native_layout.py")))
+        for family in ("debian", "arch"):
+            with self.subTest(family=family):
+                root = self.home / "etc"
+                for directory in ("apt/sources.list.d", "pacman.d", "systemd/system"):
+                    (root / directory).mkdir(parents=True, exist_ok=True)
+                (root / "pacman.conf").write_text("[options]\n")
+                (self.home / "migration").write_text("success")
+                self.unattended("--desktop", "--manual-updates", "--wobbegong-only", arch=family == "arch")
+                hooks = layout["package_hooks"](layout["PUBLIC"], family)
+                for name, data in hooks.items():
+                    (self.home / name).write_bytes(data)
+                install = (["postinst", "configure", "0.1.8-1"] if family == "debian" else
+                           ["-c", ". ./wobbegong.install && post_upgrade 0.1.9-1 0.1.8-1"])
+                remove = (["prerm", "remove"] if family == "debian" else
+                          ["-c", ". ./wobbegong.install && pre_remove 0.1.9-1"])
+                log = self.home / "calls"
+                log.write_text("")
+                self.sandbox(*install)
+                timer = root / "systemd/system/wobbegong-only-updates.timer"
+                self.assertIn("enable --now wobbegong-only-updates.timer", log.read_text(), self.output)
+                self.assertIn("OnCalendar=*-*-* *:00/15:00", timer.read_text())
+                self.assertEqual((root / "wobbegong/update-mode").read_text(), "automatic\n")
+                self.assertNotRegex(log.read_text(), r"(?m)^(?:sudo|apt-get|pacman) ")
+                original = timer.read_text()
+                timer.write_text(original + "# local edit\n")
+                self.sandbox(*install)
+                self.sandbox(*remove)
+                self.assertEqual(timer.read_text(), original + "# local edit\n")
+                timer.write_text(original)
+                self.sandbox(*remove)
+                self.assertFalse(timer.exists() or timer.with_suffix(".service").exists())
+                self.assertFalse((root / "wobbegong/update-mode").exists())
+
     def test_ubuntu_unattended_checks_command_access_without_a_sudo_ticket(self):
         self.unattended("--headless", ubuntu="25.10", expected=1)
         calls = self.unattended("--headless", ubuntu="26.04")
@@ -383,7 +429,7 @@ class RouterInstallerTests(unittest.TestCase):
         self.assertIn("WBG_ROUTER_BOOTSTRAP=none\n", self.config.read_text())
         self.assertNotIn("wbg relay trust", calls)
         self.assertIn("enable --now wobbegong-router.service", calls)
-        self.assertNotIn("52wobbegong-updates", calls)
+        self.assertIn("enable --now wobbegong-only-updates.timer", calls)
         self.config.unlink()
         self.addresses.write_text("2: eth0    inet 203.0.113.17/24 scope global eth0\n")
         calls = self.unattended("--router")
@@ -391,7 +437,7 @@ class RouterInstallerTests(unittest.TestCase):
         self.assertIn("--no-block wobbegong-router.service", calls)
         self.assertNotIn("Router listening", self.output)
 
-    def test_unattended_client_roles_preserve_selection_and_only_change_updates_on_request(self):
+    def test_unattended_client_roles_preserve_selection_and_migrate_managed_updates(self):
         (self.home / "migration").write_text("success")
         (self.home / "etc/apt/sources.list.d").mkdir(parents=True)
         setting = self.home / "etc/apt/apt.conf.d/52wobbegong-updates"
@@ -416,7 +462,7 @@ class RouterInstallerTests(unittest.TestCase):
         calls = self.unattended("--desktop", "--manual-updates")
         self.assertNotRegex(calls, r"(?m)^(wobbegong |wbg desktop)")
         self.assertFalse(setting.exists())
-        (self.home / "etc/systemd/system").mkdir(parents=True)
+        (self.home / "etc/systemd/system").mkdir(parents=True, exist_ok=True)
         marker = self.home / "etc/wobbegong/update-mode"
         self.assertEqual(marker.read_text(), "manual\n")
         calls = self.unattended("--desktop", "--auto-updates")
@@ -428,20 +474,21 @@ class RouterInstallerTests(unittest.TestCase):
         self.assertEqual(marker.read_text(), "ask\n")
         self.assertIn("disable --now wobbegong-only-updates.timer", calls)
         calls = self.unattended("--update-only")
-        self.assertEqual(marker.read_text(), "ask\n")
-        self.assertNotIn("systemctl enable", calls)
+        self.assertEqual(marker.read_text(), "automatic\n")
+        self.assertIn("enable --now wobbegong-only-updates.timer", calls)
 
-    def test_fresh_setup_recommends_automatic_and_reruns_keep_preferences(self):
+    def test_fresh_and_existing_setups_do_not_prompt_for_updates(self):
         (self.home / "migration").write_text("fresh")
         (self.home / "etc/apt/sources.list.d").mkdir(parents=True)
         (self.home / "etc/systemd/system").mkdir(parents=True)
         (self.home / "os-release").write_text("ID=debian\nVERSION_ID=13\n")
         (self.home / "menu.desktop").write_text("Exec=/usr/bin/wbg desktop\n")
         marker = self.home / "etc/wobbegong/update-mode"
-        for response, selected in (("", "automatic"), ("2", "ask"), ("", "ask"), ("3", "manual"), ("1", "automatic")):
+        for options, selected in (([], "automatic"), (["--ask-updates"], "ask"), ([], "automatic"),
+                                  (["--manual-updates"], "manual"), ([], "automatic")):
             (self.home / "calls").write_text("")
-            self.sandbox("/installer", "--desktop", answers=response + "\n")
-            self.assertIn("Automatic (recommended)", self.output)
+            self.sandbox("/installer", "--desktop", *options)
+            self.assertNotIn("How should this computer update", self.output)
             self.assertEqual(marker.read_text(), selected + "\n")
             self.assertEqual(marker.stat().st_mode & 0o777, 0o644)
             self.assertEqual((self.home / "etc/systemd/system/wobbegong-only-updates.timer").exists(),
@@ -522,7 +569,7 @@ class RouterInstallerTests(unittest.TestCase):
         unit.write_text("disabled")
         calls = self.unattended("--router")
         self.assertEqual(self.config.read_text(), settings)
-        self.assertNotIn("enable --now", calls)
+        self.assertNotIn("enable --now wobbegong-router.service", calls)
         self.assertNotIn("enable-linger", calls)
 
     def test_settings_check_reports_local_failures_before_downloading(self):
@@ -555,7 +602,7 @@ class RouterInstallerTests(unittest.TestCase):
             self.assertNotIn("yt-dlp", self.unattended("--desktop", "--wobbegong-only", arch=arch))
         self.assertNotIn("yt-dlp", self.unattended("--headless"))
 
-    def test_unattended_arch_upgrade_needs_separate_consent_and_does_not_schedule_updates(self):
+    def test_unattended_arch_upgrade_needs_separate_consent_and_schedules_only_wobbegong(self):
         self.unattended("--desktop", "--auto-updates", arch=True, answers="y\n", expected=1)
         calls = self.unattended("--desktop", "--accept-system-upgrade", arch=True)
         transactions = [line.split() for line in calls.splitlines() if " pacman -Syu " in line]
@@ -588,9 +635,10 @@ class RouterInstallerTests(unittest.TestCase):
                 self.assertNotIn("-Syu", calls)
                 calls = self.unattended("--update-only", arch=arch)
                 self.assertNotIn("yt-dlp", calls)
-                self.assertNotRegex(calls, r"(?m)^(wbg |curl |gpg |systemctl --user |sudo .* (tee|pacman-key|systemctl) )")
-                self.assertTrue(old.exists())
-                self.assertFalse(timer.exists())
+                self.assertNotRegex(calls, r"(?m)^(wbg |curl |gpg |systemctl --user |sudo .* pacman-key )")
+                self.assertEqual(old.exists(), arch)
+                self.assertIn("enable --now wobbegong-only-updates.timer", calls)
+                self.assertIn("OnCalendar=*-*-* *:00/15:00", timer.read_text())
                 self.assertIn(scoped, calls)
                 if arch:
                     self.assertIn("--needed wobbegong/wobbegong>=0.1.3-1", calls)
@@ -622,16 +670,17 @@ class RouterInstallerTests(unittest.TestCase):
                 schedule = timer.read_text()
                 for daily in (DAILY_TIMER, DAILY_TIMER.replace("30m\n", "30m\nPersistent=true\n")):
                     timer.write_text(daily)
-                    for condition in ("disabled", "drop-in"):
-                        flag = self.home / condition
-                        flag.touch()
-                        self.unattended("--update-only", arch=arch)
-                        self.assertEqual(timer.read_text(), daily)
-                        flag.unlink()
+                    flag = self.home / "drop-in"
+                    flag.touch()
+                    self.unattended("--update-only", arch=arch)
+                    self.assertEqual(timer.read_text(), daily)
+                    flag.unlink()
+                    disabled = self.home / "disabled"
+                    disabled.touch()
                     calls = self.unattended("--update-only", arch=arch)
+                    disabled.unlink()
                     self.assertEqual(timer.read_text(), schedule)
-                    self.assertNotIn("enable --now", calls)
-                    self.assertNotIn("disable --now", calls)
+                    self.assertIn("enable --now wobbegong-only-updates.timer", calls)
                     timer.write_text(daily)
                     self.unattended("--update-only", "--auto-updates", arch=arch)
                     self.assertEqual(timer.read_text(), schedule)
@@ -773,6 +822,9 @@ class RouterInstallerTests(unittest.TestCase):
         key.parent.mkdir(parents=True)
         for arch in (False, True):
             source = root / ("pacman.d/wobbegong.conf" if arch else "apt/sources.list.d/wobbegong.sources")
+            # The two test systems do not share installed systemd units.
+            for suffix in ("service", "timer"):
+                (root / f"systemd/system/wobbegong-only-updates.{suffix}").unlink(missing_ok=True)
             contents = (f"[wobbegong]\nSigLevel = Required DatabaseRequired TrustedOnly\nServer = {old}/arch/$arch\n"
                         if arch else f"Types: deb\nURIs: {old}/apt\nSuites: stable\nComponents: main\n"
                         "Architectures: amd64\nSigned-By: /etc/apt/keyrings/wobbegong.gpg\n")
@@ -817,6 +869,10 @@ class RouterInstallerTests(unittest.TestCase):
                                      if committed else original)
                     self.assertEqual(key.read_text(), "public-key\n" if committed and not arch else before)
                     for path, content in saved.items():
+                        if not repair and not arch and ok and path.name == "52wobbegong-updates":
+                            self.assertFalse(path.exists())
+                            path.write_text(content)
+                            continue
                         extra = "\nInclude = /etc/pacman.d/wobbegong.conf\n" if (
                             committed and arch and path == root / "pacman.conf") else ""
                         self.assertEqual(path.read_text(), content + extra)
@@ -838,7 +894,7 @@ class RouterInstallerTests(unittest.TestCase):
                         self.assertNotIn("enable --now", calls)
                         if fault in ("empty", "older", "wrong-version"):
                             self.assertNotIn("Restart it when ready", self.output)
-                            self.assertNotRegex(calls, r"loginctl|daemon-reload|ui url|52wobbegong-updates")
+                            self.assertNotRegex(calls, r"loginctl|daemon-reload|ui url|sudo .*52wobbegong-updates")
                             if fault == "wrong-version":
                                 self.assertIn("did not install the offered", self.output)
                             else:
