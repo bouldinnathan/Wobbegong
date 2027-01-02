@@ -41,7 +41,10 @@ Use `./watch-coverage --list V015` for Linux v0.1.5 publication and
 The five SHIP steps cover different release outcomes. Update them
 in a separate command from other tasks
 so each edit changes one file atomically. Use `./watch_coverage --list ROUTING`
-for the three routing rounds.
+for all four routing rounds. Use `./watch-coverage --list ADAPTIVE` for
+[adaptive routing](PROJECT_PLAN.md#round-4--adaptive-routing-redundancy-and-automatic-failover).
+NET-29 through NET-41 cover network size, independent paths, receipt-based
+retries, offline replicas, privacy minimums and mixed-version operation.
 NET-19 through NET-23 cover two-router delivery. NET-28 checks the installed
 services across separate networks and a forwarded port. NET-24 and NET-25
 cover storage confirmations and diagnostics. NET-13 and NET-14 cover
@@ -61,7 +64,8 @@ keeps the original 22 checks for Linux v0.1.2 as new daily tasks are added.
 | Read the complete plan and decision map | `./watch_coverage --plan` |
 | See outstanding help requests and engineering blockers | `./watch-coverage --blockers` |
 | List every task grouped by section | `./watch_coverage --list` |
-| Show the three routing rounds in priority order | `./watch_coverage --list ROUTING` |
+| Show all four routing rounds in priority order | `./watch_coverage --list ROUTING` |
+| Show adaptive routing and automatic failover | `./watch-coverage --list ADAPTIVE` |
 | Show only networking tasks | `./watch_coverage --list NET` |
 | Record implementation awaiting verification | `./watch_coverage --state implemented DAY-01` |
 | Mark a verified result | `./watch_coverage --check DAY-01` |

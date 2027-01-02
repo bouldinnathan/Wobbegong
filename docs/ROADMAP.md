@@ -24,12 +24,16 @@ while fixing the first issue that interrupts an actual conversation.
    and get owner approval before publishing.
 3. **Develop networking and GrapheneOS together.** Once private text works,
    use the same router for the physical phone trial. Continue discovery,
-   trusted introductions and failover independently. Public routing needs
-   its own exposure and abuse review.
+   trusted introductions and [adaptive routing](PROJECT_PLAN.md#round-4--adaptive-routing-redundancy-and-automatic-failover).
+   Keep one-router networks usable. With two shared routers, either should
+   handle delivery independently. As the mesh grows, prefer separate
+   two-router paths and preserve each user's privacy minimum. Follow the
+   work with `./watch-coverage --list ADAPTIVE`. Public routing needs its
+   own exposure and abuse review.
 4. **Expand from real use.** Improve calls and playback, then node management,
    distributed storage, communities, Discord migration and integrations.
    Keep Beta and production decisions separate from optional long-term work.
-   The [tracker guide](PROJECT_TRACKER.md) explains the seven views.
+   The [tracker guide](PROJECT_TRACKER.md) explains the available views.
 
 ### Existing Alpha milestones
 

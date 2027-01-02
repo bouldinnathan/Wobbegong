@@ -18,7 +18,8 @@ From the repository root, run `./watch_coverage` (also `./watch-coverage`)
 for progress, `./watch-coverage --list V016` for the [Linux v0.1.6 release](#linux-v016-release),
 `./watch-coverage --list V015` for the [preceding release](RELEASE_015.md),
 `./watch-coverage --list ROADMAP` for the current roadmap,
-`./watch_coverage --list ROUTING` for the three routing rounds,
+`./watch-coverage --list ADAPTIVE` for [adaptive routing](#round-4--adaptive-routing-redundancy-and-automatic-failover),
+`./watch_coverage --list ROUTING` for all four routing rounds,
 `./watch_coverage --list PATCH` for the Linux v0.1.3 checklist,
 `./watch_coverage --list LINUX` for Linux installation and updates,
 `./watch_coverage --list DAILY` for the first session
@@ -279,7 +280,8 @@ verified work in this plan, never elapsed effort or security assurance.
 
 | View | Dashboard label | Steps in order |
 | --- | --- | --- |
-| ROUTING | DM routing updates | NET-19 NET-20 NET-21 NET-22 NET-23 NET-28 NET-24 NET-25 NET-13 NET-14 NET-26 NET-27 NET-16 NET-17 NET-18 NET-10 NET-07 NET-12 |
+| ADAPTIVE | Adaptive routing | NET-29 NET-30 NET-31 NET-32 NET-33 NET-34 NET-35 NET-36 NET-37 NET-38 NET-39 NET-40 NET-41 |
+| ROUTING | DM routing updates | NET-19 NET-20 NET-21 NET-22 NET-23 NET-28 NET-24 NET-25 NET-13 NET-14 NET-26 NET-27 NET-16 NET-17 NET-18 NET-10 ADAPTIVE NET-07 NET-12 |
 | PATCH | Linux v0.1.3 trial | NET-19 NET-20 NET-21 NET-22 NET-23 NET-28 NET-25 DAY-09 NET-01 NET-06 REL-07 REL-08 REL-10 REL-11 REL-12 REL-20 |
 | LINUX | Linux install and update | REL-21 REL-13 REL-14 REL-15 REL-16 REL-18 REL-20 |
 | DAILY | Daily usability | REL-21 DAY-01 DAY-09 DAY-13 DAY-02 DAY-03 REL-05 DAY-04 DAY-11 DAY-12 REL-06 NET-11 DAY-05 MOB-02 MOB-07 DAY-06 REL-03 |
@@ -654,6 +656,84 @@ keeps the trusted-network restriction in place. It documents metadata,
 resource limits, emergency shutdown and remaining operational checks.
 No public list, automatic firewall change or internet rollout is approved.
 Independent and private installations must keep working without a public list.
+
+### Round 4 — Adaptive routing, redundancy and automatic failover
+
+**Goal.** Keep DMs moving whenever a permitted route exists. As the network
+grows, use extra routers to improve resilience and separate the sender from
+the recipient without asking either person to change settings. Run
+`./watch-coverage --list ADAPTIVE` for this round.
+
+Count distinct approved router identities that the client can reach and
+verify in the current mesh. Several addresses for one router count once.
+A connected router may have no path to this recipient. Choose from the
+paths that can actually carry the conversation and its receipts.
+
+| Reachable routers | Default behavior |
+| --- | --- |
+| 0 | Keep messages in the local outbox across restarts. Retry automatically when connectivity returns. |
+| 1 | Use the approved router if it can deliver or store the message. |
+| 2 | Keep both connected. When both desktops can reach either router, each can carry the conversation alone. |
+| 3 | Prefer a two-router path. Use the remaining router to replace a failed hop or carry traffic on its own if necessary. |
+| 4+ | Prefer multiple two-router paths that share no router. Favor different operators and networks where known. |
+| Large network | Keep a bounded set of active paths. Rank them by observed reliability, availability, diversity and performance. |
+
+These are preferences within the user's privacy rules. Keep a working
+permitted route while preparing a better one. If the only route falls
+below an explicit minimum, keep the message queued and explain why.
+Never bypass a block, a private mesh boundary or an intentional offline setting.
+
+**Two routers today.** Both desktops connect to A and B. Either path must
+carry messages and recipient confirmations in both directions.
+
+```text
+                ┌── Router A ──┐
+Desktop Alice ──┤              ├── Desktop Bob
+                └── Router B ──┘
+```
+
+**Four routers.** Prefer separate entry and exit routers on each path.
+Distinct router identities alone do not establish independent ownership.
+
+```text
+                ┌── Router A ── Router B ──┐
+Desktop Alice ──┤                          ├── Desktop Bob
+                └── Router C ── Router D ──┘
+```
+
+**Work to complete.** NET-19 through NET-28 cover earlier forwarding,
+receipts and recovery work. This round applies those guarantees across
+simultaneously available paths, including the return path for receipts.
+
+- [ ] NET-29 Count distinct approved, reachable routers per mesh. Verify identities, merge aliases and expire stale observations.
+- [ ] NET-30 Adjust the preferred hop count and number of active paths as routers join or leave. Avoid rapid switching during brief outages.
+- [ ] NET-31 In default mode, queue with zero routers and resume through a single approved router after an outage or restart.
+- [ ] NET-32 Maintain multiple active connections where possible. With two shared routers, let either carry DMs and receipts independently.
+- [ ] NET-33 Retry unconfirmed messages and lost receipts over another permitted path, even after a forwarding claim. Bound retries and use backoff.
+- [ ] NET-34 Mark a message delivered only after authenticating a recipient confirmation for that message and conversation. Keep forwarded, stored and read states separate.
+- [ ] NET-35 Deprioritize routes with repeated failures or misleading acknowledgments. Compare results across routes, allow recovery and account for offline recipients.
+- [ ] NET-36 Show each message once and preserve conversation order across concurrent arrivals, late retries, replicated inboxes and restarts.
+- [ ] NET-37 Replicate encrypted offline messages across eligible routers within storage and expiry limits. Track each storage acknowledgment and retire copies after delivery or expiry.
+- [ ] NET-38 Upgrade automatically to two-hop and then disjoint paths as the network grows. Score larger route sets by reliability, availability, diversity and performance.
+- [ ] NET-39 Verify reachability independently before reducing path diversity or hop count. A router claiming that its peers are offline cannot trigger a downgrade by itself.
+- [ ] NET-40 Enforce configured privacy minimums and mesh restrictions during failover. Explain why delivery is waiting and resume automatically when a qualifying route returns.
+- [ ] NET-41 Negotiate capabilities with supported older clients and routers. Preserve compatible delivery, queued messages and privacy rules across mixed-version upgrades.
+
+**Acceptance checks**
+
+1. With both desktops connected to A and B, disconnect A, silently drop
+   selected messages, then claim forwarding without delivery in separate
+   trials. Repeat with B and with a lost receipt. The other path completes
+   delivery in both directions. Each message appears once, and a router's
+   claim alone never marks it delivered.
+2. Take Bob offline, store encrypted copies on both routers, and remove
+   one router before Bob returns. Bob receives one copy from the survivor.
+   Restart Alice before the receipt returns and verify that it still resolves
+   the original outbox entry.
+3. Grow from zero to four routers, then remove them in reverse. Confirm
+   automatic upgrades, failover and queue recovery. Repeat with a strict
+   minimum, a false outage report and a supported older peer. A strict
+   client waits until its minimum is met again.
 
 ### Existing network capabilities and remaining work
 
