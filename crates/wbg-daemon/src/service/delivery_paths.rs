@@ -8,7 +8,7 @@ pub(super) enum Ingress {
     Normal,
     Independent,
     Forward {
-        preferred: Option<Router>,
+        preferred: Option<[Router; 2]>,
         required: bool,
     },
 }

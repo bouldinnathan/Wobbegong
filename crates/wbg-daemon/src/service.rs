@@ -3162,8 +3162,10 @@ impl DaemonCore {
                 Ingress::Independent
             } else {
                 Ingress::Forward {
-                    preferred: separate
-                        .and_then(|pair| entries.iter().position(|k| *k == key).map(|i| pair[i])),
+                    preferred: separate.and_then(|mut pair| {
+                        pair.swap(0, entries.iter().position(|k| *k == key)?);
+                        Some(pair)
+                    }),
                     required: prefer_forwarding,
                 }
             };
@@ -3287,14 +3289,24 @@ impl DaemonCore {
             let offset = attempt as usize % distinct_safety_hops.len();
             distinct_safety_hops.rotate_left(offset);
         }
+        let mut checks = MAX_SAFETY_RELAY_CHECKS;
         if let Ingress::Forward {
-            preferred: Some(key),
-            ..
+            preferred: Some(pair),
+            required,
         } = ingress
         {
-            distinct_safety_hops.sort_by_key(|hop| hop.hop_pk != key);
+            // One ingress cannot speak for the other. Keep the ordinary fallback
+            // candidate too, in case only the two recipient routers are linked.
+            checks += usize::from(required);
+            let ranked = if required { &pair[..] } else { &pair[..1] };
+            distinct_safety_hops.sort_by_key(|hop| {
+                ranked
+                    .iter()
+                    .position(|key| *key == hop.hop_pk)
+                    .unwrap_or(ranked.len())
+            });
         }
-        distinct_safety_hops.truncate(MAX_SAFETY_RELAY_CHECKS);
+        distinct_safety_hops.truncate(checks);
         for safety_hop in &distinct_safety_hops {
             let Some(entry) = entry else { break };
             if entry.hop_pk == target_pk {

@@ -2978,7 +2978,7 @@ async fn shared_routers_retry_a_stored_dm_when_only_the_recipient_moves() {
 
 #[cfg(not(feature = "experimental-remote"))]
 #[tokio::test]
-async fn three_routers_prefer_a_forwarded_backup_before_a_direct_primary() {
+async fn three_then_four_routers_check_both_ingresses_before_direct_fallback() {
     let tmp = TempDir::new().unwrap();
     let router = async |name: &str| {
         DaemonHandle::spawn(fast_daemon_config(&tmp.path().join(name), true))
@@ -3006,7 +3006,27 @@ async fn three_routers_prefer_a_forwarded_backup_before_a_direct_primary() {
     let sent = send_trial_dm(&a, &ab, "Use C to reach B").await;
     assert_eq!(ingress.overlay().router_traffic().forwarded, prior + 1);
     wait_for_trial_receipt(&a, &ab, &sent, "DeliveredToRecipient").await;
-    for node in [alice, bob, ingress, primary, standby] {
+
+    // C still has a tunnel to B but now reports NoRoute. Only D can forward.
+    let other = router("D").await;
+    let extra = json!({"peer_spec": other.peer_spec()});
+    assert_eq!(a.post("/api/v1/peers/add-relay", extra).await.0, 200);
+    other
+        .overlay()
+        .connect_relay(&standby.peer_spec())
+        .await
+        .unwrap();
+    ingress.overlay().set_router_draining(true);
+    let c = ingress.overlay().local_route_hop();
+    let exit = standby.overlay().local_route_hop();
+    assert!(ingress.overlay().has_live_relay_tunnel(&exit).await);
+    assert!(!alice.overlay().relay_can_forward(&c, &exit).await);
+    let prior = other.overlay().router_traffic().forwarded;
+    let sent = send_trial_dm(&a, &ab, "Use D to reach B").await;
+    assert_eq!(other.overlay().router_traffic().forwarded, prior + 1);
+    wait_for_trial_receipt(&a, &ab, &sent, "DeliveredToRecipient").await;
+    assert!(alice.overlay().has_live_relay_tunnel(&c).await);
+    for node in [alice, bob, ingress, other, primary, standby] {
         node.shutdown().await;
     }
 }
