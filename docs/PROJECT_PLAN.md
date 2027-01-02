@@ -33,7 +33,8 @@ result with `./watch_coverage --check DAY-01`. See the
 ### Proposed v0.1.9 checklist
 
 Run `./watch-coverage --list V019` for development and release progress.
-The private builds use [dc626c1](https://github.com/bouldinnathan/Wobbegong/commit/dc626c128559ce92875bc0a0f7f486392a425d6e).
+The private builds use [2372fbf](https://github.com/bouldinnathan/Wobbegong/commit/2372fbf80b06f7310dec60053ff03a7270312d74).
+Run `./watch-coverage --list UPDATES` for the 15-minute checks and restart work.
 The stable Linux packages still deliver v0.1.8. REL-23 tracks building
 the candidates. REL-24 tracks getting the update to installed systems.
 
@@ -514,10 +515,10 @@ browser access behind SSH. Review protocol changes independently.
   Keep private router pins and local Android test builds out of public
   packages. Record missing platforms and check each target separately.
   Native macOS and iOS packages are outside this round.
-  All eight candidates were built from dc626c1. The universal Android
-  Test and private ARM64 Lab APKs passed local signature checks. Neither
-  is an Android release. Physical device checks remain under MOB-02,
-  MOB-04 and MOB-07.
+  All eight candidates were built from 2372fbf. The universal Android
+  Test APK passed local signature checks. The separate private ARM64
+  Lab APK remains at dc626c1. Neither is an Android release. Physical
+  device checks remain under MOB-02, MOB-04 and MOB-07.
 - [ ] REL-24 Publish the v0.1.9 Linux release and refresh the signed APT, pacman and portable update channels.
   Update the single installer and the README commands. Verify that an
   installed v0.1.8 client sees the offer and can update Wobbegong alone.
@@ -531,7 +532,7 @@ to existing installations. An older running process needs a first restart.
   Catch up after boot and migrate the unmodified, enabled daily timer
   when running the new installer. Preserve custom and disabled schedules.
 - [x] REL-26 Check signed notices on the visible Linux desktop every 15 minutes after unlock. Show each offer once and respect Manual mode.
-- [ ] REL-27 Gate automatic router and locked headless restarts on package activation and an idle service.
+- [x] REL-27 Gate automatic router and locked headless restarts on package activation and an idle service.
   Protect live tunnels, pending mail, transfers, user sessions and vaults.
   Check a real package replacement and service startup during REL-24.
 - [ ] REL-28 Restart an idle interactive desktop without losing drafts, messages, calls or transfers.

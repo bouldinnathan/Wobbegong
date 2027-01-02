@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2027-01-02T12:48:16Z",
+  "updated_at": "2027-01-02T13:07:25Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "v0.1.9 development adds quarter-hour Wobbegong-only updates, selectable desktop prompts, signed Android Trial checks and idle service restart gates. On the same Linux host v0.1.8 showed a browser link and v0.1.9 played a public silent YouTube clip inline. Stable remains v0.1.8. See ./watch-coverage --list UPDATES for missing channels, desktop relaunch and recovery. Earlier eight-target candidates at dc626c1 predate this update."
+      "note": "Eight v0.1.9 private builds at 2372fbf include the Linux quarter-hour update modes and idle service checks. The local desktop preview played a public silent YouTube clip. Browser checks covered shared playback and update prompts. The signed Linux feed still offers v0.1.8-1. Android Test is locally signed. Trial signing, other update channels, desktop relaunch and rollback remain open. See ./watch-coverage --list UPDATES and --blockers."
     },
     {
       "id": "B-02",
