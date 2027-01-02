@@ -22,7 +22,8 @@ Playback does not imply an archival download. Uploaded media and permitted
 sources may use explicitly bounded encrypted caches; provider media needs its
 own current permissions and policy review. A private/deleted/unreachable YouTube
 video must be represented honestly when no permitted cached copy is available.
-The existing no-download/no-bypass YouTube profile below remains in force.
+The [YouTube profile](#youtube-profile) governs the official player. The
+development desktop also supports an independent [file player](#hosted-media-provider-adapters).
 
 ## Reusable encrypted attachments
 
@@ -1904,21 +1905,39 @@ portable policy or native OS constraints fail.
 
 ## Hosted-media provider adapters
 
-**Development desktop.** A YouTube link is local until you choose to open it
-or load the player. Choose **Play here** to watch alone or **Watch Together**
-to sync in a DM or Space. Each viewer chooses **Load YouTube player**.
-This uses the embedded player directly. There is no developer key, separate
-metadata request or Wobbegong lookup service. The published Linux v0.1.8
+**Development desktop.** Choose **Play here** to watch alone or **Watch Together**
+to sync in a DM or Space. Each viewer chooses a source. Opening the panel
+doesn't contact YouTube.
+
+- **Open local copy** plays an MP4 or WebM from your device. Choose the
+  same cut of the video so that timestamps line up. Wobbegong does not
+  upload the file or check that the two copies match.
+- **Play video** uses a recent `yt-dlp` on Linux to fetch a temporary copy
+  from YouTube. **Download video** saves those same bytes without fetching
+  them again. The file player adds no ads. Any ads recorded in the video remain.
+- **Load YouTube player** uses the official embedded player. It may show ads.
+  This option needs no developer key or Wobbegong metadata service.
+
+For **Play video**, install `yt-dlp` in `/usr/bin`, `/usr/local/bin` or
+`~/.local/bin` and reopen Wobbegong. This option requires the normal online
+Linux desktop session. It is unavailable in offline, router and managed mesh
+setups. The helper requests a single public, non-live MP4 or WebM with audio
+over HTTPS. Playback waits for the whole file, up to 256 MiB and three minutes.
+Only one fetch runs at a time. The helper uses no account cookies or playlists.
+If the video is unavailable, choose another source. Each viewer fetches or
+opens their own copy. Sync never serves the file to another viewer.
+
+The published Linux v0.1.8
 still uses the [earlier setup](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.8/docs/MEDIA.md#hosted-media-provider-adapters).
 
-The player runs on a separate loopback origin without vault access.
+The official player runs on a separate loopback origin without vault access.
 YouTube receives the viewer's network address, player origin and playback
 activity. YouTube controls availability, ads and streaming. Wobbegong sends
 playback timing to participants and does not save or redistribute the stream.
 Use **Unload player** to stop. Closing the panel, hiding the app tab or
 locking the vault also unloads it. Choose **Disable YouTube integration on
 this device** to hide playback actions. Open the link options to enable
-them again. Clients without an isolated player can open or copy the link.
+them again. The file player works independently of the isolated player.
 
 The development change removes the audience classification lookup. The
 player's playback errors do not supply that classification. The
@@ -1956,7 +1975,7 @@ E2EE; the product describes only the remote contacts it actually reduces.
 
 ### YouTube profile
 
-The YouTube adapter MUST use the official IFrame Player API and the then-current
+The official player adapter MUST use the IFrame Player API and the then-current
 required client identity, referrer, and origin handling. It MUST preserve
 YouTube source attribution, permitted title and thumbnail presentation,
 standard controls, captions, branding, advertising, age and region
@@ -1990,14 +2009,15 @@ stops sharing or playback updates expire.
 For synchronized YouTube playback, start from a shared link.
 
 1. Choose **Watch Together** beside the link in a DM or Space channel.
-   Each person chooses **Load YouTube player** to allow the provider request.
+   Each person chooses a [video source](#hosted-media-provider-adapters).
 2. The person who posted the link controls playback. Other viewers follow
-   after loading their player. Press Play in the official player if prompted.
+   after loading their player. Press Play if the browser prompts you.
 3. Choose **Sync now** to catch up, **Stop syncing** to watch independently
    or **Unload player** to close it. If the player is unavailable, use
    **Open in browser** or **Copy link**.
 
-The embedded player requires [a configured eligibility check](#hosted-media-provider-adapters).
+In the published v0.1.8, the embedded player requires
+[a configured eligibility check](#hosted-media-provider-adapters).
 In v0.1.7, open the same link in a DM, load each player and choose
 **Share my playback** on one device and **Follow contact** on the other.
 

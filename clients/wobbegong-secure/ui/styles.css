@@ -3234,12 +3234,22 @@ body.pairing {
   min-height: 40px;
 }
 
-#youtube-player-view iframe {
+#youtube-player-view :is(iframe, video) {
   width: 100%;
   height: clamp(200px, 45vw, 280px);
   border: 0;
   display: block;
 }
+#youtube-player-view video { background: #000; object-fit: contain; }
+.youtube-sources:not(:has(.btn:not(.hidden))),
+#btn-save-video.hidden ~ #youtube-save-note { display: none; }
+#btn-load-video.hidden + #btn-load-youtube {
+  background: var(--accent-signal);
+  color: var(--on-signal);
+  border-color: transparent;
+}
+#btn-load-video.hidden + #btn-load-youtube:hover { background: var(--accent-signal-hover); }
+#btn-save-video { text-decoration: none; }
 #modal-youtube .inline-row { flex-wrap: wrap; }
 #modal-youtube p { margin: 0; }
 #modal-youtube .btn { white-space: normal; }
@@ -3260,9 +3270,10 @@ body.pairing {
 #youtube-inline .modal-body { padding: 0 12px 12px; gap: 8px; overflow-wrap: anywhere; font-size: 13px; }
 #youtube-inline .md-destination { flex: none; font-size: 12px; }
 #youtube-inline :is(.muted-note, .youtube-disclosure, #youtube-player-preference) { color: var(--text-secondary); }
-#youtube-inline .youtube-loaded :is(.youtube-disclosure, #youtube-session-note, #youtube-destination) { display: none; }
+#youtube-inline .youtube-loaded :is(.youtube-disclosure, #youtube-session-note, #youtube-local-note, #youtube-destination) { display: none; }
 #youtube-inline #youtube-player-view { order: -1; }
 #youtube-inline iframe { height: auto; aspect-ratio: 16 / 9; min-height: 200px; max-height: 34dvh; }
+#youtube-inline video { height: auto; aspect-ratio: 16 / 9; max-height: 34dvh; }
 @container (min-width: 620px) {
   #youtube-inline .youtube-loaded .modal-body {
     display: grid;
@@ -3274,7 +3285,7 @@ body.pairing {
   #youtube-inline .modal-body > :not(#youtube-player-view) { grid-column: 2; }
 }
 @media (any-pointer: coarse), (max-width: 720px) {
-  .youtube-watch-together, .youtube-play-here { min-height: 44px; }
+  .youtube-watch-together, .youtube-play-here, #modal-youtube .btn { min-height: 44px; }
 }
 
 .modal-section {

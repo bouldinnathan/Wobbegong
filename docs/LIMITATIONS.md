@@ -119,10 +119,11 @@ Keep another way to reach your contact and keep original files elsewhere.
   can buffer locally during playback. Saving a full encrypted copy is
   optional. Queued saves can leave partial data through a restart.
   Repair needs a surviving, authorized source.
-- YouTube opens externally by default. For [Watch Together](MEDIA.md#watch-parties)
-  on a YouTube link, each desktop needs a [YouTube Data API key](MEDIA.md#hosted-media-provider-adapters)
-  and each viewer must choose to load the player. YouTube sees the request and controls ads
-  and availability. Wobbegong does not archive the stream.
+- Linux v0.1.8 needs a [YouTube Data API key](MEDIA.md#hosted-media-provider-adapters)
+  for embedded playback. The development desktop can sync local MP4 and WebM
+  files and use the YouTube player without a key. The optional Linux download
+  requires a recent `yt-dlp` and a public, non-live combined video and audio
+  stream up to 256 MiB. Live provider compatibility is unverified.
 - [Discord import](IMPORTS.md) covers selected server channels in authorized
   exports. It excludes private chats and cannot reconstruct missing history
   or keep a live server synchronized.

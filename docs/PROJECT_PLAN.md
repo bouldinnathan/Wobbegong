@@ -4477,7 +4477,7 @@ keeps the same account through restarts, network changes and updates.
 
 - [x] MEDIA-01 Check encrypted file previews, voice notes and GIF search with keyboard, touch and reduced motion. Collapse long codes and copy the full value on request.
 - [x] MEDIA-02 Separate session playback from offline retention. Queue saves with per-item progress and cancellation. Recover partial saves.
-- [ ] MEDIA-03 Improve adaptive playback, source switching, formats and hardware decoding. Development builds [warn before full video transfers](MEDIA.md#video-transfer-and-playback). Keep YouTube in its consented official player with provider ads and availability.
+- [ ] MEDIA-03 Improve adaptive playback, source switching, formats and hardware decoding. Development builds [warn before full video transfers](MEDIA.md#video-transfer-and-playback). Keep provider controls intact when viewers choose the official player.
   Uploaded videos support [range retries](MEDIA.md#resume-an-offline-save)
   and failover between approved sources. In development builds, directly
   uploaded MOV, M4V and MKV files also support authenticated byte ranges.
@@ -4585,6 +4585,10 @@ before encoding. Transport congestion control remains under MEDIA-05.
   Hide unavailable playback actions. Keep local consent and the device opt-out.
   Two browser sessions verified DM and Space sync with a simulated player.
   Check the provider's audience rules and real playback before release.
+- [x] MEDIA-22 Sync local MP4 and WebM playback on the desktop and save an eligible Linux download without a second fetch.
+  Two browsers synced play, pause and seek with a generated clip. The Linux
+  desktop rejected missing consent and accepted the test helper's file.
+  Live YouTube compatibility remains unverified. See [video sources](MEDIA.md#hosted-media-provider-adapters).
 
 ### Four embed privacy levels
 

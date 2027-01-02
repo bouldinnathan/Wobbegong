@@ -28,10 +28,12 @@ preview privacy level stays the same.
 
 Use [Voice call](#voice-calls-in-dms) in the DM header or
 [Watch Together](../../docs/MEDIA.md#watch-parties) beside a shared YouTube
-link in a DM or Space channel. Choose **Load YouTube player** to contact
-YouTube. Each viewer chooses separately. The [development desktop](../../docs/MEDIA.md#hosted-media-provider-adapters)
-uses the embedded player without a developer key. The published v0.1.8
-still requires a configured desktop.
+link in a DM or Space channel. Each viewer chooses a source on the
+[development desktop](../../docs/MEDIA.md#hosted-media-provider-adapters).
+**Open local copy** plays an MP4 or WebM without contacting YouTube.
+On Linux with `yt-dlp`, **Play video** can fetch a temporary copy and
+**Download video** saves it. **Load YouTube player** uses the embedded
+player without a developer key. The published v0.1.8 still needs a configured desktop.
 
 ## Architecture & Files
 

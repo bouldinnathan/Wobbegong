@@ -465,6 +465,7 @@
     linuxUpdateInstallation: "",
     desktopUpdateTerminal: false,
     desktopOpenBrowser: false,
+    desktopVideoDownload: false,
     vaultLockGeneration: null,
     vaultViewRequiresUnlock: false,
     unlocked: false,
@@ -751,8 +752,9 @@
       init.body = JSON.stringify(bodyObj || {});
     }
     const response = await window.fetch(path, init);
-    let parsed = null;
-    const rawText = await response.text();
+    const videoReply = response.ok && path === "/api/v1/desktop/video";
+    let parsed = videoReply ? await response.blob() : null;
+    const rawText = videoReply ? "" : await response.text();
     if (signal?.aborted) {
       throw new Error("request_aborted");
     }
@@ -17332,6 +17334,7 @@
 
   function purgeUnlockedClientState() {
     state.desktopOpenBrowser = false;
+    state.desktopVideoDownload = false;
     state.desktopUpdateTerminal = false;
     if (startupUpdate !== "pending") startupUpdate = "done";
     linuxUpdateReport = null;
@@ -17616,6 +17619,11 @@
         return;
       }
       state.desktopOpenBrowser = state.unlocked && status.desktop_open_browser === true;
+      const videoDownload = state.unlocked && !state.offlineLaunch && status.desktop_video_download === true;
+      if (videoDownload !== state.desktopVideoDownload) {
+        state.desktopVideoDownload = videoDownload;
+        if (youtubeReview) updateYouTubeButton(youtubeReview);
+      }
       // The authenticated desktop handoff is also a paired browser. Only
       // /status can identify the local session allowed to open a terminal.
       const terminal = state.unlocked && !androidWebView &&
@@ -21282,9 +21290,17 @@
 
   function updateYouTubeButton(review) {
     const disabled = el("youtube-player-disabled").checked;
-    el("btn-load-youtube").classList.toggle("hidden", !review.config || disabled || Boolean(review.frame));
+    const active = Boolean(review.frame || review.fetching);
+    const choosing = !androidWebView && !disabled && !active;
+    el("btn-load-youtube").classList.toggle("hidden", !choosing || !review.config);
+    el("btn-choose-video").classList.toggle("hidden", !choosing);
+    el("btn-load-video").classList.toggle("hidden", !choosing || !state.desktopVideoDownload);
+    el("youtube-local-note").classList.toggle("hidden", !choosing || !state.desktopVideoDownload);
+    el("youtube-disclosure").classList.toggle("hidden", active);
+    el("btn-stop-youtube").classList.toggle("hidden", !active);
+    el("btn-stop-youtube").textContent = review.fetching ? "Cancel" : "Unload player";
     const note = el("youtube-session-note");
-    note.textContent = !review.config ? "Open Wobbegong on the desktop to use the embedded player."
+    note.textContent = androidWebView ? "Open Wobbegong on the desktop to use the embedded player."
       : disabled ? "Clear the checkbox below to enable the player on this device."
       : review.inline === "share" ? "Share play, pause and seek with viewers who join from this message."
       : review.inline === "follow" ? "Follow the sender’s playback. You can stop syncing at any time."
@@ -21293,32 +21309,125 @@
   }
 
   function unloadYouTubePlayer(review) {
-    if (!review?.frame) {
-      return;
-    }
+    if (!review) return;
+    review.fetching?.abort();
+    review.fetching = null;
     stopYouTubeWatch(review);
     review.playerReady = false;
     updateYouTubeWatchControls(review);
     clearTimeout(review.timeout);
-    window.removeEventListener("message", review.onMessage);
-    review.frame.remove();
+    if (review.onMessage) window.removeEventListener("message", review.onMessage);
+    if (review.localUrl) {
+      review.frame.pause();
+      review.frame.removeAttribute("src");
+      review.frame.load();
+      URL.revokeObjectURL(review.localUrl);
+      review.localUrl = null;
+      if (review.watch) review.watch.player = null;
+      const save = el("btn-save-video");
+      save.removeAttribute("href");
+      save.classList.add("hidden");
+    }
+    review.frame?.remove();
     review.frame = null;
     el("modal-youtube").classList.remove("youtube-loaded");
     el("youtube-player-view").classList.add("hidden");
-    el("btn-stop-youtube").classList.add("hidden");
     updateYouTubeButton(review);
   }
 
-  function loadYouTubePlayer(event) {
+  function selectedVideo(event) {
     const review = youtubeReview;
-    if (!event.isTrusted || !review?.config || review.frame || !state.unlocked ||
-        el("youtube-player-disabled").checked || !externalPreviewAllowed(review.url)) return;
-    const view = el("youtube-player-view");
+    return event.isTrusted && review && !androidWebView && !document.hidden && !review.frame &&
+      !review.fetching && state.unlocked && !el("youtube-player-disabled").checked &&
+      externalPreviewAllowed(review.url) ? review : null;
+  }
+
+  function videoReady(review) {
+    review.playerReady = true;
+    updateYouTubeWatchControls(review, review.watch?.channelId
+      ? "Share or follow playback in this channel." : "Share or follow playback with your DM contact.");
+    if (review.inline === "share" || review.inline === "follow") startYouTubeWatch(review.inline);
+  }
+
+  function playVideoCopy(review, file, downloaded) {
     const status = el("youtube-player-status");
-    if (document.hidden) {
-      status.textContent = "Return to this tab and choose Load YouTube player again.";
+    if (!file.size || !["video/mp4", "video/webm"].includes(file.type)) {
+      status.textContent = "Choose an MP4 or WebM video.";
+      updateYouTubeButton(review);
       return;
     }
+    const player = document.createElement("video");
+    player.controls = true;
+    player.playsInline = true;
+    player.setAttribute("aria-label", "Shared video");
+    review.localUrl = URL.createObjectURL(file);
+    review.frame = player;
+    if (review.watch) {
+      review.watch.player = player;
+      bindWatchPlayback(player, () => review.frame === player ? review.watch : null);
+    }
+    player.addEventListener("loadedmetadata", () => {
+      if (review !== youtubeReview || review.frame !== player) return;
+      status.textContent = downloaded ? "Temporary copy ready." : "Local copy ready. The file stays on this device.";
+      videoReady(review);
+      if (review.inline === "solo") {
+        player.play().catch(() => {
+          if (review.frame === player) status.textContent = "Press Play to start the video.";
+        });
+      }
+    }, { once: true });
+    player.addEventListener("error", () => {
+      if (review !== youtubeReview || review.frame !== player) return;
+      unloadYouTubePlayer(review);
+      status.textContent = "This browser could not play that file. Try another MP4 or WebM copy.";
+    }, { once: true });
+    if (downloaded) {
+      const save = el("btn-save-video");
+      save.href = review.localUrl;
+      save.download = "video-" + review.videoId + (file.type === "video/webm" ? ".webm" : ".mp4");
+      save.classList.remove("hidden");
+    }
+    const view = el("youtube-player-view");
+    view.classList.remove("hidden");
+    view.appendChild(player);
+    el("modal-youtube").classList.add("youtube-loaded");
+    updateYouTubeButton(review);
+    player.src = review.localUrl;
+  }
+
+  async function fetchVideoCopy(event) {
+    const review = selectedVideo(event);
+    if (!review || !state.desktopVideoDownload || state.offlineLaunch) return;
+    const request = new AbortController();
+    review.fetching = request;
+    updateYouTubeButton(review);
+    const status = el("youtube-player-status");
+    status.textContent = "Fetching a temporary copy…";
+    try {
+      const file = await apiRequest("POST", "/api/v1/desktop/video",
+        { video_id: review.videoId, user_consented: true }, request.signal);
+      if (review !== youtubeReview || request.signal.aborted || !state.unlocked || document.hidden) return;
+      review.fetching = null;
+      playVideoCopy(review, file, true);
+    } catch (err) {
+      if (review !== youtubeReview || request.signal.aborted) return;
+      status.textContent = err.status === 413 ? "This video exceeds 256 MiB. Open a local copy or load the YouTube player."
+        : err.status === 503 ? "Another video is loading. Try again when it finishes."
+        : err.status === 408 ? "The download timed out. Try again or open a local copy."
+        : "Could not fetch a public MP4 or WebM. Try a local copy or update yt-dlp.";
+    } finally {
+      if (review.fetching === request) {
+        review.fetching = null;
+        if (review === youtubeReview) updateYouTubeButton(review);
+      }
+    }
+  }
+
+  function loadYouTubePlayer(event) {
+    const review = selectedVideo(event);
+    if (!review?.config) return;
+    const view = el("youtube-player-view");
+    const status = el("youtube-player-status");
     view.classList.remove("hidden");
     if (view.clientWidth < 200) {
       view.classList.add("hidden");
@@ -21353,11 +21462,8 @@
         frame.contentWindow.postMessage({ type: "wbg-youtube-load", videoId: review.videoId, playerProof: proof }, origin);
       } else if (event.data.type === "wbg-youtube-loaded") {
         clearTimeout(review.timeout);
-        review.playerReady = true;
-        updateYouTubeWatchControls(review, review.watch?.channelId
-          ? "Share or follow playback in this channel." : "Share or follow playback with your DM contact.");
         status.textContent = "YouTube player loaded. Use its controls to play.";
-        if (review.inline === "share" || review.inline === "follow") startYouTubeWatch(review.inline);
+        videoReady(review);
       } else if (event.data.type === "wbg-youtube-failed") {
         failed(event.data.code);
       } else {
@@ -21367,7 +21473,6 @@
     window.addEventListener("message", review.onMessage);
     review.timeout = setTimeout(failed, 15000);
     status.textContent = "Loading the YouTube player…";
-    el("btn-stop-youtube").classList.remove("hidden");
     frame.src = origin + "/";
     view.appendChild(frame);
     el("modal-youtube").classList.add("youtube-loaded");
@@ -21402,7 +21507,7 @@
     el("youtube-destination").textContent = youtubeReview.url;
     el("youtube-leaving").classList.toggle("hidden", !androidWebView);
     el("btn-open-youtube").disabled = !mayVisit(youtubeReview.url);
-    el("youtube-player-preference").classList.toggle("hidden", !config);
+    el("youtube-player-preference").classList.toggle("hidden", androidWebView);
     updateYouTubeButton(youtubeReview);
     if (inline) {
       const panel = el("modal-youtube");
@@ -25234,7 +25339,7 @@
         if (watch.videoId && performance.now() - playback.observedAt > WATCH_PLAYBACK_REFRESH_MS) {
           return;
         }
-        update = watch.videoId ? playback.signal : attachmentPlaybackSignal();
+        update = watch.player ? nativePlaybackSignal(watch) : playback.signal;
         if (!update) {
           setWatchSyncStatus(watch, "Choose a playback speed from 0.25× to 4× to share it.");
           return;
@@ -25308,12 +25413,12 @@
     clearWatchRequest(watch);
     clearWatchPlaybackTimeout(watch);
     watch.pendingPlayback = null;
-    if (watch === state.watchSession) {
+    if (watch.player) {
       if (watch.fileSwitch) {
         watch.fileSwitch.playing = false;
       }
       if (watch.failedSwitch) watch.failedSwitch.playing = false;
-      el("watch-video").pause();
+      watch.player.pause();
     } else if (watch === youtubeReview?.watch) {
       postYouTubeWatch(youtubeReview, "wbg-youtube-watch-hold");
     }
@@ -25359,8 +25464,10 @@
     }
   }
 
-  function attachmentPlaybackSignal() {
-    const player = el("watch-video");
+  function nativePlaybackSignal(watch) {
+    const player = watch.player;
+    // Link sync has no playback-rate field. Keep local and embedded viewers aligned.
+    if (watch.videoId && player.playbackRate !== 1) setWatchPlaybackRate(player, 1);
     const rate = Math.round(player.playbackRate * 1000);
     if (!Number.isSafeInteger(rate) || rate < WATCH_MIN_RATE_MILLI || rate > WATCH_MAX_RATE_MILLI) {
       return null;
@@ -25378,10 +25485,10 @@
     if (watch.mode !== "share" || !state.unlocked || watch.vaultSession !== state.mediaSession) {
       return;
     }
-    if (watch.videoId && watch === youtubeReview?.watch) {
-      postYouTubeWatch(youtubeReview, "wbg-youtube-watch-snapshot");
-    } else if (watch === state.watchSession) {
+    if (watch.player) {
       return sendWatchSignal(watch, { action: "playback" });
+    } else if (watch === youtubeReview?.watch) {
+      postYouTubeWatch(youtubeReview, "wbg-youtube-watch-snapshot");
     }
   }
 
@@ -25398,8 +25505,13 @@
     }
   }
 
-  function scheduleWatchPlayback() {
-    const watch = state.watchSession;
+  function bindWatchPlayback(player, currentWatch) {
+    for (const event of ["play", "pause", "waiting", "playing", "seeking", "seeked", "ended", "ratechange"]) {
+      player.addEventListener(event, () => scheduleWatchPlayback(currentWatch()));
+    }
+  }
+
+  function scheduleWatchPlayback(watch = state.watchSession) {
     if (watch?.mode !== "share" || watch.updateTimer !== null) {
       return;
     }
@@ -25615,13 +25727,13 @@
       }
     } else if (watch.mode === "follow" && signal.action === "playback") {
       watchPlaybackReceived(watch);
-      if (watch.videoId) {
+      if (!watch.player) {
         postYouTubeWatch(youtubeReview, "wbg-youtube-watch-apply", {
           positionMs: playbackPositionMs(signal, data.sent_at_ms), playing: signal.playing,
         });
       } else {
         watch.pendingPlayback = { signal, sentAtMs: data.sent_at_ms };
-        applyWatchPlayback();
+        applyWatchPlayback(watch);
       }
     }
   }
@@ -25677,6 +25789,7 @@
     postYouTubeWatch(review, "wbg-youtube-watch-mode", { mode });
     if (mode === "share") {
       updateYouTubeWatchControls(review, watch.channelId ? WATCH_CHANNEL_NOTE : WATCH_SHARING_NOTE);
+      if (watch.player) shareWatchSnapshot(watch);
     } else {
       requestWatchPlayback(review.watch);
     }
@@ -25737,17 +25850,17 @@
     }
   }
 
-  async function applyWatchPlayback() {
-    const watch = state.watchSession;
-    const player = el("watch-video");
+  async function applyWatchPlayback(watch = state.watchSession) {
+    const player = watch?.player;
     if (watch?.mode !== "follow" || watch.fileSwitch || watch.failedSwitch ||
         !watch.pendingPlayback || player.readyState < 1) {
       return;
     }
     const { signal, sentAtMs } = watch.pendingPlayback;
-    const sequence = watch.lastSequence;
-    const isCurrent = () => watch === state.watchSession && watch.mode === "follow" &&
-      watch.lastSequence === sequence && watch.playbackTimeout !== null;
+    const sequence = () => watch.channelId ? watch.senderSequences.get(watch.hostId) : watch.lastSequence;
+    const received = sequence();
+    const isCurrent = () => (watch === state.watchSession || watch === youtubeReview?.watch) &&
+      watch.player === player && watch.mode === "follow" && sequence() === received && watch.playbackTimeout !== null;
     watch.pendingPlayback = null;
     const end = Number.isFinite(player.duration) ? player.duration : Infinity;
     const rate = (signal.rate_milli ?? 1000) / 1000;
@@ -25757,21 +25870,21 @@
     if (Math.abs(player.currentTime - target) > seekTolerance) {
       player.currentTime = target;
     }
-    const status = matchedRate ? "Following your contact’s playback." :
-      "Following position. This browser could not match your contact’s speed.";
+    const status = !matchedRate ? "Following position. This browser could not match your contact’s speed."
+      : watch.channelId ? "Following the host’s playback." : "Following your contact’s playback.";
     if (!signal.playing) {
       player.pause();
-      setWatchControls(status);
+      setWatchSyncStatus(watch, status);
       return;
     }
     try {
       await player.play();
       if (isCurrent()) {
-        setWatchControls(status);
+        setWatchSyncStatus(watch, status);
       }
     } catch (_err) {
       if (isCurrent()) {
-        setWatchControls("Press Play to start following your contact.");
+        setWatchSyncStatus(watch, watch.channelId ? "Press Play to follow the host." : "Press Play to start following your contact.");
       }
     }
   }
@@ -27266,7 +27379,7 @@
     parent.appendChild(link);
     parent.appendChild(tray);
     const videoId = messageId && youtubeLink(url.href)?.videoId;
-    if (videoId && externalPreviewAllowed(url.href) && youtubePlayerConfig() && !el("youtube-player-disabled").checked) {
+    if (videoId && !androidWebView && externalPreviewAllowed(url.href) && !el("youtube-player-disabled").checked) {
       const together = makeEl("button", "btn btn-xs btn-primary youtube-watch-together", "Watch Together");
       const solo = makeEl("button", "btn btn-xs btn-secondary youtube-play-here", "Play here");
       together.type = solo.type = "button";
@@ -36019,9 +36132,7 @@
     }
     el("lightbox-download").insertAdjacentElement("afterend", makeEl("span", "muted-note", IMAGE_EXPORT_NOTE));
     const watchPlayer = el("watch-video");
-    for (const event of ["play", "pause", "waiting", "playing", "seeking", "seeked", "ended", "ratechange"]) {
-      watchPlayer.addEventListener(event, scheduleWatchPlayback);
-    }
+    bindWatchPlayback(watchPlayer, () => state.watchSession);
     bindPlaybackRecovery(watchPlayer, () => state.watchSession);
     const playbackDetails = el("watch-playback-details");
     playbackDetails.addEventListener("toggle", () => {
@@ -37694,6 +37805,17 @@
       }
     });
     el("btn-load-youtube").addEventListener("click", loadYouTubePlayer);
+    el("btn-load-video").addEventListener("click", fetchVideoCopy);
+    const localVideo = el("youtube-local-file");
+    el("btn-choose-video").addEventListener("click", event => {
+      if (selectedVideo(event)) localVideo.click();
+    });
+    localVideo.addEventListener("change", event => {
+      const file = localVideo.files?.[0];
+      localVideo.value = "";
+      const review = selectedVideo(event);
+      if (review && file) playVideoCopy(review, file, false);
+    });
     el("attachment-share-form").addEventListener("submit", sendAttachmentShare);
     el("attachment-share-contact").addEventListener("change", () => {
       el("attachment-share-status").textContent = "";
@@ -37714,7 +37836,7 @@
         // Keep the preference for the current page.
       }
       if (youtubeReview) {
-        if (youtubeDisabled.checked && youtubeReview.frame) {
+        if (youtubeDisabled.checked && (youtubeReview.frame || youtubeReview.fetching)) {
           unloadYouTubePlayer(youtubeReview);
           el("youtube-player-status").textContent = "YouTube player unloaded.";
         }
@@ -37779,7 +37901,7 @@
       if (document.hidden && ["opening", "recording", "finishing"].includes(voiceNote?.phase)) {
         closeModals();
       }
-      if (document.hidden && youtubeReview?.frame) {
+      if (document.hidden && (youtubeReview?.frame || youtubeReview?.fetching)) {
         unloadYouTubePlayer(youtubeReview);
         el("youtube-player-status").textContent = "YouTube player unloaded.";
       }

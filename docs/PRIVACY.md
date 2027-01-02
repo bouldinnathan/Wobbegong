@@ -21,11 +21,10 @@ size, service relationships, and endpoint behavior can still be identifying.
   access in standard voice mode. Camera and screen sharing each require
   separate actions. **Mute** stops microphone capture. Reconnecting leaves
   the microphone muted.
-- **Watch Together.** Each desktop needs a [configured eligibility check](MEDIA.md#hosted-media-provider-adapters).
-  On a YouTube link in a DM or Space channel, each viewer chooses whether
-  to load the official player. YouTube receives
-  player requests from each viewer. The conversation carries playback
-  timing and controls. Wobbegong does not store or relay the YouTube stream.
+- **Watch Together.** Each viewer chooses a [video source](MEDIA.md#hosted-media-provider-adapters).
+  Sync shares the link identifier, playback timing and controls. Opening a
+  local copy keeps the file on your device. Loading the YouTube player or
+  fetching a copy sends a request from your device to YouTube.
 
 <a id="what-linux-v013-ships"></a>
 <a id="what-linux-v014-ships"></a>
@@ -1198,6 +1197,13 @@ state does not proxy or restream media; every participant chooses whether to
 load the provider. The development desktop skips the separate metadata
 request. The player handles playback restrictions. If it cannot play the
 video, the link remains available.
+
+On the development Linux desktop, **Play video** runs the installed `yt-dlp`
+without your browser cookies or saved downloader configuration. YouTube
+receives your IP address and the video ID. Wobbegong discards the temporary
+copy on unload. **Download video** saves a regular file outside the encrypted
+vault. Locking Wobbegong leaves saved files in place. Other viewers receive
+no copy through playback sync.
 
 Imports use official APIs, user-requested exports, or open protocols—never
 stolen credentials, scraping, or client impersonation. Show accounts, rooms,

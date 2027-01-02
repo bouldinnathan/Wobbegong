@@ -2611,8 +2611,14 @@
       </div>
       <div class="modal-body stack-form">
         <p id="youtube-session-note" class="hidden"></p>
-        <p class="youtube-disclosure">Opening or loading this video shares your IP address, device, player origin and playback activity with YouTube. You may see ads.</p>
-        <button type="button" id="btn-load-youtube" class="btn btn-sm btn-primary hidden">Load YouTube player</button>
+        <p id="youtube-local-note" class="muted-note hidden"><strong>Play video</strong> fetches a temporary copy from YouTube with yt-dlp (up to 256 MiB). Choose <strong>Download video</strong> to keep it.</p>
+        <p class="youtube-disclosure" id="youtube-disclosure">YouTube sees your IP address when you connect. Its player also shares device, origin and playback data and may show ads. A local copy stays on your device.</p>
+        <div class="inline-row youtube-sources">
+          <button type="button" id="btn-load-video" class="btn btn-sm btn-primary hidden" aria-describedby="youtube-local-note youtube-disclosure">Play video</button>
+          <button type="button" id="btn-load-youtube" class="btn btn-sm btn-secondary hidden" aria-describedby="youtube-disclosure">Load YouTube player</button>
+          <button type="button" id="btn-choose-video" class="btn btn-sm btn-secondary hidden">Open local copy</button>
+          <input id="youtube-local-file" type="file" accept="video/mp4,video/webm" hidden>
+        </div>
         <p id="youtube-player-status" role="status"></p>
         <div id="youtube-player-view" class="hidden"></div>
         <div id="youtube-watch-controls" class="hidden">
@@ -2627,9 +2633,11 @@
         <bdi id="youtube-destination" class="md-destination" dir="ltr"></bdi>
         <p id="youtube-leaving" class="muted-note hidden">Opening your browser locks Wobbegong and clears drafts. Save your work first.</p>
         <div class="inline-row">
-          <button type="button" id="btn-stop-youtube" class="btn btn-secondary hidden">Unload player</button>
-          <button type="button" id="btn-open-youtube" class="btn btn-secondary">Open in browser</button>
-          <button type="button" id="btn-copy-youtube" class="btn btn-secondary">Copy link</button>
+          <a id="btn-save-video" class="btn btn-sm btn-primary hidden" download aria-describedby="youtube-save-note">Download video</a>
+          <button type="button" id="btn-stop-youtube" class="btn btn-sm btn-secondary hidden">Unload player</button>
+          <button type="button" id="btn-open-youtube" class="btn btn-sm btn-secondary">Open in browser</button>
+          <button type="button" id="btn-copy-youtube" class="btn btn-sm btn-secondary">Copy link</button>
+          <span class="muted-note" id="youtube-save-note">Downloads are unencrypted files outside Wobbegong.</span>
         </div>
         <label id="youtube-player-preference" class="hidden"><input id="youtube-player-disabled" type="checkbox"> Disable YouTube integration on this device</label>
       </div>

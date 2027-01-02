@@ -1444,6 +1444,14 @@ async fn serve_ui_gateway_request(
         }
         _ => None,
     };
+    #[cfg(target_os = "linux")]
+    if parsed.method == "POST" && seg_refs.as_slice() == ["api", "v1", "desktop", "video"] {
+        if desktop.is_none() || !core.desktop_video_allowed() {
+            return write_ui_error_response(stream, &DaemonError::NotFound("desktop video".into()))
+                .await;
+        }
+        return serve_desktop_video(stream, core, &body.bytes).await;
+    }
     // Only a native, privately bootstrapped phone session may change device
     // preferences or exchange offline codes. Keep both out of shared routes.
     let mobile = core.config.mobile_media_controls
@@ -1562,6 +1570,9 @@ async fn serve_ui_gateway_request(
         && status["unlocked"] == true
     {
         status["desktop_open_browser"] = json!(true);
+        if core.desktop_video_allowed() && crate::youtube::downloader().is_some() {
+            status["desktop_video_download"] = json!(true);
+        }
         if crate::linux_updates::desktop_terminal().is_some() {
             status["desktop_update_terminal"] = json!(true);
         }
@@ -1978,6 +1989,54 @@ async fn write_ui_error_response(
 ) -> Result<()> {
     let (status_code, reason, err_tag) = err.http_status();
     write_ui_json_response(stream, status_code, reason, &json!({ "error": err_tag })).await
+}
+
+#[cfg(target_os = "linux")]
+async fn serve_desktop_video(stream: &mut TcpStream, core: &DaemonCore, body: &[u8]) -> Result<()> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Video {
+        video_id: String,
+        user_consented: bool,
+    }
+    static VIDEO: Semaphore = Semaphore::const_new(1);
+    if body.len() > 256 {
+        return write_ui_error_response(stream, &DaemonError::PayloadTooLarge).await;
+    }
+    let request = match parse_json_body::<Video>(body) {
+        Ok(request) => request,
+        Err(error) => return write_ui_error_response(stream, &error).await,
+    };
+    let Ok(_slot) = VIDEO.try_acquire() else {
+        return write_ui_error_response(stream, &DaemonError::LocalRequestBusy).await;
+    };
+    let fetch = core.preview_in_vault(
+        request.user_consented,
+        crate::youtube::download_video(&request.video_id),
+    );
+    let mut probe = [0_u8; 1];
+    let result = tokio::select! {
+        biased;
+        // One request per connection. A closed socket cancels the child immediately.
+        _ = stream.read(&mut probe) => return Ok(()),
+        response = tokio::time::timeout(Duration::from_secs(180), fetch) =>
+            response.unwrap_or(Err(DaemonError::RequestTimeout)),
+    };
+    match result {
+        Ok((mime, video)) => {
+            write_ui_static_response(
+                stream,
+                (200, "OK"),
+                mime,
+                &Zeroizing::new(video),
+                None,
+                false,
+                (STRICT_UI_CSP, "no-referrer"),
+            )
+            .await
+        }
+        Err(error) => write_ui_error_response(stream, &error).await,
+    }
 }
 
 // Match the native document picker's path exactly. The gateway's general

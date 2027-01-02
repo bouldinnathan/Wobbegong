@@ -1055,6 +1055,16 @@ impl DaemonCore {
     }
 
     #[cfg(target_os = "linux")]
+    pub(crate) fn desktop_video_allowed(&self) -> bool {
+        // The helper makes direct web requests outside the overlay.
+        self.config.reconnect_saved_relays
+            && !self.network.relay_only()
+            && !self.managed_mesh()
+            && self.config.overlay_interface.is_none()
+            && !self.config.relay_enabled
+    }
+
+    #[cfg(target_os = "linux")]
     pub(crate) async fn open_browser_link(
         &self,
         generation: u64,

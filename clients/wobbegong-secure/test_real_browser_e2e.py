@@ -20,6 +20,7 @@ Spawns:
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -5078,6 +5079,9 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             page.set_default_timeout(8000)
             page.add_init_script("""
                 if (window === window.top) {
+                    const revoke = URL.revokeObjectURL.bind(URL);
+                    window.fixtureRevokedUrls = new Set();
+                    URL.revokeObjectURL = url => { window.fixtureRevokedUrls.add(url); revoke(url); };
                     // Interrupt only the live event stream. Hold its replacement until
                     // the test has observed the paused player and disconnected status.
                     const fetch = window.fetch.bind(window);
@@ -5111,6 +5115,19 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             """)
             metadata_requests = []
             provider_requests = []
+            copy_requests = []
+            # Six seconds of locally generated silent green VP8 video, 32x18 at 4 fps.
+            clip = zlib.decompress(base64.b64decode(
+                b"eJyTcr2/eL5TWyOj03cg/tTI4vS5kcOpqaU8NSnXqb2Ryam1kUkiuCGdkQEEWEUFfWeX7PLd3R28ukXUc2Va8JrG"
+                b"hRCeWMi6bCDvmO/uHiBPKORwevCaJkYlCFcmeDdQsoll4RuIOQyRDLQCIFct0Lq+sZnfycG3ocUnsSwt3BFMuXR2"
+                b"OGwvACsCOfb6Oqhb/K43MhYf7YDqZ5zTyKC0dU5zaV5KRyNDW2tYfFiARXMjo/Lj5ha+Z5saHkzY0Kiwq1FoViNT"
+                b"6IaW0J2NjKHvGhlg/mJiYAB5/UJx8dnkA93JCFPTT8xwXdzu6ufs7+Ia5NLeDXRQskJOZlJZQUX6iYWuiztcQoMc"
+                b"Qzz9/VzaJxsYWIGQmZ4BDDDIO28rdbr2vJFh8d5GBoYGAWaGuYxaCgxCDAzuHK2tHa0tHUxMTKWrmH8w/2LiiOTZ"
+                b"y/Dvb97n/4+2tkce/d91///llI/hPf9fdjMsntrI8IthIyMDq8AaBgkGiQj9LwwcBSBhxi9YhZneYRHe28j8giI3"
+                b"sDzCahnrHazCbNewuoH9AkVu4DiF1TLOI1iFufZhdQP3DorcwLMJq2W8a7AK8y3D6gb+BRS5QWAWVssEp2AVFurD"
+                b"6gbhDvLdAErbJ583iTSBEicDVltJSLOgoub97v7NjQzbu4BF2scmxvIPjcy7J2xuYn6BJNK+e+LmJvYL27thIk2M"
+                b"3CAh7h3IQv0gIf4FSEJMwiAh4Q5koekA8jTRsw=="
+            ))
             video_id = "M7lc1UVf-VE"
             ready_event = "options.events.onReady({target: player});"
             player_events = ready_event
@@ -5166,7 +5183,17 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 else:
                     route.fulfill(content_type="text/html", body="<title>Provider fixture</title>")
 
+            def desktop_status(route):
+                response = route.fetch()
+                route.fulfill(response=response, json={**response.json(), "desktop_video_download": True,
+                                                        "offline_launch": False})
+
+            def copy_video(route):
+                copy_requests.append((route.request.method, route.request.post_data_json))
+                route.fulfill(content_type="video/webm", body=clip)
+
             def mock_youtube(view):
+                view.route("**/api/v1/desktop/video", copy_video)
                 view.route("**/api/v1/media/youtube/check", unexpected_metadata_request)
                 view.route("https://www.googleapis.com/youtube/**", unexpected_metadata_request)
                 view.route("https://www.youtube.com/iframe_api", provider_request)
@@ -5299,6 +5326,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             sender = browser.new_page()
             sender.set_default_timeout(8000)
             mock_youtube(sender)
+            sender.route("**/api/v1/status", desktop_status)
             sender.goto(peer_url, wait_until="domcontentloaded")
             sender.get_by_label("Browser access code").fill(issue_browser_code("peer"))
             sender.get_by_role("button", name="Connect browser").click()
@@ -5316,8 +5344,48 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             expect(follower).to_have_attribute("data-fixture-position-ms", "12000")
             host_player.evaluate("() => window.fixtureLocalSeek(15)")
             expect(follower).to_have_attribute("data-fixture-position-ms", "15000")
+
+            # The host saves the fetched clip. A viewer with a local copy can
+            # follow the same channel post without another provider request.
+            before = len(provider_requests)
+            for view in (sender, page):
+                view.locator("#btn-stop-youtube").click()
+            expect(page.locator("#btn-load-video")).to_be_hidden()
+            self.assertEqual(copy_requests, [])
+            sender.locator("#btn-load-video").click()
+            host_video = sender.locator("#youtube-player-view video")
+            expect(host_video).to_have_js_property("duration", 6)
+            save = sender.locator("#btn-save-video")
+            expect(save).to_have_attribute("href", re.compile("^blob:"))
+            with sender.expect_download() as download:
+                save.click()
+            local_copy = self.temp_dir / "video.webm"
+            download.value.save_as(local_copy)
+            self.assertEqual(local_copy.read_bytes(), clip)
+            video = page.locator("#youtube-player-view video")
+            choose = page.locator("#youtube-local-file")
+            expect(page.locator("#btn-choose-video")).to_be_visible()
+            choose.set_input_files(local_copy)
+            expect(video).to_have_js_property("duration", 6)
+            await_play = "async video => { await video.play(); video.pause(); }"
+            video.evaluate(await_play)
+            host_video.evaluate("video => video.play()")
+            expect(video).to_have_js_property("paused", False)
+            host_video.evaluate("video => video.pause()")
+            expect(video).to_have_js_property("paused", True)
+            host_video.evaluate("video => { video.currentTime = 3; }")
+            expect(video).to_have_js_property("currentTime", 3)
+            first_url = video.evaluate("video => video.src")
+            page.locator("#btn-stop-youtube").click()
+            expect(video).to_have_count(0)
+            self.assertTrue(page.evaluate("url => window.fixtureRevokedUrls.has(url)", first_url))
+            choose.set_input_files(local_copy)
+            expect(video).to_have_js_property("duration", 6)
+            self.assertEqual(copy_requests, [("POST", {"video_id": video_id, "user_consented": True})])
+            self.assertEqual(len(provider_requests), before)
             page.locator("#rail-dm-home").click()
             expect(player).to_have_count(0)
+            expect(video).to_have_count(0)
             sender.close()
 
             page.locator("#contacts-list").get_by_text("watch-host", exact=True).click()

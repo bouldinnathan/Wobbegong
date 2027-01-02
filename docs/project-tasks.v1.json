@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2027-01-01T15:12:42Z",
+  "updated_at": "2027-01-02T05:10:27Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Linux 0.1.8-1 published. Run wobbegong to reconnect to approved routers. Owner approved standard DM calls. Watch Together, compact voice calls and signed startup prompts passed focused checks. See ./watch-coverage --list V018. Windows, Android hardware and Supervisor checks remain open. Linked DMs worked with the original closed. Android Lab recovered two inboxes. Shared-host approval, independent 24-hour delivery, Android signing and recovery remain open."
+      "note": "Linux 0.1.8-1 published with reconnect, approved DM calls, Watch Together and signed startup prompts. See ./watch-coverage --list V018. Desktop preview synced and saved a test clip. Live YouTube downloads remain unverified. Linked DMs worked with the original closed. Android Lab recovered two inboxes. Windows, Android hardware and signing, Supervisor, shared-host approval, 24-hour delivery and recovery remain open."
     },
     {
       "id": "B-02",

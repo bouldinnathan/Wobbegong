@@ -41,7 +41,9 @@ vault and start with a fresh profile on the second device.
 
 **[Watch Together](docs/MEDIA.md#watch-parties)** syncs play, pause and
 seek on shared YouTube links in DMs and Space channels. On the development
-desktop, choose **Load YouTube player** without setting up a developer key.
+desktop, choose **Open local copy** for an MP4 or WebM. With `yt-dlp` installed
+on Linux, **Play video** fetches an eligible video once and **Download video**
+saves it. You can also load the YouTube player without a developer key.
 The published v0.1.8 still requires [additional setup](docs/MEDIA.md#hosted-media-provider-adapters).
 You can also share an uploaded video in a DM without contacting YouTube.
 

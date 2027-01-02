@@ -1,4 +1,4 @@
-//! Recognize YouTube links locally to bind playback sync to a specific message.
+//! Bind playback sync to the selected link and load an optional desktop copy.
 
 use reqwest::Url;
 
@@ -7,6 +7,129 @@ fn valid_video_id(video_id: &str) -> bool {
         && video_id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn downloader() -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    use std::path::PathBuf;
+
+    let uid = rustix::process::geteuid().as_raw();
+    let local = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join(".local/bin/yt-dlp"));
+    // Resolve pipx links once. Never search a caller-supplied PATH or run a
+    // program whose resolved file or directory a different user can replace.
+    [
+        PathBuf::from("/usr/bin/yt-dlp"),
+        PathBuf::from("/usr/local/bin/yt-dlp"),
+    ]
+    .into_iter()
+    .chain(local)
+    .filter_map(|path| path.canonicalize().ok())
+    .find(|path| {
+        path.file_name().is_some_and(|name| name == "yt-dlp")
+            && path.ancestors().all(|part| {
+                part.symlink_metadata().is_ok_and(|info| {
+                    let sticky = info.is_dir() && info.uid() == 0 && info.mode() & 0o1000 != 0;
+                    (info.uid() == 0 || info.uid() == uid)
+                        && (info.mode() & 0o022 == 0 || sticky)
+                        && if part == path {
+                            info.is_file() && info.mode() & 0o111 != 0
+                        } else {
+                            info.is_dir()
+                        }
+                })
+            })
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn download_video(
+    video_id: &str,
+) -> crate::error::Result<(&'static str, Vec<u8>)> {
+    let program =
+        downloader().ok_or_else(|| crate::error::DaemonError::NotFound("video helper".into()))?;
+    download_with(&program, video_id).await
+}
+
+#[cfg(target_os = "linux")]
+async fn download_with(
+    program: &std::path::Path,
+    video_id: &str,
+) -> crate::error::Result<(&'static str, Vec<u8>)> {
+    use crate::error::DaemonError;
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
+
+    const LIMIT: usize = 256 * 1024 * 1024;
+    if !valid_video_id(video_id) {
+        return Err(DaemonError::InvalidInput("Invalid video ID".into()));
+    }
+    // One combined stream, piped directly to this process. Never accept a
+    // command, URL, cookie file or output path from the caller.
+    let mut child = tokio::process::Command::new(program)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .args([
+            "--ignore-config",
+            "--no-plugin-dirs",
+            "--no-cache-dir",
+            "--js-runtimes",
+            "node:/usr/bin/node",
+            "--no-playlist",
+            "--no-progress",
+            "--quiet",
+            "--no-warnings",
+            "--match-filters",
+            "live_status=not_live & availability=public",
+            "--fixup",
+            "never",
+            "--max-filesize",
+            &LIMIT.to_string(),
+            "--format",
+            "best[protocol=https][ext=mp4]/best[protocol=https][ext=webm]",
+            "--output",
+            "-",
+            "--",
+        ])
+        .arg(format!("https://www.youtube.com/watch?v={video_id}"))
+        .spawn()
+        .map_err(|_| DaemonError::ProviderUnavailable)?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or(DaemonError::ProviderUnavailable)?;
+    let mut bytes = Vec::new();
+    (&mut stdout)
+        .take(LIMIT as u64)
+        .read_to_end(&mut bytes)
+        .await?;
+    if bytes.len() == LIMIT && stdout.read(&mut [0]).await? != 0 {
+        return Err(DaemonError::PayloadTooLarge);
+    }
+    if !child.wait().await?.success() {
+        return Err(DaemonError::ProviderUnavailable);
+    }
+    let mime = video_mime(&bytes).ok_or(DaemonError::ProviderUnavailable)?;
+    Ok((mime, bytes))
+}
+
+#[cfg(target_os = "linux")]
+fn video_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.get(4..8) == Some(b"ftyp") {
+        Some("video/mp4")
+    } else if bytes.starts_with(b"\x1a\x45\xdf\xa3") {
+        Some("video/webm")
+    } else {
+        None
+    }
 }
 
 pub(crate) fn is_youtube_web_host(host: &str) -> bool {
@@ -61,6 +184,48 @@ fn link_has_video(raw: &str, video_id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn desktop_video_uses_only_the_selected_public_id_and_rejects_partial_output() {
+        use crate::error::DaemonError;
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let stub = home.path().join("yt-dlp");
+        std::fs::write(
+            &stub,
+            r#"#!/bin/sh
+test -z "$HOME" && test "$PATH" = /usr/bin:/bin || exit 1
+test "$1" = --ignore-config && test "$2" = --no-plugin-dirs || exit 1
+while test "$#" -gt 2; do shift; done
+test "$1" = -- || exit 1
+printf '\000\000\000\014ftypisom'
+test "$2" = 'https://www.youtube.com/watch?v=Fixture_001'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (mime, bytes) = download_with(&stub, "Fixture_001").await.unwrap();
+        assert_eq!(mime, "video/mp4");
+        assert_eq!(bytes, b"\0\0\0\x0cftypisom");
+        assert!(matches!(
+            download_with(&stub, "Fixture_002").await,
+            Err(DaemonError::ProviderUnavailable)
+        ));
+        assert!(matches!(
+            download_with(&stub, "../bad/path").await,
+            Err(DaemonError::InvalidInput(_))
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn desktop_video_only_accepts_recognized_media() {
+        assert_eq!(video_mime(b"\0\0\0\x18ftypisom"), Some("video/mp4"));
+        assert_eq!(video_mime(b"\x1a\x45\xdf\xa3\x88"), Some("video/webm"));
+        assert_eq!(video_mime(b"<html>Error</html>"), None);
+        assert_eq!(video_mime(b""), None);
+    }
 
     #[test]
     fn sync_requires_an_unambiguous_video_in_the_message() {
