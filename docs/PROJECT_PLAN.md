@@ -733,9 +733,9 @@ simultaneously available paths, including the return path for receipts.
 - [x] NET-33 Retry unconfirmed messages and lost receipts over another permitted path, even after a forwarding claim. Bound retries and use backoff.
 - [x] NET-34 Mark a message delivered only after authenticating a recipient confirmation for that message and conversation. Keep forwarded, stored and read states separate.
 - [x] NET-35 Deprioritize routes with repeated failures or misleading acknowledgments. Compare results across routes, allow recovery and account for offline recipients.
-- [ ] NET-36 [implemented] Show each message once and preserve conversation order across concurrent arrivals, late retries, replicated inboxes and restarts.
+- [x] NET-36 Show each message once and preserve conversation order across concurrent arrivals, late retries, replicated inboxes and restarts.
 - [x] NET-37 Replicate encrypted offline messages across eligible routers within storage and expiry limits. Track each storage acknowledgment and retire copies after delivery or expiry.
-- [ ] NET-38 Upgrade automatically to two-hop and then disjoint paths as the network grows. Score larger route sets by reliability, availability, diversity and performance.
+- [x] NET-38 Upgrade automatically to two-hop and then disjoint paths as the network grows. Score larger route sets by reliability, availability, diversity and performance.
 - [ ] NET-39 [implemented] Verify reachability independently before reducing path diversity or hop count. A router claiming that its peers are offline cannot trigger a downgrade by itself.
 - [x] NET-40 Enforce configured privacy minimums and mesh restrictions during failover. Explain why delivery is waiting and resume automatically when a qualifying route returns.
 - [ ] NET-41 [implemented] Negotiate capabilities with supported older clients and routers. Preserve compatible delivery, queued messages and privacy rules across mixed-version upgrades.
@@ -761,6 +761,17 @@ The recipient returned on B alone. Reconnecting A collected the other copy,
 left both mailboxes empty and kept one message in the conversation. Storage
 acknowledgments suppress repeat writes briefly. A disconnected router still
 uses its idle mailbox expiry. There is no remote per-message purge.
+
+In a second local run, both routers stored four offline DMs. The first
+router delivered them in order. Reconnecting the second cleared its four
+copies without adding duplicates. Two pairs of simultaneous sends brought
+both histories to eight matching messages in identical order after restart.
+
+With four or more live routers the client prefers distinct first hops
+using elapsed time and failures from its existing forwarding checks.
+The desktop drops observations on lock and ignores samples older than ten
+minutes. Failed paths rank below unknown ones. Different router keys do
+not prove different ownership. No timing measurements leave the client.
 
 A v0.1.8 desktop and a v0.1.9 desktop exchanged confirmed DMs through a
 v0.1.8 router. A pending offline DM survived an in-place upgrade of the

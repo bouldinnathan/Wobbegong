@@ -3143,7 +3143,7 @@ impl DaemonCore {
             paths.sort_by_key(|path| path.hops[0].hop_pk != key);
         }
         let entries = [paths[0].hops[0].hop_pk, paths[1].hops[0].hop_pk];
-        let separate = delivery_paths::separate_ingress(&live, &entries);
+        let separate = self.network.separate_ingress(&live, entries).await;
         let offset = attempt as usize % paths.len();
         paths.rotate_left(offset);
         let mut result = None;

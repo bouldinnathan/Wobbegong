@@ -40,6 +40,7 @@ struct PathWatch {
 
 #[derive(Default)]
 struct Diagnostics {
+    scores: super::delivery_paths::ForwardingScores,
     // Match the authenticated first hop, including its key. Only the status
     // and the live router's address are exposed in the client response.
     paths: HashMap<String, ForwardingStatus>,
@@ -347,6 +348,21 @@ impl NetworkState {
         self.active.mode == Mode::Offline
     }
 
+    pub(super) async fn separate_ingress(
+        &self,
+        live: &[[u8; 32]],
+        entries: [[u8; 32]; 2],
+    ) -> Option<[[u8; 32]; 2]> {
+        if live.len() < 4 {
+            return None;
+        }
+        self.diagnostics
+            .lock()
+            .await
+            .scores
+            .separate_ingress(live, entries, Instant::now())
+    }
+
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub(super) fn default_phone_mode(&self) -> bool {
         self.active == Preferences::default()
@@ -432,6 +448,7 @@ impl DaemonCore {
             return None;
         }
         let mut next = forwarding_target(local, entry, session_route)?;
+        let started = Instant::now();
         let mut status = if next != *entry || entry.addr.parse::<std::net::SocketAddr>().is_ok() {
             self.overlay.relay_forward_status(local, &next, false).await
         } else {
@@ -441,7 +458,8 @@ impl DaemonCore {
             next = entry.router_session();
             status = self.overlay.relay_forward_status(local, &next, false).await;
         }
-        self.record_forwarding(local, entry, status).await;
+        self.record_forwarding(local, entry, status, Some(started.elapsed()))
+            .await;
         (status == ForwardingStatus::Available).then_some(next)
     }
 
@@ -523,7 +541,7 @@ impl DaemonCore {
                     .pins
                     .contains(&middle.to_peer_spec())
             {
-                self.record_forwarding(first, entry, ForwardingStatus::Available)
+                self.record_forwarding(first, entry, ForwardingStatus::Available, None)
                     .await;
                 return Some(SafetyRoute::new(vec![
                     first.clone(),
@@ -539,9 +557,18 @@ impl DaemonCore {
         local: &RouteHop,
         entry: &RouteHop,
         status: ForwardingStatus,
+        elapsed: Option<Duration>,
     ) {
         let mut history = self.network.diagnostics.lock().await;
         let pair = (local.hop_pk, entry.hop_pk);
+        if let Some(elapsed) = elapsed {
+            history.scores.observe(
+                pair,
+                elapsed,
+                status == ForwardingStatus::Available,
+                Instant::now(),
+            );
+        }
         if matches!(
             status,
             ForwardingStatus::NoRoute
@@ -676,7 +703,7 @@ impl DaemonCore {
             }
             while let Some((local, status)) = probes.next().await {
                 if status == ForwardingStatus::Available {
-                    self.record_forwarding(&local, remote, status).await;
+                    self.record_forwarding(&local, remote, status, None).await;
                     let guard = self.unlocked.lock().await;
                     if let Some(rt) = guard.as_ref()
                         && job.session.same_channel(&rt.session_lifetime.subscribe())
@@ -1472,7 +1499,7 @@ mod tests {
         for (hop, expected, limited) in
             [(&previous, "unknown", true), (&current, "available", false)]
         {
-            core.record_forwarding(hop, &onward, ForwardingStatus::Available)
+            core.record_forwarding(hop, &onward, ForwardingStatus::Available, None)
                 .await;
             let status = core.network_status().await.unwrap();
             let diagnostics = &status["diagnostics"];

@@ -79,19 +79,74 @@ impl DeliveryPaths {
     }
 }
 
-/// Pair the first two recipient entries with two other live routers when
-/// possible. These are preferences only. Forwarding still needs a live check.
-pub(super) fn separate_ingress(live: &[Router], entries: &[Router]) -> Option<[Router; 2]> {
-    let [first, second, ..] = entries else {
-        return None;
-    };
-    let mut remaining = live
-        .iter()
-        .copied()
-        .filter(|id| id != first && id != second);
-    let one = remaining.next()?;
-    let two = remaining.find(|id| *id != one)?;
-    Some([one, two])
+/// Local observations only. A good score never replaces a live forwarding
+/// check or an authenticated receipt from the recipient.
+#[derive(Default)]
+pub(super) struct ForwardingScores {
+    samples: HashMap<(Router, Router), (u32, Instant)>,
+}
+
+impl ForwardingScores {
+    fn recent(&self, pair: (Router, Router), now: Instant) -> Option<u32> {
+        let &(cost, seen) = self.samples.get(&pair)?;
+        (now.duration_since(seen) < WINDOW).then_some(cost)
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        pair: (Router, Router),
+        elapsed: Duration,
+        available: bool,
+        now: Instant,
+    ) {
+        if self.samples.len() >= LIMIT && !self.samples.contains_key(&pair) {
+            self.samples
+                .retain(|_, (_, seen)| now.duration_since(*seen) < WINDOW);
+            if self.samples.len() >= LIMIT {
+                return;
+            }
+        }
+        // Smooth successful checks in 25 ms bands. A failed check costs
+        // more than an untried path, even when the rejection was immediate.
+        let cost = if available {
+            let sample = (elapsed.as_millis().min(2000) / 25) as u32;
+            self.recent(pair, now)
+                .map_or(sample, |old| (old + sample) / 2)
+        } else {
+            200
+        };
+        self.samples.insert(pair, (cost, now));
+    }
+
+    pub(super) fn separate_ingress(
+        &self,
+        live: &[Router],
+        entries: [Router; 2],
+        now: Instant,
+    ) -> Option<[Router; 2]> {
+        let [a, b] = entries;
+        let cost = |first, last| self.recent((first, last), now).unwrap_or(100);
+        let best = |entry, exclude| {
+            live.iter()
+                .copied()
+                .filter(|id| !entries.contains(id) && Some(*id) != exclude)
+                .min_by_key(|id| cost(*id, entry))
+        };
+        // If both paths prefer the same first hop, try assigning it to
+        // either entry. This stays linear in the number of live routers.
+        let first = best(a, None)?;
+        let second = best(b, None)?;
+        if first != second {
+            return Some([first, second]);
+        }
+        let other_a = best(a, Some(first))?;
+        let other_b = best(b, Some(first))?;
+        if cost(other_a, a) + cost(first, b) < cost(first, a) + cost(other_b, b) {
+            Some([other_a, first])
+        } else {
+            Some([first, other_b])
+        }
+    }
 }
 
 #[cfg(test)]
@@ -123,8 +178,20 @@ mod tests {
 
     #[test]
     fn separate_entries_need_two_other_distinct_routers() {
-        let [a, b, c, d] = [1, 2, 3, 4].map(|i| [i; 32]);
-        assert_eq!(separate_ingress(&[a, b, c, c], &[a, b]), None);
-        assert_eq!(separate_ingress(&[d, a, b, c], &[a, b, c, d]), Some([d, c]));
+        let [a, b, c, d, e] = [1, 2, 3, 4, 5].map(|i| [i; 32]);
+        let now = Instant::now();
+        let mut scores = ForwardingScores::default();
+        assert_eq!(scores.separate_ingress(&[a, b, c, c], [a, b], now), None);
+        let live = [a, b, c, d, e];
+        for (pair, ms) in [((c, a), 50), ((c, b), 25), ((d, a), 100), ((e, b), 300)] {
+            scores.observe(pair, Duration::from_millis(ms), true, now);
+        }
+        assert_eq!(scores.separate_ingress(&live, [a, b], now), Some([d, c]));
+        scores.observe((c, b), Duration::ZERO, false, now);
+        assert_eq!(scores.separate_ingress(&live, [a, b], now), Some([c, e]));
+        assert_eq!(
+            scores.separate_ingress(&live, [a, b], now + WINDOW),
+            Some([c, d])
+        );
     }
 }
