@@ -5284,6 +5284,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             player_events = "options.events.onError({data: 153});"
             load.click()
             expect(status).to_contain_text("did not accept this player’s referrer")
+            expect(status).to_contain_text("Open local copy")
             expect(player).to_have_count(0)
             player_events = ready_event
             page.keyboard.press("Escape")

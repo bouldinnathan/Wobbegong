@@ -69,7 +69,9 @@ pub use discord_archive::{
 pub use error::{DaemonError, Result};
 pub use ipc::{CAPABILITY_HEADER, LOOPBACK_HOST, STRICT_UI_CSP, UI_CSRF_HEADER};
 #[cfg(target_os = "linux")]
-pub use linux_updates::revision as parse_package_revision;
+pub use linux_updates::{
+    automatic_updates_selected, package_update_mode, revision as parse_package_revision,
+};
 pub use mesh_access::prepare_mesh_files;
 #[cfg(target_os = "linux")]
 pub use mesh_access::{block_mesh_key, install_managed_mesh};
@@ -373,6 +375,25 @@ impl DaemonHandle {
         Ok(bound_addr)
     }
 
+    /// Reserve a quiet shutdown for a verified package update. On success the
+    /// caller must immediately finish with [Self::shutdown].
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn begin_idle_restart(&self) -> bool {
+        let _pairing = match self.ui_pairing.get() {
+            None => None,
+            Some(ui) => match ui.pairing.idle_restart_guard() {
+                Some(guard) => Some(guard),
+                None => return false,
+            },
+        };
+        if !self.core.begin_idle_restart() {
+            return false;
+        }
+        self.ipc_shutdown_tx.send_replace(true);
+        true
+    }
+
     /// Cleanly stops the IPC listener, locks and zeroizes the unlocked vault, shuts down
     /// the overlay node, removes `<data-dir>/daemon-ipc.json`, and awaits worker tasks.
     pub async fn shutdown(mut self) {
@@ -578,6 +599,43 @@ mod tests {
         })
         .await
         .unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn automatic_restart_defers_profile_work_and_pending_pairing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut daemon = DaemonHandle::spawn(DaemonConfig::new(dir.path()))
+            .await
+            .unwrap();
+        daemon
+            .spawn_headless_ui_gateway("127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let profile = daemon.core.unlocked.lock().await;
+        assert!(!daemon.begin_idle_restart());
+        drop(profile);
+        let _ticket = daemon.issue_browser_access_code().unwrap();
+        assert!(!daemon.begin_idle_restart());
+        daemon.shutdown().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn automatic_restart_only_drains_the_running_router_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = DaemonConfig::new(dir.path());
+        config.relay_enabled = true;
+        let daemon = DaemonHandle::spawn(config).await.unwrap();
+        let transfer = daemon.core.attachment_transfer_slot.try_acquire().unwrap();
+        assert!(!daemon.begin_idle_restart());
+        assert!(!daemon.core.overlay.router_draining());
+        drop(transfer);
+        assert!(daemon.begin_idle_restart());
+        assert!(!daemon.begin_idle_restart());
+        assert!(daemon.core.overlay.router_draining());
+        assert!(!daemon.core.blockstore.router_draining().unwrap());
+        daemon.shutdown().await;
     }
 
     #[tokio::test]

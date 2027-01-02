@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2027-01-02T11:14:41Z",
+  "updated_at": "2027-01-02T12:48:16Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Private v0.1.9 builds for eight targets use dc626c1. Linux is still public at 0.1.8-1. Local checks passed for 13 routing tasks, DM video sync, same-chat GIF reuse and fresh encryption for a different contact. The Android Test and ARM64 Lab APKs have local test signatures. Windows and ARM64 guests had no route. See ./watch-coverage --list V019 and --blockers for device, player and publication work."
+      "note": "v0.1.9 development adds quarter-hour Wobbegong-only updates, selectable desktop prompts, signed Android Trial checks and idle service restart gates. On the same Linux host v0.1.8 showed a browser link and v0.1.9 played a public silent YouTube clip inline. Stable remains v0.1.8. See ./watch-coverage --list UPDATES for missing channels, desktop relaunch and recovery. Earlier eight-target candidates at dc626c1 predate this update."
     },
     {
       "id": "B-02",

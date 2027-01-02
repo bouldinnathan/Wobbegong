@@ -215,12 +215,31 @@ and stable portable installations. If a newer version is available,
 see the result or retry. Manually paired
 browsers and headless sessions keep their manual update controls.
 
+**Linux v0.1.9 development builds** have three
+[update modes](../../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#development-update-modes).
+Choose one on an installed system package. Each command asks for
+confirmation, installs any available Wobbegong update and sets the
+policy for everyone on that computer.
+
+| Mode | Command | Desktop behavior |
+| --- | --- | --- |
+| Automatic | `wbg updates automatic` | A system timer updates only Wobbegong every 15 minutes. **Dismiss** hides the notice and leaves the timer running. |
+| Ask first | `wbg updates ask` | Checks when due after unlock and every 15 minutes while visible. **No** hides that version in this browser. You can still install it from Settings. |
+| Manual | `wbg updates manual` | Waits for you to check for updates. |
+
+Under **Settings → Update**, **Checks in this browser** changes local
+prompts when available. It cannot change system scheduling. A recognized
+portable desktop can check and offer the manual command. Close the app
+before running it. Offline launches and remote browsers skip recurring
+desktop checks. The [Android trial](../wobbegong-android/README.md#update-a-signed-trial)
+defaults to manual checks and needs Android’s confirmation to install.
+
 To check manually on a supported system package from v0.1.7 onward, go to
 **Settings → Update → Check for updates**. If a newer signed release is
 available, choose **Update Wobbegong**. Review the indicated versions and
 confirm in the terminal. Reopen the app after it reports success.
-Opening **Update** refreshes an expired desktop offer. Where the terminal
-cannot open, **Copy update command** copies `/usr/bin/wbg updates install`
+When recurring checks are enabled, opening **Update** refreshes an expired
+desktop offer. Where the terminal cannot open, **Copy update command** copies `/usr/bin/wbg updates install`
 for a recognized system package. Paste it on the host and confirm. This
 updates only Wobbegong and keeps the existing schedule. Portable and
 manually selected installations retain the full installer command.

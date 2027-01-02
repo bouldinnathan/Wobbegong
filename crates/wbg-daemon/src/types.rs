@@ -430,6 +430,10 @@ pub struct StatusResponse {
     #[cfg(target_os = "linux")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linux_update_installation: Option<String>,
+    /// Selected update policy. Only the system package can schedule installation.
+    #[cfg(target_os = "linux")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linux_update_mode: Option<String>,
     /// Exact source commit when supplied by the build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_source_commit: Option<String>,

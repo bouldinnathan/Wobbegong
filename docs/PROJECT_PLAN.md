@@ -117,6 +117,9 @@ requests when resolved. Keep device addresses, codes and keys out of this table.
 
 | Task or release | Who | Blocker | What would unblock it |
 | --- | --- | --- | --- |
+| REL-29 | Engineering | No signed update notices for Windows and Linux ARM64 | Publish expiring notices for each target and add readers bound to the correct package and platform. |
+| REL-30 | Engineering | Home Assistant and container updates have no published channel | Publish a Supervisor app repository and signed image digests for the container host. |
+| REL-31 | Engineering | Trial APK update check needs a signed Android release | Publish two consecutive signed Trial revisions and exercise the notification and Android confirmation on a phone. Test and Lab are separate packages. |
 | REL-24 | Engineering | Publish the Linux update | Resolve MEDIA-21 for the shipping player, prepare the release packages, sign the native and portable update notices and publish the matching installer. The development archives are private test builds. |
 | MEDIA-21 | Engineering | YouTube audience status without personal API keys | The local desktop plays through the embedded player after consent. The separate audience lookup was removed. Resolve the [provider requirement](MEDIA.md#hosted-media-provider-adapters) before publishing that change. |
 | FIX-09 | Owner | Make the disposable Windows VM reachable | The v0.1.9 ZIP is built. SSH reported no route to the guest before login. Start the guest and restore its network connection to run the Windows installer check. |
@@ -315,7 +318,8 @@ verified work in this plan, never elapsed effort or security assurance.
 | V017 | v0.1.7 UI priorities | UI DAY-11 DAY-12 |
 | PRIORITY | v0.1.8 features | MEDIA-17 REL-22 MEDIA-20 |
 | V018 | Linux v0.1.8 release | PRIORITY FIX |
-| V019 | Proposed v0.1.9 | ADAPTIVE MEDIA-21 MEDIA-22 MEDIA-23 MEDIA-25 MEDIA-06 EXT-08 DAY-01 MOB-07 FIX-09 FIX-10 MOB-01 MOB-02 MOB-04 NODE-10 PROD-08 REL-23 REL-24 |
+| UPDATES | Updates every 15 minutes | REL-25 REL-26 REL-27 REL-28 REL-29 REL-30 REL-31 REL-32 |
+| V019 | Proposed v0.1.9 | UPDATES ADAPTIVE MEDIA-21 MEDIA-22 MEDIA-23 MEDIA-25 MEDIA-06 EXT-08 DAY-01 MOB-07 FIX-09 FIX-10 MOB-01 MOB-02 MOB-04 NODE-10 PROD-08 REL-23 REL-24 |
 | RELEASE | Linux release v0.1.2 | DAY-01 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 REL-01 REL-02 REL-04 REL-09 REL-17 NET-02 NET-08 DAY-07 DAY-08 MEDIA-06 REL-16 REL-19 |
 | NETWORK | Networking | ROUTING NET |
 | MOBILE | Android app and GrapheneOS testing | MOB-07 MOB-02 DAY-13 MOB |
@@ -517,6 +521,28 @@ browser access behind SSH. Review protocol changes independently.
 - [ ] REL-24 Publish the v0.1.9 Linux release and refresh the signed APT, pacman and portable update channels.
   Update the single installer and the README commands. Verify that an
   installed v0.1.8 client sees the offer and can update Wobbegong alone.
+
+### Updates every 15 minutes
+
+Run `./watch-coverage --list UPDATES`. REL-24 tracks getting the changes
+to existing installations. An older running process needs a first restart.
+
+- [x] REL-25 Offer Automatic, Ask first and Manual during Linux setup. Schedule only Wobbegong every quarter hour in Automatic mode.
+  Catch up after boot and migrate the unmodified, enabled daily timer
+  when running the new installer. Preserve custom and disabled schedules.
+- [x] REL-26 Check signed notices on the visible Linux desktop every 15 minutes after unlock. Show each offer once and respect Manual mode.
+- [ ] REL-27 Gate automatic router and locked headless restarts on package activation and an idle service.
+  Protect live tunnels, pending mail, transfers, user sessions and vaults.
+  Check a real package replacement and service startup during REL-24.
+- [ ] REL-28 Restart an idle interactive desktop without losing drafts, messages, calls or transfers.
+- [ ] REL-29 Check signed Windows and Linux ARM64 release notices every 15 minutes.
+- [ ] REL-30 Announce updates through the Home Assistant and container hosts.
+- [ ] REL-31 [implemented] Offer opt-in quarter-hour checks for signed Android Trial updates while the app is open on an unmetered connection.
+  Confirm the newer APK's identity before prompting. Keep Android's
+  installation confirmation and verify the flow on a physical device.
+- [ ] REL-32 Recover automatically from failed startup using a previously working, still authorized package and compatible vault data.
+  Confirm recovery preserves pending messages. Avoid reactivating a
+  withdrawn build or opening newer data with an incompatible reader.
 
 ### Router setup examples for REL-20
 
@@ -4749,6 +4775,8 @@ before encoding. Transport congestion control remains under MEDIA-05.
   Two browsers synced play, pause and seek with a generated clip. The Linux
   desktop rejected missing consent and accepted the test helper's file.
   The Linux preview also fetched a public silent MP4 using a current helper.
+  On the same Linux host, v0.1.8 offered only a browser link. In v0.1.9
+  the Play video action fetched one copy and playback advanced inline.
 - [x] MEDIA-23 Play a matching video from this DM in Watch Together without another request to the provider.
   The user chooses the copy. Both viewers can use the same encrypted
   attachment through a shared media router. A filename alone cannot

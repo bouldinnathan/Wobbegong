@@ -21,11 +21,12 @@ user, confirm in the terminal and reopen Wobbegong after it succeeds.
 wbg updates install
 ```
 
-**On v0.1.8 and later**, the local Linux desktop checks for a signed update on
+**On v0.1.8**, the local Linux desktop checks for a signed update on
 GitHub after the first unlock of each launch. If a newer version is
 available, choose **Yes** to start the update or see the manual steps.
 **No** skips the prompt for this launch. Offline launches and remotely
-paired browsers skip the automatic check.
+paired browsers skip the automatic check. See [development update modes](#development-update-modes)
+for changes in the v0.1.9 source.
 
 **To check manually on v0.1.7 or later**, open the Settings gear, select
 **Update** beside the close button and choose **Check for updates**.
@@ -61,7 +62,7 @@ If the checksum fails, copy the entire current command and never bypass
 verification. If a system dependency needs an upgrade, the limited operation
 stops. Update the operating system separately and retry.
 
-To change the command, edit the final `--update-only` before the closing `)`.
+To change the v0.1.8 command, edit the final `--update-only` before the closing `)`.
 
 | Goal | Use these final arguments |
 | --- | --- |
@@ -92,6 +93,56 @@ Check the schedule with `wbg updates` on v0.1.8. To inspect the timer and
 last run directly, use
 `systemctl status wobbegong-only-updates.timer wobbegong-only-updates.service`.
 After updating, [restart when ready](#updates).
+
+### Development update modes
+
+These options require the **v0.1.9 development** Linux package and
+installer. The v0.1.8 download commands on this page still use the daily
+timer and do not accept `--ask-updates`.
+
+On a fresh interactive installation, **Enter** selects **1. Automatic**.
+On an existing installation, **Enter** keeps your choice.
+Select **2. Ask first** or **3. Manual** to turn off Wobbegong’s automatic
+installation schedule. The one-time Arch or Manjaro system upgrade
+question is separate.
+
+For an installed APT or pacman package, choose **one** row. Run the
+command as your regular user, confirm in the terminal and authorize
+`sudo`. Each command installs any available Wobbegong update now and then
+sets the policy for the computer. The last column is for the matching
+development installer.
+
+| Mode | Command | Installer arguments |
+| --- | --- | --- |
+| Automatic | `wbg updates automatic` | `--update-only --auto-updates` |
+| Ask first | `wbg updates ask` | `--update-only --ask-updates` |
+| Manual | `wbg updates manual` | `--update-only --manual-updates` |
+
+- **Automatic** uses the systemd timer `wobbegong-only-updates.timer`
+  every quarter hour, even with the desktop closed. It catches up once
+  after a missed run. Only Wobbegong is updated. If a system dependency
+  needs upgrading, update the operating system separately.
+- **Ask first** checks for a signed notice after unlock and every 15 minutes
+  while the local desktop is visible. A headless client or router with no
+  open desktop cannot show a prompt.
+- **Manual** waits for **Settings → Update → Check for updates** or a
+  command. Use `wbg updates install` for a one-time update in any mode.
+
+Check the selected mode and actual timer status with `wbg updates`.
+An ordinary installer update preserves the mode and migrates an enabled,
+unmodified daily Wobbegong-only timer to the quarter-hour schedule.
+Disabled, customized and full-system schedules do not migrate. Independent
+system jobs remain separate. [Portable desktops](#portable-desktop)
+require manual installation.
+
+After switching from v0.1.8, restart the desktop or service once. A running
+older version cannot perform the first restart itself. Updated public router
+and headless services in **Automatic** mode check once a minute for a replaced
+executable. They ask systemd to restart only after the installed package
+passes its activation check and the service is idle. Connections, transfers,
+pending mail, pairing, an unlocked vault or a manual drain can defer this
+indefinitely. You can still [schedule a restart](#schedule-one-restart).
+Reopen an interactive desktop yourself after saving your work.
 
 ## Save the installer for optional commands
 
@@ -132,7 +183,7 @@ the package alone does not enable either service.
 
 | Role | Default behavior |
 | --- | --- |
-| Desktop | Run `wobbegong` or open the app from the menu. Both reconnect to approved routers after unlock. Run `wobbegong --offline` or choose **Open offline** to skip discovery and reconnection for this launch. |
+| Desktop | Run `wobbegong` or open the app from the menu. Both reconnect to approved routers after unlock. Use `wobbegong --choose-vault` to open an existing vault. Run `wobbegong --offline` or choose **Open offline** to skip discovery and reconnection for this launch. |
 | Headless | `wobbegong-headless.service` uses the same pinned relay policy with `--no-open` and a loopback browser interface on port **28421**. The optional files `~/.config/wobbegong/headless-vault.path` and `~/.config/wobbegong/headless.env` select the vault and override service defaults respectively. |
 | Router | `wobbegong-router.service` runs `/usr/bin/wbgd --managed-router --relay --allow-pinned-remote-relays` with the address and upstream in `~/.config/wobbegong/router.env`. It needs no account. The defaults are **64 MiB** for media and **24 hours** for new copies. Message queues have separate limits. |
 

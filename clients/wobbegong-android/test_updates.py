@@ -1440,6 +1440,20 @@ public class Check {
         assert !Policy.newer(3, 3);
         assert !Policy.newer(3, 2);
         assert !Policy.newer(3, Long.MAX_VALUE);
+        // Resuming the trial cannot turn a 15-minute check into one per tap.
+        assert Policy.remaining(1_000_000, 0) == 0;
+        assert Policy.remaining(1_000_000, 1_000_000) == 900_000;
+        assert Policy.remaining(1_000_000, 100_001) == 1;
+        assert Policy.remaining(1_000_000, 100_000) == 0;
+        assert Policy.remaining(1_000_000, 1_000_001) == 0;
+        // Missing, weak or unchanged validators must not trigger a full APK download.
+        assert Policy.changed("\"0xA0\"", null);
+        assert Policy.changed("\"0xA1\"", "\"0xA0\"");
+        assert !Policy.changed("\"0xA1\"", "\"0xA1\"");
+        for (String tag : new String[] {null, "", "\"\"", "untagged", "W/\"weak\"",
+                "\"two\",\"tags\"", "\"line\nbreak\"", "\"" + new String(new char[129]).replace('\0', 'a') + "\""}) {
+            assert !Policy.changed(tag, null);
+        }
         assert Policy.allowed(new URL("https://github.com/owner/repo"));
         assert Policy.allowed(new URL("https://release-assets.githubusercontent.com/file"));
         for (String bad : new String[] {"http://github.com/file", "https://github.com.evil.invalid/",

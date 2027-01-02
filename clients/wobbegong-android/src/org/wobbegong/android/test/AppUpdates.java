@@ -1,11 +1,13 @@
 package org.wobbegong.android.test;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
@@ -13,14 +15,17 @@ import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
 import android.content.pm.Signature;
 import android.graphics.drawable.Icon;
+import android.net.ConnectivityManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import java.io.File;
 import java.io.FileInputStream;
@@ -41,6 +46,8 @@ public final class AppUpdates extends Activity {
     private static final String SOURCE =
         "https://github.com/bouldinnathan/Wobbegong/releases/download/android-trial/wobbegong-android.apk";
     private static final int MAX_BYTES = 128 * 1024 * 1024;
+    private static final long INTERVAL = 15 * 60_000L;
+    private static final String ASK_FIRST = "ask-first";
     private static final String KEEP_DATA = " Keep Wobbegong Trial and its data on this device.";
     private static WeakReference<AppUpdates> current = new WeakReference<>(null);
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -57,6 +64,97 @@ public final class AppUpdates extends Activity {
             return activity.getPackageManager().getActivityInfo(target, 0).enabled;
         } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) {
             return false;
+        }
+    }
+
+    private static SharedPreferences preferences(Context context) {
+        return context.getSharedPreferences("trial-updates", MODE_PRIVATE);
+    }
+
+    // Only the signed trial has an update channel. Never schedule a service
+    // or wake the app, and never hand a background download to the installer.
+    static final class ForegroundChecks implements Runnable {
+        private final Activity owner;
+        private final Handler handler;
+        private final SharedPreferences settings;
+        private Thread worker;
+        private AlertDialog notice;
+
+        ForegroundChecks(Activity owner, Handler handler) {
+            this.owner = owner;
+            this.handler = handler;
+            settings = preferences(owner);
+        }
+
+        void stop() {
+            handler.removeCallbacks(this);
+            if (worker != null) worker.interrupt();
+            worker = null;
+            if (notice != null) notice.dismiss();
+            notice = null;
+        }
+
+        @Override public void run() {
+            handler.removeCallbacks(this);
+            if (!settings.getBoolean(ASK_FIRST, false) || owner.isFinishing() || owner.isDestroyed()) return;
+            long now = System.currentTimeMillis();
+            long delay = Policy.remaining(now, settings.getLong("attempt", 0));
+            handler.postDelayed(this, delay == 0 ? INTERVAL : delay);
+            if (delay > 0 || worker != null || !unmetered()) return;
+            settings.edit().putLong("attempt", now).apply();
+            worker = new Thread(this::check, "trial-update");
+            worker.start();
+        }
+
+        private boolean unmetered() {
+            try {
+                ConnectivityManager manager = owner.getSystemService(ConnectivityManager.class);
+                return manager != null && manager.getActiveNetwork() != null && !manager.isActiveNetworkMetered();
+            } catch (RuntimeException unavailable) {
+                return false;
+            }
+        }
+
+        private void check() {
+            Thread task = Thread.currentThread();
+            File file = null;
+            try {
+                // A tag only avoids redundant downloads. It cannot authenticate an update.
+                HttpsURLConnection headers = request(true);
+                String tag;
+                try {
+                    if (headers.getResponseCode() != 200) return;
+                    tag = headers.getHeaderField("ETag");
+                } finally {
+                    headers.disconnect();
+                }
+                if (!Policy.changed(tag, settings.getString("verified-tag", null)) ||
+                        task.isInterrupted() || !unmetered()) return;
+                file = File.createTempFile("trial-update-", ".apk", owner.getCacheDir());
+                if (download(file, tag) != 200 || task.isInterrupted()) return;
+                PackageManager manager = owner.getPackageManager();
+                PackageInfo installed = manager.getPackageInfo(owner.getPackageName(), signatureFlags());
+                PackageInfo update = verify(manager, installed, file);
+                handler.post(() -> {
+                    if (worker != task || owner.isFinishing() || owner.isDestroyed()
+                            || !settings.getBoolean(ASK_FIRST, false)) return;
+                    settings.edit().putString("verified-tag", tag).apply();
+                    if (update.applicationInfo.minSdkVersion > Build.VERSION.SDK_INT ||
+                            !Policy.newer(code(installed), code(update))) return;
+                    if (notice != null) notice.dismiss();
+                    notice = new AlertDialog.Builder(owner)
+                        .setTitle("Signed Wobbegong update available")
+                        .setMessage("Build " + code(update) + " is available. Save any drafts, then open "
+                            + "Settings → Version & updates to download it again and review installation.")
+                        .setPositiveButton("OK", null)
+                        .show();
+                });
+            } catch (IOException | PackageManager.NameNotFoundException | RuntimeException unavailable) {
+                // No update claim on a failed check. Manual checks show the exact recovery options.
+            } finally {
+                if (file != null) file.delete();
+                handler.post(() -> { if (worker == task) worker = null; });
+            }
         }
     }
 
@@ -138,6 +236,22 @@ public final class AppUpdates extends Activity {
         header.setTextSize(22);
         header.setText("Wobbegong " + installed.versionName + " · build " + code(installed));
         pane.addView(header);
+        SharedPreferences prefs = preferences(this);
+        Switch schedule = new Switch(this);
+        schedule.setFilterTouchesWhenObscured(true);
+        schedule.setChecked(prefs.getBoolean(ASK_FIRST, false));
+        schedule.setText(schedule.isChecked() ? "Ask first" : "Manual");
+        schedule.setOnCheckedChangeListener((toggle, enabled) -> {
+            toggle.setText(enabled ? "Ask first" : "Manual");
+            prefs.edit().putBoolean(ASK_FIRST, enabled).apply();
+        });
+        pane.addView(schedule);
+        TextView explanation = new TextView(this);
+        explanation.setText("Manual checks only when you tap. Turn on Ask first to check GitHub every "
+            + "15 minutes while the main screen is active on an unmetered network. GitHub sees your IP. "
+            + "The first check and changed builds can download up to 128 MiB to verify the signature. "
+            + "Without a change marker, check manually. Android always asks before installing.");
+        pane.addView(explanation);
         TextView detail = new TextView(this);
         detail.setPadding(0, gap, 0, gap);
         detail.setTextSize(17);
@@ -169,17 +283,12 @@ public final class AppUpdates extends Activity {
         File file = null;
         try {
             file = File.createTempFile("trial-update-", ".apk", getCacheDir());
-            int status = download(file);
+            int status = download(file, null);
             if (status != 200) {
                 runOnUiThread(() -> showCheck(Policy.downloadFailure(status)));
                 return;
             }
-            PackageInfo update = getPackageManager().getPackageArchiveInfo(file.getPath(), signatureFlags());
-            if (update == null || update.applicationInfo == null
-                    || !Policy.matches(installed.packageName, signer(installed),
-                                       update.packageName, signer(update))) {
-                throw new SecurityException();
-            }
+            PackageInfo update = verify(getPackageManager(), installed, file);
             if (update.applicationInfo.minSdkVersion > Build.VERSION.SDK_INT) {
                 runOnUiThread(() -> showCheck(Policy.installFailure(PackageInstaller.STATUS_FAILURE_INCOMPATIBLE)));
                 return;
@@ -312,6 +421,15 @@ public final class AppUpdates extends Activity {
         }
     }
 
+    private static PackageInfo verify(PackageManager manager, PackageInfo installed, File file) {
+        PackageInfo update = manager.getPackageArchiveInfo(file.getPath(), signatureFlags());
+        if (update == null || update.applicationInfo == null ||
+                !Policy.matches(installed.packageName, signer(installed), update.packageName, signer(update))) {
+            throw new SecurityException();
+        }
+        return update;
+    }
+
     private static int signatureFlags() {
         return Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES
                                            : PackageManager.GET_SIGNATURES;
@@ -379,6 +497,14 @@ public final class AppUpdates extends Activity {
             return candidate > installed && candidate <= 2_100_000_000L;
         }
 
+        static long remaining(long now, long last) {
+            return last <= 0 || now < last ? 0 : Math.max(0, INTERVAL - (now - last));
+        }
+
+        static boolean changed(String tag, String verified) {
+            return tag != null && tag.matches("\"[!#-~]{1,128}\"") && !tag.equals(verified);
+        }
+
         static boolean matches(String app, byte[] signer, String candidate, byte[] other) {
             return app.equals(candidate) && signer != null && signer.length != 0
                 && Arrays.equals(signer, other);
@@ -408,12 +534,13 @@ public final class AppUpdates extends Activity {
         }
     }
 
-    private static int download(File file) throws IOException {
+    private static HttpsURLConnection request(boolean headersOnly) throws IOException {
         URL url = new URL(SOURCE);
         for (int redirects = 0; redirects <= 4; redirects++) {
-            if (!Policy.allowed(url)) throw new IOException();
+            if (!Policy.allowed(url) || Thread.currentThread().isInterrupted()) throw new IOException();
             HttpsURLConnection connection = (HttpsURLConnection) url.openConnection();
             try {
+                if (headersOnly) connection.setRequestMethod("HEAD");
                 connection.setInstanceFollowRedirects(false);
                 connection.setConnectTimeout(10_000);
                 connection.setReadTimeout(20_000);
@@ -424,21 +551,36 @@ public final class AppUpdates extends Activity {
                     String location = connection.getHeaderField("Location");
                     if (location == null) throw new IOException();
                     url = new URL(url, location);
+                    connection.disconnect();
                     continue;
                 }
-                if (status != 200) return status;
-                long expected = connection.getContentLengthLong();
-                if (expected == 0 || expected > MAX_BYTES) throw new IOException();
-                try (InputStream in = connection.getInputStream();
-                     OutputStream out = new FileOutputStream(file)) {
-                    Policy.copy(in, out, expected);
-                }
-                return status;
-            } finally {
+                return connection;
+            } catch (IOException | RuntimeException failure) {
                 connection.disconnect();
+                throw failure;
             }
         }
         throw new IOException();
+    }
+
+    private static int download(File file, String expectedTag) throws IOException {
+        HttpsURLConnection connection = request(false);
+        try {
+            int status = connection.getResponseCode();
+            if (status != 200) return status;
+            if (expectedTag != null && !expectedTag.equals(connection.getHeaderField("ETag"))) {
+                throw new IOException();
+            }
+            long expected = connection.getContentLengthLong();
+            if (expected == 0 || expected > MAX_BYTES) throw new IOException();
+            try (InputStream in = connection.getInputStream();
+                 OutputStream out = new FileOutputStream(file)) {
+                Policy.copy(in, out, expected);
+            }
+            return status;
+        } finally {
+            connection.disconnect();
+        }
     }
 
 }

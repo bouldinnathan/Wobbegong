@@ -58,6 +58,17 @@ check_feed() {
 
 only_service=/etc/systemd/system/wobbegong-only-updates.service
 only_timer=/etc/systemd/system/wobbegong-only-updates.timer
+mode_file=/etc/wobbegong/update-mode
+if [ -e /etc/wobbegong ] || [ -L /etc/wobbegong ]; then
+    [ -d /etc/wobbegong ] && [ ! -L /etc/wobbegong ] &&
+        [ "$(stat -c '%u:%a' /etc/wobbegong)" = 0:755 ] || review /etc/wobbegong
+fi
+if present "$mode_file"; then
+    [ "$(stat -c '%u:%a:%h' "$mode_file")" = 0:644:1 ] || review "$mode_file"
+    printf '%s\n' automatic | cmp -s - "$mode_file" ||
+        printf '%s\n' ask | cmp -s - "$mode_file" ||
+        printf '%s\n' manual | cmp -s - "$mode_file" || review "$mode_file"
+fi
 
 write_only_service() {
     cat <<'EOF'
@@ -84,13 +95,25 @@ EOF
 }
 
 write_only_timer() {
-    cat <<'EOF'
+    if [ "${1:-}" = daily ]; then
+        cat <<'EOF'
 [Unit]
 Description=Update only Wobbegong at 04:00 local time
 
 [Timer]
 OnCalendar=*-*-* 04:00:00
 RandomizedDelaySec=30m
+EOF
+    else
+        cat <<'EOF'
+[Unit]
+Description=Update only Wobbegong every 15 minutes
+
+[Timer]
+OnCalendar=*-*-* *:00/15:00
+EOF
+    fi
+    cat <<'EOF'
 Persistent=true
 
 [Install]
@@ -103,7 +126,8 @@ if present "$only_service"; then
 fi
 if present "$only_timer"; then
     write_only_timer | cmp -s - "$only_timer" ||
-        write_only_timer | grep -Fvx 'Persistent=true' | cmp -s - "$only_timer" ||
+        write_only_timer daily | cmp -s - "$only_timer" ||
+        write_only_timer daily | grep -Fvx 'Persistent=true' | cmp -s - "$only_timer" ||
         review "$only_timer"
 fi
 if [ -f "$only_service" ] && systemctl is-active --quiet wobbegong-only-updates.service; then
@@ -204,6 +228,7 @@ if present "$only_timer"; then
     sudo rm -- "$only_timer"
 fi
 if present "$only_service"; then sudo rm -- "$only_service"; fi
+if present "$mode_file"; then sudo rm -- "$mode_file"; fi
 sudo systemctl daemon-reload
 if present "$source_file"; then sudo rm -- "$source_file"; fi
 systemctl --user daemon-reload

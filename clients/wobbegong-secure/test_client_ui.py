@@ -20015,6 +20015,9 @@ class WobbegongSecureClientTests(unittest.TestCase):
         installation = "package"
         desktop_terminal = True
         offline_launch = False
+        mode = None
+        revision = "0.1.10-1"
+        installed = "0.1.9-1"
         checks = []
         launches = []
         pending_checks = []
@@ -20024,6 +20027,8 @@ class WobbegongSecureClientTests(unittest.TestCase):
             payload = route.fetch().json()
             payload["build_version"] = "0.1.9"
             payload["offline_launch"] = offline_launch
+            if mode is not None:
+                payload["linux_update_mode"] = mode
             if installation:
                 payload["linux_update_installation"] = installation
             payload["paired_browser"] = True
@@ -20038,8 +20043,7 @@ class WobbegongSecureClientTests(unittest.TestCase):
             if len(checks) == 1:
                 pending_checks.append(route)
                 return
-            installed = "0.1.9-1"
-            offer = {"withdrawn": None, "current": installed}.get(outcome, "0.1.10-1")
+            offer = {"withdrawn": None, "current": installed}.get(outcome, revision)
             route.fulfill(json={
                 "state": outcome, "message": "Test " + outcome,
                 "installed": installed, "offered": offer,
@@ -20141,6 +20145,8 @@ class WobbegongSecureClientTests(unittest.TestCase):
             self.assertEqual(launches, [("POST", {})] * 2)
             self.assertEqual(checks, [("POST", {})] * 7)
 
+            # Start a new desktop session after the previous 15-minute window.
+            page.clock.install(time=time.time() + 1800)
             page.reload()
             expect(prompt).to_contain_text("Update Wobbegong now?")
             expect(prompt).to_contain_text("0.1.9-1 → 0.1.10-1")
@@ -20152,7 +20158,15 @@ class WobbegongSecureClientTests(unittest.TestCase):
             expect(now).to_be_visible()
             self.assertEqual(len(checks), 8)
             self.assertEqual(len(launches), 2)
+            # A second tab or a reload must not repeat the check or the prompt.
             page.reload()
+            expect(page.locator("#btn-footer-vault")).to_be_visible()
+            self.assertEqual(len(checks), 8)
+            with page.expect_response("**/api/v1/updates/check"):
+                page.clock.fast_forward(901000)
+            expect(prompt).to_be_hidden()
+            revision = "0.1.11-1"
+            page.clock.fast_forward(901000)
             yes.click()
             expect(prompt).to_be_hidden()
             expect(feedback).to_contain_text("Follow the prompts in the terminal")
@@ -20164,13 +20178,14 @@ class WobbegongSecureClientTests(unittest.TestCase):
             page.locator("#btn-footer-vault").click()
             update.click()
             expect(check_button).to_have_text("Check for updates")
-            self.assertEqual(len(checks), 9)
+            self.assertEqual(len(checks), 10)
             check_button.click()
             expect(primary_copy).to_be_visible()
             expect(now).to_be_hidden()
             primary_copy.click()
             self.assertEqual(page.evaluate("window.copied"), command)
             installation = "portable"
+            page.clock.fast_forward(901000)
             page.reload()
             expect(prompt).to_contain_text("Copy the Wobbegong update command?")
             yes.click()
@@ -20209,12 +20224,43 @@ class WobbegongSecureClientTests(unittest.TestCase):
             self.assertEqual(len(checks), previous)
             offline_launch = False
             outcome = "current"
+            page.clock.fast_forward(901000)
             page.reload()
             page.locator("#btn-footer-vault").click()
             update.click()
             expect(result).to_have_text("Wobbegong is up to date.")
             expect(prompt).to_be_hidden()
             self.assertEqual(len(checks), previous + 1)
+            preference = page.locator("#vault-update-mode")
+            preference.select_option("manual")
+            page.clock.fast_forward(901000)
+            self.assertEqual(len(checks), previous + 1)
+            with page.expect_response("**/api/v1/updates/check"):
+                preference.select_option("ask")
+            mode = "manual"
+            page.reload()
+            page.locator("#btn-footer-vault").click()
+            update.click()
+            expect(preference).to_have_value("manual")
+            page.clock.fast_forward(901000)
+            self.assertEqual(len(checks), previous + 2)
+            mode = "automatic"
+            outcome = "available"
+            page.reload()
+            expect(prompt).to_contain_text("Automatic updates are selected")
+            expect(yes).to_be_hidden()
+            page.locator("#btn-footer-vault").click()
+            update.click()
+            expect(preference).to_be_hidden()
+            expect(now).to_be_hidden()
+            expect(manual).to_be_hidden()
+            check_button.click()
+            expect(result).to_contain_text("Automatic updates are selected")
+            outcome = "current"
+            installed = "0.1.8-1"
+            check_button.click()
+            expect(result).to_contain_text("preview is newer")
+            self.assertEqual(len(launches), 3)
             browser.close()
 
     def test_preview_privacy_grants_and_cached_media(self) -> None:

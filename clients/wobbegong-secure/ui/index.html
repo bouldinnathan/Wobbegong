@@ -706,7 +706,7 @@
           </form>
           <p id="gate-recovery-note" class="muted-note">Keep the original vault and save your passphrase privately. There is no passphrase reset. A paired browser or a new account cannot restore a lost vault.</p>
           <button type="button" id="gate-recover-access" class="btn btn-secondary btn-sm">Recover access</button>
-          <p id="gate-updates-help" class="muted-note hidden">Opening this screen pauses Wobbegong. It checks for updates only when you ask.</p>
+          <p id="gate-updates-help" class="muted-note hidden">Opening this screen pauses Wobbegong. Checks are manual by default. Choose Ask first in Version &amp; updates to check every 15 minutes on unmetered connections.</p>
           <button type="button" id="gate-updates" class="btn btn-secondary btn-sm hidden" aria-describedby="gate-updates-help">Version &amp; updates</button>
           <p id="gate-browser-session" class="muted-note hidden"></p>
           <button type="button" id="btn-gate-disconnect-browser" class="btn btn-secondary btn-sm hidden">Disconnect this browser</button>
@@ -1376,6 +1376,12 @@
             </select>
           </div>
           <div id="vault-update-checks" class="stack-form hidden">
+            <label id="vault-update-preference" class="field-label hidden">Checks in this browser
+              <select id="vault-update-mode" class="field-input field-input-sm" aria-describedby="vault-update-privacy">
+                <option value="ask">Ask every 15 minutes</option>
+                <option value="manual">Manual only</option>
+              </select>
+            </label>
             <div id="vault-update-versions" class="hidden">
               <div>Installed <strong id="vault-update-installed"></strong></div>
               <div>Signed release <strong id="vault-update-offered"></strong></div>
@@ -1391,6 +1397,7 @@
             <button type="button" id="vault-update-check" class="btn btn-primary" aria-describedby="vault-update-privacy">Check for updates</button>
           </div>
           <p id="vault-update-privacy" class="muted-note">The computer running Wobbegong contacts GitHub to check for updates.</p>
+          <p id="vault-update-system" class="muted-note hidden">To change the system schedule, run <code>wbg updates automatic</code>, <code>wbg updates ask</code> or <code>wbg updates manual</code> in a terminal.</p>
           <div id="vault-update-action" class="stack-form hidden">
             <details id="vault-update-details">
               <summary>Manual update</summary>
@@ -1401,7 +1408,7 @@
           </div>
         </section>
         <div id="vault-updates-review" class="stack-form hidden" role="group" aria-label="Open Version and updates?">
-          <p id="vault-updates-help" class="muted-note hidden">Wobbegong checks for updates only when you ask.</p>
+          <p id="vault-updates-help" class="muted-note hidden">Checks are manual by default. Choose Ask first in Version &amp; updates to check every 15 minutes on unmetered connections.</p>
           <p id="vault-updates-warning">Continuing locks your vault, ends calls and clears unsent drafts. You’ll need your passphrase to return. If you’re unsure, check it here first.</p>
           <button type="button" id="vault-updates-cancel" class="btn btn-secondary" aria-describedby="vault-updates-warning">Cancel</button>
           <button type="button" id="vault-updates-check" class="btn btn-secondary">Check passphrase</button>

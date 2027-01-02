@@ -125,7 +125,16 @@
   let mobileTransfers = null;
   let vaultPassphraseCheck = null;
   let linuxUpdateRequest = null;
-  let startupUpdate = "pending";
+  const UPDATE_INTERVAL = 15 * 60 * 1000;
+  const UPDATE_POLL_KEY = "wbg_update_checked";
+  const UPDATE_PREF_KEY = "wbg_update_mode";
+  const UPDATE_DISMISSED_KEY = "wbg_update_dismissed";
+  let updatePollTimer = null;
+  let lastUpdateCheck = 0;
+  let dismissedUpdate = "";
+  let updatePreference = "";
+  let hostUpdateMode = "ask";
+  let startupUpdate = "done";
   let linuxUpdateHold = "";
   let linuxUpdateReport = null;
   let linuxUpdateError = "";
@@ -17339,7 +17348,8 @@
     state.desktopGifDownload = false;
     composeGif = null;
     state.desktopUpdateTerminal = false;
-    if (startupUpdate !== "pending") startupUpdate = "done";
+    window.clearTimeout(updatePollTimer);
+    startupUpdate = "done";
     linuxUpdateReport = null;
     linuxUpdateError = "";
     window.clearTimeout(linuxUpdateTimer);
@@ -17513,7 +17523,7 @@
       const kind = status.linux_update_installation;
       const installation = ["package", "portable", "unknown"].includes(kind) ? kind : "";
       if (installation !== state.linuxUpdateInstallation) {
-        if (startupUpdate !== "pending") startupUpdate = "done";
+        startupUpdate = "done";
         setLinuxUpdatePanel(false);
         linuxUpdateReport = null;
         linuxUpdateError = "";
@@ -17642,10 +17652,13 @@
       }
       // The signed check needs an unlocked vault. A paired remote browser
       // must not trigger a network request on the host simply by connecting.
-      if (startupUpdate === "pending" && localUpdateSession()) {
-        startupUpdate = "checking";
-        void checkLinuxUpdate();
+      const mode = status.linux_update_mode ?? "ask";
+      if (mode !== hostUpdateMode) {
+        hostUpdateMode = mode;
+        updatePreference = "";
+        if (linuxUpdateVisible() || startupUpdate === "offered") renderLinuxUpdateAction();
       }
+      scheduleLinuxUpdate();
 
       if (!state.unlocked && state.vaultStatus !== "checking" &&
           (state.vaultStatus !== previousVaultStatus || previousLink !== state.savedLinkPresent ||
@@ -21479,7 +21492,7 @@
       if (review !== youtubeReview || request.signal.aborted) return;
       status.textContent = err.status === 413 ? "This video exceeds 256 MiB. Open a local copy or load the YouTube player."
         : err.status === 403 && err.code === "forbidden" ? "YouTube refused this download. Open a local copy or load the YouTube player."
-        : err.status === 503 ? "Another video is loading. Try again when it finishes."
+        : err.code === "local_request_busy" ? "Another video is loading. Try again when it finishes."
         : err.status === 408 ? "The download timed out. Try again or open a local copy."
         : "Could not fetch a public MP4 or WebM. Try a local copy or update yt-dlp.";
     } finally {
@@ -21510,13 +21523,15 @@
     const { origin, proof } = review.config;
     const failed = (code) => {
       unloadYouTubePlayer(review);
-      if (code === 101 || code === 150) {
-        status.textContent = "The video owner has disabled embedded playback. Open it on YouTube.";
-      } else if (code === 153) {
-        status.textContent = "YouTube did not accept this player’s referrer. Open the video on YouTube.";
-      } else {
-        status.textContent = "The player is unavailable here. Open the video on YouTube.";
-      }
+      const reason = code === 101 || code === 150 ? "The video owner has disabled embedded playback."
+        : code === 153 ? "YouTube did not accept this player’s referrer."
+        : "The YouTube player is unavailable here.";
+      const alternative = !el("btn-play-dm-copy").classList.contains("hidden")
+        ? "Choose Play DM copy to try the file in this chat."
+        : !el("btn-load-video").classList.contains("hidden")
+          ? "Choose Play video to fetch a temporary copy and watch here."
+          : "Choose Open local copy to watch an MP4 or WebM here.";
+      status.textContent = reason + " " + alternative;
     };
     review.frame = frame;
     updateYouTubeButton(review);
@@ -33802,6 +33817,7 @@
   // host paths, service responses or free-form user input into a shell command.
   function linuxUpdateCommand() {
     if (linuxUpdateHold || linuxUpdateRequest || desktopUpdateRequest ||
+        (hostUpdateMode === "automatic" && !linuxUpdateError) ||
         linuxUpdateReport?.state === "newer") return "";
     const installation = el("vault-update-installation").value;
     if (installation !== "package" && installation !== "portable") return "";
@@ -33847,14 +33863,50 @@
       ["package", "portable"].includes(state.linuxUpdateInstallation);
   }
 
+  function updateMode() {
+    if (hostUpdateMode === "automatic") return "automatic";
+    // A native Manual choice takes precedence over an older browser preference.
+    if (hostUpdateMode === "manual") return updatePreference || "manual";
+    return (updatePreference || readUiPref(UPDATE_PREF_KEY, "ask")) === "manual" ? "manual" : "ask";
+  }
+
+  function backgroundChecksEnabled() {
+    return localUpdateSession() && updateMode() !== "manual" && !document.hidden;
+  }
+
+  function scheduleLinuxUpdate() {
+    window.clearTimeout(updatePollTimer);
+    if (!backgroundChecksEnabled()) return;
+    const schedule = () => {
+      window.clearTimeout(updatePollTimer);
+      if (!backgroundChecksEnabled()) return;
+      // Share only a timestamp across same-origin tabs. An installation grant
+      // and its signed report stay in the unlocked session that requested them.
+      const now = Date.now();
+      const last = Math.max(lastUpdateCheck, Number(readUiPref(UPDATE_POLL_KEY, "0")));
+      const wait = now >= last && now - last < UPDATE_INTERVAL ? UPDATE_INTERVAL - (now - last) : 0;
+      updatePollTimer = window.setTimeout(scheduleLinuxUpdate, wait || UPDATE_INTERVAL);
+      if (wait || linuxUpdateRequest || desktopUpdateRequest) return;
+      startupUpdate = "checking";
+      void checkLinuxUpdate();
+    };
+    if (navigator.locks?.request) navigator.locks.request(UPDATE_POLL_KEY, schedule).catch(schedule);
+    else schedule();
+  }
+
   function renderLinuxUpdateAction() {
     window.clearTimeout(linuxUpdateTimer);
     const open = linuxUpdateVisible();
     const installation = el("vault-update-installation").value;
     const known = open && state.linuxUpdateInstallation !== "unknown";
-    const prompt = startupUpdate === "offered" && !open && localUpdateSession() && freshUpdateOffer();
+    const mode = updateMode();
+    const managed = mode === "automatic";
+    const prompt = startupUpdate === "offered" && !open && backgroundChecksEnabled() && freshUpdateOffer() &&
+      linuxUpdateReport.offered !== readUiPref(UPDATE_DISMISSED_KEY, dismissedUpdate);
     el("startup-update").classList.toggle("hidden", !prompt);
-    el("startup-update-title").textContent = state.desktopUpdateTerminal
+    el("startup-update-yes").classList.toggle("hidden", managed);
+    el("startup-update-no").textContent = managed ? "Dismiss" : "No";
+    el("startup-update-title").textContent = managed ? "Automatic updates are selected." : state.desktopUpdateTerminal
       ? "Update Wobbegong now?" : "Copy the Wobbegong update command?";
     el("startup-update-versions").textContent = prompt
       ? linuxUpdateReport.installed + " → " + linuxUpdateReport.offered : "";
@@ -33889,10 +33941,13 @@
     else if (stale) result.textContent = "Check again for the latest release.";
     else if (!report) result.textContent = "";
     else if (report.state === "current") {
-      result.textContent = runningVersion && runningVersion !== report.installed.split("-")[0]
-        ? "The latest release is installed. Finish calls and transfers, then reopen Wobbegong or restart the service."
-        : "Wobbegong is up to date.";
-    } else result.textContent = report.message;
+      const installed = report.installed.split("-")[0];
+      result.textContent = !runningVersion || runningVersion === installed ? "Wobbegong is up to date."
+        : runningVersion.localeCompare(installed, "en", { numeric: true }) > 0
+          ? "This preview is newer than the installed stable package."
+          : "The latest release is installed. Finish calls and transfers, then reopen Wobbegong or restart the service.";
+    } else if (offer && managed) result.textContent = "Automatic updates are selected. Run wbg updates to check the schedule.";
+    else result.textContent = report.message;
 
     if (report && !stale && !checking && !launching) {
       linuxUpdateTimer = window.setTimeout(renderLinuxUpdateAction, report.duration - elapsed + 1);
@@ -33905,9 +33960,13 @@
       : report && !stale ? "Check again" : "Check for updates";
     const privacy = el("vault-update-privacy");
     privacy.classList.toggle("hidden", !known);
-    privacy.textContent = localUpdateSession()
-      ? "This computer checks GitHub after startup unlock. Opening Update refreshes an expired offer."
-      : "The computer running Wobbegong contacts GitHub to check for updates.";
+    el("vault-update-preference").classList.toggle("hidden", !known || !localUpdateSession() || managed);
+    el("vault-update-mode").value = mode;
+    el("vault-update-system").classList.toggle("hidden", !known || state.linuxUpdateInstallation !== "package");
+    privacy.textContent = (managed ? "Automatic installation is managed by the system. " : "") +
+      (localUpdateSession() && mode !== "manual"
+        ? "This browser checks GitHub through Wobbegong after unlock and every 15 minutes while visible."
+        : "The computer running Wobbegong contacts GitHub when you check for updates.");
     now.classList.toggle("hidden", !terminal);
     now.disabled = !terminal || launching;
     now.textContent = launching ? "Opening…" : "Update Wobbegong";
@@ -33960,7 +34019,7 @@
   }
 
   function desktopUpdateAllowed() {
-    return state.desktopUpdateTerminal && state.linuxUpdateInstallation === "package" &&
+    return hostUpdateMode !== "automatic" && state.desktopUpdateTerminal && state.linuxUpdateInstallation === "package" &&
       el("vault-update-installation").value === "package" && !linuxUpdateRequest &&
       freshUpdateOffer() && linuxUpdateVisible();
   }
@@ -33968,7 +34027,7 @@
   function updateTap(event) {
     const button = event.currentTarget;
     const visible = button === el("startup-update-yes")
-      ? !activeModal && startupUpdate === "offered" && localUpdateSession() && freshUpdateOffer()
+      ? !activeModal && startupUpdate === "offered" && updateMode() === "ask" && localUpdateSession() && freshUpdateOffer()
       : linuxUpdateVisible();
     return event.isTrusted && visible && !document.hidden && document.hasFocus() &&
       !button.disabled && !button.closest(".hidden, [inert]") && button.getClientRects().length &&
@@ -34026,6 +34085,11 @@
     const request = new AbortController();
     const started = Date.now();
     linuxUpdateRequest = request;
+    if (localUpdateSession()) {
+      lastUpdateCheck = started;
+      writeUiPref(UPDATE_POLL_KEY, started);
+      if (event) scheduleLinuxUpdate();
+    }
     // Returning from a failed or cancelled check never restores an old grant.
     if (linuxUpdateReport) linuxUpdateReport.duration = 0;
     renderLinuxUpdateAction();
@@ -36543,17 +36607,39 @@
       button.addEventListener("click", event => {
         if (state.unlocked && state.linuxUpdateInstallation && activeModal === el("modal-vault")) {
           setLinuxUpdatePanel(!linuxUpdateVisible());
-          if (linuxUpdateVisible() && localUpdateSession() && linuxUpdateReport &&
+          if (linuxUpdateVisible() && backgroundChecksEnabled() && linuxUpdateReport &&
               Date.now() - linuxUpdateReport.started >= linuxUpdateReport.duration) {
             void checkLinuxUpdate(event);
           }
         }
       });
       el("vault-update-installation").addEventListener("change", renderLinuxUpdateAction);
+      el("vault-update-mode").addEventListener("change", event => {
+        if (!event.isTrusted || !linuxUpdateVisible() || !localUpdateSession() || hostUpdateMode === "automatic") return;
+        updatePreference = event.currentTarget.value === "ask" ? "ask" : "manual";
+        if (hostUpdateMode === "ask") writeUiPref(UPDATE_PREF_KEY, updatePreference);
+        renderLinuxUpdateAction();
+        scheduleLinuxUpdate();
+      });
+      const resumeUpdates = () => {
+        if (startupUpdate === "offered" || linuxUpdateVisible()) renderLinuxUpdateAction();
+        scheduleLinuxUpdate();
+      };
+      document.addEventListener("visibilitychange", resumeUpdates);
+      window.addEventListener("focus", resumeUpdates);
+      window.addEventListener("pageshow", resumeUpdates);
+      window.addEventListener("storage", event => {
+        if (event.key === UPDATE_PREF_KEY && hostUpdateMode === "ask") updatePreference = "";
+        if (event.key === UPDATE_PREF_KEY || event.key === UPDATE_DISMISSED_KEY) resumeUpdates();
+      });
       el("vault-update-check").addEventListener("click", checkLinuxUpdate);
       el("vault-update-now").addEventListener("click", openDesktopUpdate);
       el("startup-update-yes").addEventListener("click", openDesktopUpdate);
       el("startup-update-no").addEventListener("click", () => {
+        if (freshUpdateOffer()) {
+          dismissedUpdate = linuxUpdateReport.offered;
+          writeUiPref(UPDATE_DISMISSED_KEY, dismissedUpdate);
+        }
         startupUpdate = "done";
         renderLinuxUpdateAction();
       });

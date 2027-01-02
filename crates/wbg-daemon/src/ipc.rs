@@ -496,6 +496,13 @@ a{{color:inherit}}form{{display:none}}
         Some(state.sessions[index].id.clone())
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn idle_restart_guard(&self) -> Option<tokio::sync::RwLockWriteGuard<'_, ()>> {
+        let guard = self.activation.try_write().ok()?;
+        let state = self.state.try_lock().ok()?;
+        (state.sessions.is_empty() && state.pending_code_counts() == (0, 0)).then_some(guard)
+    }
+
     // Host diagnostics need no session identifiers and must leave both
     // the manual code and the desktop handoff untouched.
     fn pairing_status(&self, generation: u64) -> serde_json::Value {

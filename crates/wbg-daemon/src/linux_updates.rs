@@ -140,7 +140,23 @@ pub(crate) fn installation() -> &'static str {
     let Ok(exe) = std::env::current_exe() else {
         return "unknown";
     };
-    identify(&exe, std::env::var_os("HOME").as_deref().map(Path::new))
+    let kind = identify(&exe, std::env::var_os("HOME").as_deref().map(Path::new));
+    // An opted-in preview may check the host package. Terminal access still requires its exact executable.
+    if kind == "unknown"
+        && std::env::var_os("WBG_PREVIEW_SYSTEM_UPDATE_CHECKS").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+        && ["/usr/bin/wbg", "/usr/bin/wobbegong"].iter().all(|path| {
+            Path::new(path).symlink_metadata().is_ok_and(|info| {
+                info.is_file()
+                    && info.uid() == 0
+                    && info.mode() & 0o022 == 0
+                    && info.mode() & 0o111 != 0
+            })
+        })
+    {
+        return "package";
+    }
+    kind
 }
 
 fn identify(exe: &Path, home: Option<&Path>) -> &'static str {
@@ -172,6 +188,72 @@ fn identify(exe: &Path, home: Option<&Path>) -> &'static str {
 
 fn stable_release(name: &str) -> bool {
     name.strip_prefix("release-").and_then(revision).is_some()
+}
+
+fn read_mode(directory: &Path, owner: u32) -> std::io::Result<&'static str> {
+    use rustix::fs::{Mode, OFlags, open, openat};
+    use std::fs::File;
+
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let dir = File::from(open(directory, flags | OFlags::DIRECTORY, Mode::empty())?);
+    let info = dir.metadata()?;
+    if info.uid() != owner || info.mode() & 0o022 != 0 {
+        return Ok("ask");
+    }
+    let file = File::from(openat(
+        &dir,
+        "update-mode",
+        flags | OFlags::NOCTTY,
+        Mode::empty(),
+    )?);
+    let info = file.metadata()?;
+    if !info.is_file() || info.uid() != owner || info.mode() & 0o022 != 0 || info.nlink() != 1 {
+        return Ok("ask");
+    }
+    let mut value = String::new();
+    file.take(11).read_to_string(&mut value)?;
+    Ok(match value.as_str() {
+        "automatic\n" => "automatic",
+        "manual\n" => "manual",
+        _ => "ask",
+    })
+}
+
+/// Only an explicit installer choice can authorize an idle restart.
+pub fn automatic_updates_selected() -> bool {
+    matches!(read_mode(Path::new("/etc/wobbegong"), 0), Ok("automatic"))
+}
+
+/// Installer preference, separate from the live systemd status shown by `wbg updates`.
+pub fn package_update_mode() -> &'static str {
+    static MODE: Mutex<Option<(Instant, &'static str)>> = Mutex::new(None);
+    let Ok(mut cache) = MODE.lock() else {
+        return "ask";
+    };
+    if let Some((checked, mode)) = *cache
+        && checked.elapsed() < Duration::from_secs(15)
+    {
+        return mode;
+    }
+    let mode = match read_mode(Path::new("/etc/wobbegong"), 0) {
+        Ok(mode) => mode,
+        // Older installers wrote only the enabled timer, without a preference.
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && Path::new(
+                    "/etc/systemd/system/timers.target.wants/wobbegong-only-updates.timer",
+                )
+                .canonicalize()
+                .is_ok_and(|path| {
+                    path == Path::new("/etc/systemd/system/wobbegong-only-updates.timer")
+                }) =>
+        {
+            "automatic"
+        }
+        Err(_) => "ask",
+    };
+    *cache = Some((Instant::now(), mode));
+    mode
 }
 
 /// Parse a Linux package's major, minor, patch and nonzero release numbers.
@@ -288,7 +370,7 @@ pub(crate) async fn check(desktop: Option<u64>) -> crate::Result<Value> {
         Ok(Ok((Some(result), _permit))) => {
             if let Some(generation) = desktop
                 && result["state"] == "available"
-                && installation() == "package"
+                && desktop_terminal().is_some()
                 && let Ok(mut pending) = REVIEW.lock()
             {
                 *pending = Some(Review {
@@ -375,6 +457,32 @@ mod tests {
     use std::os::unix::fs::{DirBuilderExt, symlink};
 
     #[test]
+    fn update_mode_requires_an_exact_safe_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("update-mode");
+        let owner = rustix::process::getuid().as_raw();
+        let mode = || read_mode(dir.path(), owner).unwrap();
+        assert_eq!(
+            read_mode(dir.path(), owner).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        for choice in ["ask", "manual", "automatic"] {
+            std::fs::write(&marker, format!("{choice}\n")).unwrap();
+            std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(mode(), choice);
+        }
+        assert_eq!(read_mode(dir.path(), owner ^ 1).unwrap(), "ask");
+        std::fs::write(&marker, "automatic\nx").unwrap();
+        assert_eq!(mode(), "ask");
+        std::fs::write(&marker, "automatic\n").unwrap();
+        std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert_eq!(mode(), "ask");
+        std::fs::remove_file(&marker).unwrap();
+        symlink("other", &marker).unwrap();
+        assert!(read_mode(dir.path(), owner).is_err());
+    }
+
+    #[test]
     fn checks_require_exact_installation_and_fixed_notice_result() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join("Wobbegong-portable");
@@ -388,6 +496,10 @@ mod tests {
         let exe = release.join("wobbegong");
         assert_eq!(kind(Path::new("/usr/bin/wbgd")), "package");
         assert_eq!(kind(Path::new("/usr/local/bin/wobbegong")), "unknown");
+        assert!(
+            desktop_terminal().is_none(),
+            "a preview cannot launch an update terminal"
+        );
         assert_eq!(kind(&exe), "unknown");
         symlink("release-0.1.5-1", root.join("current")).unwrap();
         assert_eq!(kind(&exe), "portable");

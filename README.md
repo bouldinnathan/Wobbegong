@@ -41,8 +41,11 @@ vault and start with a fresh profile on the second device.
 
 **[Watch Together](docs/MEDIA.md#watch-parties)** syncs play, pause and
 seek on shared YouTube links in DMs and Space channels. On the development
-desktop, choose **Open local copy** for an MP4 or WebM. With `yt-dlp` installed
-on Linux, **Play video** fetches an eligible video once and **Download video**
+desktop, choose **Open local copy** for an MP4 or WebM. For a YouTube
+link in the Linux desktop, choose **Play here** and then **Play video**.
+Use a current `yt-dlp` with EJS and Node.js 22 or newer. Older helpers can
+fail even when the video opens in a browser. **Play video** fetches an
+eligible video once and **Download video**
 saves it. **Attach to DM** puts a small enough copy in your draft so your
 contact can play it without visiting YouTube. You can also load the YouTube
 player without a developer key.
@@ -216,8 +219,9 @@ running services and update schedule alone. For portable installs, use the
 (for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.8/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" ea5ef59f4d529a2ec6ef1b7287ea1071b48e8745b68582197108371aeba83c25 "$wbg_install" | sha256sum -c - && sh "$wbg_install" --update-only)
 ```
 
-For daily Wobbegong-only updates around 04:00 local time, add `--auto-updates`
-after `--update-only` before the closing `)`. Use `--manual-updates` to
+The v0.1.8 installer can update only Wobbegong daily around 04:00 local
+time. Add `--auto-updates` after `--update-only` before the closing `)`.
+Use `--manual-updates` to
 turn off Wobbegong scheduling. The new timer replaces the old Wobbegong
 schedule and leaves independent system updates alone.
 For [limited setup and repair](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#update-only-wobbegong),
@@ -330,7 +334,27 @@ The separate [Wobbegong Local prototype](clients/wobbegong-local/README.md) runs
 
 For unreleased changes on `dev`, [run a separate Linux preview](DEVELOPMENT.md#try-the-development-build).
 
+**Linux v0.1.9 update modes are in development.** These commands require
+the newer native package. Choose one. It asks for confirmation and
+administrator access, updates only Wobbegong now and sets the computer’s
+future update policy.
+
+| Mode | Command | What happens afterward |
+| --- | --- | --- |
+| Automatic | `wbg updates automatic` | The system checks and installs Wobbegong updates every 15 minutes, even when the app is closed. |
+| Ask first | `wbg updates ask` | The local desktop checks after unlock and every 15 minutes while visible. You choose whether to install. |
+| Manual | `wbg updates manual` | Check when ready in **Settings → Update** or run `wbg updates install`. |
+
+Run `wbg updates` to see the selected mode and timer status. The
+[15-minute timer](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#development-update-modes)
+never schedules a full system upgrade. Once the new service has started,
+Automatic mode can restart an idle router or a locked, idle headless
+client after an update. Reopen interactive desktops yourself. Portable
+installs still require manual installation. The [Android trial](clients/wobbegong-android/README.md#update-a-signed-trial)
+has separate controls.
+
 From a checkout, `./watch-coverage --recent` shows the latest changes,
+`./watch-coverage --list UPDATES` tracks update support by platform,
 `./watch-coverage --list V018` shows the v0.1.8 features and reliability fixes,
 `./watch-coverage --list V017` shows the v0.1.7 interface tasks,
 `./watch-coverage --list ROADMAP` shows open roadmap work and

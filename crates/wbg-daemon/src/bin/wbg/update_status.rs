@@ -40,7 +40,7 @@ fn unit(name: &str) -> String {
         &[
             "--system",
             "show",
-            "--property=LoadState,ActiveState,UnitFileState,Result,ExecMainExitTimestampMonotonic",
+            "--property=LoadState,ActiveState,UnitFileState,TimersCalendar,Result,ExecMainExitTimestampMonotonic",
             name,
         ],
     )
@@ -83,7 +83,11 @@ fn timer(data: &str) -> (Option<bool>, &'static str) {
         Some(true) => match field(data, "ActiveState=") {
             Some("active") => match field(data, "UnitFileState=") {
                 Some("enabled") => (Some(true), "active and enabled at boot"),
-                Some("disabled" | "enabled-runtime") => (Some(true), "active until reboot"),
+                Some("disabled") => (
+                    Some(false),
+                    "disabled but still active until stopped or rebooted",
+                ),
+                Some("enabled-runtime") => (Some(true), "active until reboot"),
                 _ => (Some(true), "active now, boot setting unknown"),
             },
             Some("inactive" | "failed") => (Some(false), "inactive"),
@@ -180,8 +184,16 @@ fn limited_schedule(timer_unit: &str, service: &str) -> (Option<bool>, String) {
     let (active, description) = timer(timer_unit);
     let (available, runs) = updater_runs(LIMITED_SERVICE, service, None);
     let enabled = all(&[active, available]);
+    let interval = match field(timer_unit, "TimersCalendar={ OnCalendar=")
+        .and_then(|calendar| calendar.split_once(" ; "))
+        .map(|(when, _)| when)
+    {
+        Some("*-*-* *:00/15:00") => " Configured for every 15 minutes.",
+        Some("*-*-* 04:00:00") => " Configured for daily updates around 04:00 (legacy).",
+        _ => "",
+    };
     let summary = format!(
-        "Wobbegong-only schedule is {}. {LIMITED_TIMER} {description}.\n{runs}",
+        "Wobbegong-only schedule is {}.{interval} {LIMITED_TIMER} {description}.\n{runs}",
         label(enabled)
     );
     (enabled, summary)
@@ -196,6 +208,10 @@ fn combined_schedule(limited: Option<bool>, other: Option<bool>) -> Option<bool>
 }
 
 fn schedule() {
+    println!(
+        "Wobbegong package update preference is {}.",
+        wbg_daemon::package_update_mode()
+    );
     let os = fs::read_to_string("/etc/os-release").unwrap_or_default();
     let (scope, updater, setting, details, refresh_service) = match field(&os, "ID=")
         .map(|id| id.trim_matches(['"', '\'']))
@@ -629,15 +645,32 @@ pub(super) fn launch_desktop(
     ))
 }
 
-fn install_update(args: &[String]) -> Result<(), &'static str> {
+fn install_update(action: &str, args: &[String]) -> Result<(), &'static str> {
     use std::io::{self, IsTerminal, Write};
     // A reviewed offer narrows the signed package transaction. It never
     // replaces local confirmation, package authentication or the saved floor.
-    let usage = "Usage: wbg updates install";
+    let usage = "Usage: wbg updates install|automatic|ask|manual";
+    let (flag, schedule) = match action {
+        "install" => (None, "Keep your current update schedule."),
+        "automatic" => (
+            Some("--auto-updates"),
+            "Automatically update only Wobbegong every 15 minutes.",
+        ),
+        "ask" => (
+            Some("--ask-updates"),
+            "Turn off scheduled installation and ask before updating in the desktop app.",
+        ),
+        "manual" => (
+            Some("--manual-updates"),
+            "Turn off scheduled installation and automatic desktop checks.",
+        ),
+        _ => return Err(usage),
+    };
     let review = match args {
         [] => None,
         [flag, from, offer, until]
-            if flag == "--reviewed"
+            if action == "install"
+                && flag == "--reviewed"
                 && parse_package_revision(offer).ok_or(usage)?
                     > parse_package_revision(from).ok_or(usage)? =>
         {
@@ -646,14 +679,18 @@ fn install_update(args: &[String]) -> Result<(), &'static str> {
         _ => return Err(usage),
     };
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        return Err("Run wbg updates install from an interactive terminal.");
+        return Err("Run this Wobbegong update command from an interactive terminal.");
     }
     if let Some((from, offer, _)) = review {
         println!("Installed {from} → offered {offer}");
     }
     println!(
-        "Update only Wobbegong from its signed repository. Your automatic update schedule stays unchanged."
+        "Install any available Wobbegong update from its signed repository now. No other packages will be upgraded."
     );
+    if flag.is_some() {
+        println!("Replace Wobbegong’s update schedule for all users on this computer.");
+    }
+    println!("{schedule}");
     print!("Continue? [y/N] ");
     io::stdout()
         .flush()
@@ -689,6 +726,7 @@ fn install_update(args: &[String]) -> Result<(), &'static str> {
             "wobbegong-update",
             "--update-only",
         ])
+        .args(flag)
         .status();
     let ok = matches!(result, Ok(status) if status.success());
     if !ok {
@@ -702,8 +740,8 @@ fn install_update(args: &[String]) -> Result<(), &'static str> {
 }
 
 pub(super) fn manage_updates(action: &str, args: &[String]) -> Result<(), &'static str> {
-    if action == "install" {
-        return install_update(args);
+    if matches!(action, "install" | "automatic" | "ask" | "manual") {
+        return install_update(action, args);
     }
     // ExecCondition runs in the user service itself. Do not query systemd,
     // start another service or connect to the daemon here.
@@ -1000,6 +1038,7 @@ APT::Periodic::Update-Package-Lists "1";"#;
         assert_eq!(apt_policy(None), (None, None));
         let active = "LoadState=loaded\nActiveState=active\nUnitFileState=enabled";
         assert_eq!(timer(active).0, Some(true));
+        assert_eq!(timer(&active.replace("enabled", "disabled")).0, Some(false));
         assert_eq!(
             timer("LoadState=loaded\nActiveState=inactive").0,
             Some(false)
@@ -1017,6 +1056,30 @@ APT::Periodic::Update-Package-Lists "1";"#;
         assert_eq!(last_result("Result=success"), "unknown");
         let ok = "LoadState=loaded\nResult=success\nExecMainExitTimestampMonotonic=123";
         let failed = "LoadState=loaded\nActiveState=failed\nStatusText=private";
+        for (calendar, interval) in [
+            ("*:00/15:00", "every 15 minutes"),
+            ("04:00:00", "daily updates around 04:00"),
+        ] {
+            let unit = format!(
+                "{active}\nTimersCalendar={{ OnCalendar=*-*-* {calendar} ; next_elapse=... }}"
+            );
+            assert!(limited_schedule(&unit, ok).1.contains(interval));
+        }
+        for mode in ["automatic", "ask", "manual"] {
+            assert!(
+                manage_updates(
+                    mode,
+                    &[
+                        "--reviewed".into(),
+                        "0.1.8-1".into(),
+                        "0.1.9-1".into(),
+                        "123".into()
+                    ]
+                )
+                .unwrap_err()
+                .starts_with("Usage:")
+            );
+        }
         let (limited, report) = limited_schedule(active, ok);
         assert_eq!(limited, Some(true));
         assert!(report.contains("Wobbegong-only schedule is on"));

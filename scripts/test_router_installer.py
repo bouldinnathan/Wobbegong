@@ -22,6 +22,7 @@ RandomizedDelaySec=30m
 [Install]
 WantedBy=timers.target
 """
+DAILY_TIMER = ARCH_TIMER.replace("Apply pacman system updates", "Update only Wobbegong")
 ADDRESSES = """\
 2: eth0    inet 10.1.0.2/24 brd 10.1.0.255 scope global eth0
 3: wlan0    inet6 fd00::22/64 scope global dynamic
@@ -40,6 +41,7 @@ if [ -f "$HOME/migration" ]; then
     failure=$(cat "$HOME/migration")
     case "${0##*/} $*" in
         'dpkg-query -W -f=${db:Status-Status} ${db:Status-Eflag} ${Version} wobbegong')
+            if [ "$failure" = fresh ] && ! grep -q '^sudo apt-get install ' "$HOME/calls"; then exit 1; fi
             if grep -q '^sudo apt-get install ' "$HOME/calls"; then
                 case "$failure" in
                     missing-record) exit 1 ;;
@@ -82,7 +84,9 @@ if [ -f "$HOME/migration" ]; then
                 cancel) kill -TERM "$PPID"; exit 1 ;;
                 signature|new-key-failure) if [ "$1" = pacman ]; then exit 1; fi ;;
             esac ;;
-        'wbg --service-vault vault list --selected') echo '{"vault_status": "found"}'; exit 0 ;;
+        'wbg --service-vault vault list --selected')
+            printf '%s\n' '[{' '  "data_dir": "/home/tester/vault",' '  "vault_status": "found"' '}]'
+            exit 0 ;;
         'wbg --service-vault ui url') echo http://127.0.0.1:28421/; exit 0 ;;
     esac
 fi
@@ -122,7 +126,12 @@ case "${0##*/} $*" in
     'ip -4 route show default') echo 'default via 192.168.1.1 dev wlan0 proto dhcp metric 600' ;;
     'gpg '*) awk -F"'" '/^publisher=/ {print "pub:"; print "fpr:::::::::" $2 ":"}' /installer ;;
     'sudo tee '*) cat >/dev/null ;;
-    'apt-config dump') ;;
+    'systemctl is-enabled --quiet wobbegong-only-updates.timer') [ ! -f "$HOME/disabled" ] ;;
+    'systemctl --system show --property=DropInPaths '*)
+        if [ -e "$HOME/drop-in" ]; then echo /etc/systemd/system/wobbegong-only-updates.service.d/change.conf; fi ;;
+    # Fake sudo cannot change uid in the sandbox. Keep all actual file mode/link checks.
+    'stat -c %u:%a /etc/wobbegong'*) exec /usr/bin/real-stat -c '0:%a' "$3" ;;
+    'stat '*) exec /usr/bin/real-stat "$@" ;;
     'wbg vault list --selected')
         printf '%s\n' '[{' '  "data_dir": "/home/tester/desktop",' '  "vault_status": "missing"' '}]' ;;
     'wbg status') exit 1 ;;
@@ -156,7 +165,8 @@ class RouterInstallerTests(unittest.TestCase):
             binary = shutil.which(name)
             if not binary:
                 raise unittest.SkipTest(f"Missing installer prerequisite: {name}")
-            cls.base.extend(["--ro-bind", Path(binary).resolve(), f"/usr/bin/{name}"])
+            target = "real-stat" if name == "stat" else name
+            cls.base.extend(["--ro-bind", Path(binary).resolve(), f"/usr/bin/{target}"])
         # Some runners have Bubblewrap installed but disable user namespaces.
         probe = subprocess.run([*cls.base, "--", "/bin/sh", "-c", ":"],
                                text=True, capture_output=True, timeout=5)
@@ -188,7 +198,7 @@ class RouterInstallerTests(unittest.TestCase):
         if menu.exists():
             command.extend(["--setenv", "DISPLAY", ":99", "--ro-bind", menu,
                             "/usr/share/applications/org.wobbegong.Wobbegong.desktop"])
-        for name in "ip ss sudo systemctl curl gpg wbg wbgd wobbegong dpkg-query dpkg apt-cache apt-config apt-get pacman vercmp".split():
+        for name in "ip ss sudo systemctl curl gpg wbg wbgd wobbegong dpkg-query dpkg apt-cache apt-get pacman vercmp stat".split():
             if missing_wbgd and name == "wbgd":
                 continue
             command.extend(["--ro-bind", self.home / "stub", f"/usr/bin/{name}"])
@@ -356,7 +366,7 @@ class RouterInstallerTests(unittest.TestCase):
 
     def test_unattended_requires_one_role_and_consistent_options_before_sudo(self):
         for options in ((), ("--headless", "--router"), ("--desktop", "--auto-updates", "--manual-updates"),
-                        ("--repair",)):
+                        ("--desktop", "--ask-updates", "--auto-updates"), ("--repair",)):
             with self.subTest(options=options):
                 self.unattended(*options, expected=1)
 
@@ -406,9 +416,37 @@ class RouterInstallerTests(unittest.TestCase):
         calls = self.unattended("--desktop", "--manual-updates")
         self.assertNotRegex(calls, r"(?m)^(wobbegong |wbg desktop)")
         self.assertFalse(setting.exists())
+        (self.home / "etc/systemd/system").mkdir(parents=True)
+        marker = self.home / "etc/wobbegong/update-mode"
+        self.assertEqual(marker.read_text(), "manual\n")
         calls = self.unattended("--desktop", "--auto-updates")
-        self.assertIn("unattended-upgrades", calls)
-        self.assertIn("Wobbegong", setting.read_text())
+        self.assertNotIn("unattended-upgrades", calls)
+        self.assertFalse(setting.exists())
+        self.assertEqual(marker.read_text(), "automatic\n")
+        self.assertIn("enable --now wobbegong-only-updates.timer", calls)
+        calls = self.unattended("--update-only", "--ask-updates")
+        self.assertEqual(marker.read_text(), "ask\n")
+        self.assertIn("disable --now wobbegong-only-updates.timer", calls)
+        calls = self.unattended("--update-only")
+        self.assertEqual(marker.read_text(), "ask\n")
+        self.assertNotIn("systemctl enable", calls)
+
+    def test_fresh_setup_recommends_automatic_and_reruns_keep_preferences(self):
+        (self.home / "migration").write_text("fresh")
+        (self.home / "etc/apt/sources.list.d").mkdir(parents=True)
+        (self.home / "etc/systemd/system").mkdir(parents=True)
+        (self.home / "os-release").write_text("ID=debian\nVERSION_ID=13\n")
+        (self.home / "menu.desktop").write_text("Exec=/usr/bin/wbg desktop\n")
+        marker = self.home / "etc/wobbegong/update-mode"
+        for response, selected in (("", "automatic"), ("2", "ask"), ("", "ask"), ("3", "manual"), ("1", "automatic")):
+            (self.home / "calls").write_text("")
+            self.sandbox("/installer", "--desktop", answers=response + "\n")
+            self.assertIn("Automatic (recommended)", self.output)
+            self.assertEqual(marker.read_text(), selected + "\n")
+            self.assertEqual(marker.stat().st_mode & 0o777, 0o644)
+            self.assertEqual((self.home / "etc/systemd/system/wobbegong-only-updates.timer").exists(),
+                             selected == "automatic")
+            (self.home / "migration").write_text("success")
 
     def test_update_policy_changes_only_recognize_single_installer_files(self):
         (self.home / "migration").write_text("success")
@@ -420,24 +458,32 @@ class RouterInstallerTests(unittest.TestCase):
         timer = root / "systemd/system/wobbegong-arch-updates.timer"
         for arch in (False, True):
             options = ["--desktop"] + (["--accept-system-upgrade"] if arch else [])
-            self.unattended(*options, "--auto-updates", arch=arch)
-            policies = [timer, timer.with_suffix(".service")] if arch else [apt]
-            defaults = {path: path.read_text() for path in policies}
             if arch:
-                self.assertEqual(defaults[timer], ARCH_TIMER)
-                self.assertIn("ExecStart=/usr/bin/pacman -Syu --noconfirm", defaults[policies[1]])
+                timer.write_text(ARCH_TIMER)
+                timer.with_suffix(".service").write_text(
+                    "[Unit]\nDescription=Apply scheduled pacman system updates\nWants=network-online.target\n"
+                    "After=network-online.target\n\n[Service]\nType=oneshot\nExecStart=/usr/bin/pacman -Syu --noconfirm\n")
             else:
                 for line in ('APT::Periodic::Update-Package-Lists "1";\n',
                              'APT::Periodic::Unattended-Upgrade "1";\n'):
                     apt.write_text(APT_ORIGIN + line)
                     self.unattended(*options, "--auto-updates")
-                    self.assertEqual(apt.read_text(), defaults[apt])
-            self.unattended(*options, "--auto-updates", arch=arch)
-            self.assertEqual(defaults, {path: path.read_text() for path in policies})
+                    self.assertFalse(apt.exists())
+            calls = self.unattended(*options, "--auto-updates", arch=arch)
+            self.assertNotIn("enable --now wobbegong-arch-updates.timer", calls)
+            self.assertNotIn("apt-daily", calls)
+            self.assertIn("enable --now wobbegong-only-updates.timer", calls)
+            if arch:
+                self.assertEqual(timer.read_text(), ARCH_TIMER)
+                policies = [timer, timer.with_suffix(".service")]
+            else:
+                apt.write_text(APT_ORIGIN)
+                policies = [apt, root / "wobbegong/update-mode"]
+            defaults = {path: path.read_text() for path in policies}
             for path, default in defaults.items():
                 with self.subTest(policy=path.name):
                     path.write_text(default + "# site policy\n")
-                    for flag in ("--auto-updates", "--manual-updates"):
+                    for flag in ("--auto-updates", "--manual-updates", "--ask-updates"):
                         self.unattended(*options, flag, arch=arch, expected=1)
                         self.assertIn(path.name, self.output)
                         self.assertEqual(path.read_text(), default + "# site policy\n")
@@ -563,7 +609,8 @@ class RouterInstallerTests(unittest.TestCase):
                     self.assertNotIn("-Syu", (self.home / "calls").read_text())
                 calls = self.unattended("--update-only", "--auto-updates", arch=arch)
                 self.assertIn("enable --now wobbegong-only-updates.timer", calls)
-                self.assertIn("OnCalendar=", timer.read_text())
+                self.assertIn("OnCalendar=*-*-* *:00/15:00\n", timer.read_text())
+                self.assertNotIn("RandomizedDelaySec=30m", timer.read_text())
                 self.assertIn("Persistent=true\n", timer.read_text())
                 self.assertIn(scoped, service.read_text())
                 self.assertIn("wobbegong/wobbegong>=$2" if arch else "--only-upgrade", service.read_text())
@@ -573,11 +620,24 @@ class RouterInstallerTests(unittest.TestCase):
                 else:
                     self.assertFalse(old.exists())
                 schedule = timer.read_text()
-                timer.write_text(schedule.replace("Persistent=true\n", ""))
-                self.unattended("--update-only", "--auto-updates", arch=arch)
-                self.assertEqual(timer.read_text(), schedule)
+                for daily in (DAILY_TIMER, DAILY_TIMER.replace("30m\n", "30m\nPersistent=true\n")):
+                    timer.write_text(daily)
+                    for condition in ("disabled", "drop-in"):
+                        flag = self.home / condition
+                        flag.touch()
+                        self.unattended("--update-only", arch=arch)
+                        self.assertEqual(timer.read_text(), daily)
+                        flag.unlink()
+                    calls = self.unattended("--update-only", arch=arch)
+                    self.assertEqual(timer.read_text(), schedule)
+                    self.assertNotIn("enable --now", calls)
+                    self.assertNotIn("disable --now", calls)
+                    timer.write_text(daily)
+                    self.unattended("--update-only", "--auto-updates", arch=arch)
+                    self.assertEqual(timer.read_text(), schedule)
                 timer.write_text(schedule.replace("Persistent=true", "Persistent=false"))
                 self.unattended("--update-only", "--auto-updates", arch=arch, expected=1)
+                self.unattended("--update-only", arch=arch)
                 self.assertIn("Persistent=false", timer.read_text())
                 timer.write_text(schedule)
                 original = service.read_text()

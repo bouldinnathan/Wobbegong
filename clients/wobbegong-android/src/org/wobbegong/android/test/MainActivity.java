@@ -61,8 +61,9 @@ public final class MainActivity extends Activity {
     private final MailboxCheckService.Settings mailboxSettings = new MailboxCheckService.Settings(this);
     private static final Pattern WIFI_SCAN = Pattern.compile("/android/nearby-routers/([0-9a-f]{32})");
     private final ClientForeground foreground = new ClientForeground(
-        Build.VERSION.SDK_INT, this::startClient, this::leaveForeground);
+        Build.VERSION.SDK_INT, this::enterForeground, this::leaveForeground);
     private boolean updatesAvailable;
+    private AppUpdates.ForegroundChecks updateChecks;
     private boolean showLinkForm;
     private Session active;
     private WebView webView;
@@ -82,7 +83,10 @@ public final class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         if (savedInstanceState == null) receiveLaunch(getIntent());
         updatesAvailable = AppUpdates.available(this);
-        if (updatesAvailable) AppUpdates.registerShortcut(this);
+        if (updatesAvailable) {
+            AppUpdates.registerShortcut(this);
+            updateChecks = new AppUpdates.ForegroundChecks(this, mainHandler);
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             unregisterSystemBack = registerSystemBack();
         }
@@ -188,6 +192,11 @@ public final class MainActivity extends Activity {
         return active != null || documentPicker.isOpen() || documentExport.isOpen();
     }
 
+    private void enterForeground() {
+        startClient();
+        if (updateChecks != null) updateChecks.run();
+    }
+
     private void startClient() {
         if (!foreground.active() || isFinishing() || isDestroyed() || clientBusy()) return;
         showMessage("Starting Wobbegong…");
@@ -217,6 +226,7 @@ public final class MainActivity extends Activity {
     }
 
     private void leaveForeground() {
+        if (updateChecks != null) updateChecks.stop();
         showLinkForm = false;
         documentPicker.onPause();
         documentExport.onPause();
@@ -271,6 +281,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (updateChecks != null) updateChecks.stop();
         discardSharedText();
         dismissTransferStatus();
         if (unregisterSystemBack != null) {

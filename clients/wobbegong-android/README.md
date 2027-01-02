@@ -3933,7 +3933,7 @@ On the signed trial, **Version & updates** is also available from this screen.
 
 The trial channel needs a published, signed APK before the first install.
 No Play Store or Google services are required. In **Wobbegong Trial**, choose
-**Version & updates** on the unlock screen or in **Account and Vault**.
+**Version & updates** on the unlock screen or in **Settings**.
 With an open vault, the app asks before leaving chat. **Cancel** keeps
 your session open. **Check passphrase** takes you to the check inside
 your vault. If you are unsure of the passphrase, check it first.
@@ -3945,9 +3945,22 @@ use the button on the startup error screen or long-press the launcher
 icon after the first launch if your launcher supports shortcuts.
 
 The screen shows the installed version and build number without going online.
-Tap **Check for updates** to download the universal APK from GitHub. This uses
-network data and exposes your IP address to GitHub. The app makes no update
-request until you tap the button.
+**Manual** is the default. Tap **Check for updates** to download and verify
+the universal APK. Checking contacts GitHub and reveals your IP address.
+
+In development builds of the signed trial, turn on **Ask first** here to
+check when the main app is in the foreground on an unmetered connection.
+The app checks when due and every 15 minutes while active. The first check
+and a changed file can download up to 128 MiB to verify the APK. If GitHub
+provides no reliable file identifier, use **Check for updates** manually.
+An unchanged identifier skips the download. Test and Lab builds have no
+trial update channel.
+
+An automatic check shows a notice only for a newer, compatible signed
+build. It discards the temporary APK. Save drafts before opening **Version
+& updates**, then tap **Check for updates** to download and verify the
+current file again. Turn the switch back to **Manual** to stop scheduled
+checks. No app update service runs in the background.
 
 The updater accepts only a newer version of the same package signed by the
 current certificate. It checks the downloaded APK itself, then asks Android

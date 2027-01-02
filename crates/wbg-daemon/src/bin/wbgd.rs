@@ -19,6 +19,9 @@ use wbg_daemon::{
 use wbg_overlay::node::is_relay_advertise_addr;
 use wbg_overlay::onion::parse_peer_spec;
 
+#[path = "wobbegong/automatic_restart.rs"]
+mod automatic_restart;
+
 #[cfg(target_os = "linux")]
 #[path = "wobbegong/systemd.rs"]
 mod systemd;
@@ -514,7 +517,6 @@ async fn main() -> ExitCode {
         }
         CliAction::CheckRouter => ExitCode::SUCCESS,
         CliAction::Run(config, pins) => {
-            #[cfg(target_os = "linux")]
             let managed = config.managed_router;
             if let Some(error) = config.vault_selection_error() {
                 eprintln!("wbgd error: {error}");
@@ -559,19 +561,16 @@ async fn main() -> ExitCode {
                 handle.shutdown().await;
                 return ExitCode::from(1);
             }
-            if !pins.is_empty() {
-                let connections = pins
-                    .iter()
-                    .map(|(pin, key)| maintain_router_connection(&handle, pin, *key));
-                tokio::select! {
-                    _ = futures_util::future::join_all(connections) => {},
-                    () = wait_for_shutdown_signal() => {},
-                }
-            } else {
-                wait_for_shutdown_signal().await;
-            }
+            let connections = pins
+                .iter()
+                .map(|(pin, key)| maintain_router_connection(&handle, pin, *key));
+            let exit = tokio::select! {
+                _ = futures_util::future::join_all(connections), if !pins.is_empty() => ExitCode::SUCCESS,
+                () = wait_for_shutdown_signal() => ExitCode::SUCCESS,
+                code = automatic_restart::wait(&handle, "router", "/usr/bin/wbgd"), if managed => code,
+            };
             handle.shutdown().await;
-            ExitCode::SUCCESS
+            exit
         }
     }
 }

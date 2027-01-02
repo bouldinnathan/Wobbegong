@@ -10,13 +10,22 @@ size, service relationships, and endpoint behavior can still be identifying.
 
 ## Desktop privacy
 
-- **Updates.** On recognized Linux packages and stable portable installs,
+- **Linux v0.1.8 updates.** On recognized packages and stable portable installs,
   the desktop checks for a signed update once after the first unlock per
   launch unless you chose **Open offline**. GitHub sees the request's IP
   address and timing. **Yes** opens the Wobbegong-only updater or manual
   instructions. **No** dismisses the prompt for this launch. Neither
   choice changes scheduled updates.
   A manually paired browser cannot start an installation on the host.
+- **Linux v0.1.9 development builds.** In [Ask first](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#development-update-modes)
+  and **Automatic**, the local desktop checks GitHub when due after unlock
+  and every 15 minutes while visible. The browser can store the check time,
+  its preference and the dismissed version for this site. **Manual**
+  skips recurring checks. A separate system timer in **Automatic** contacts
+  the package repository and installs Wobbegong updates every quarter hour,
+  even when the desktop is closed or opened offline. Distribution services
+  can see the computer’s IP address and request timing. Choosing **Open
+  offline** skips the desktop checks only.
 - **DM calls.** Choosing **Voice call** or **Answer** requests microphone
   access in standard voice mode. Camera and screen sharing each require
   separate actions. **Mute** stops microphone capture. Reconnecting leaves

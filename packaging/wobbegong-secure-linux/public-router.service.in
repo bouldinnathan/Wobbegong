@@ -1,15 +1,20 @@
 [Unit]
 Description=Wobbegong router
+StartLimitIntervalSec=60s
+StartLimitBurst=4
 
 [Service]
 Type=notify
 TimeoutStartSec=30s
+Environment=WBG_AUTOMATIC_RESTART=router
 EnvironmentFile=%E/wobbegong/router.env
 StateDirectory=wobbegong-router
 StateDirectoryMode=0700
 ExecCondition=/usr/bin/wbg updates check-activation
 ExecStart=/usr/bin/wbgd --managed-router --relay --allow-pinned-remote-relays --data-dir %S/wobbegong-router --listen-addr ${WBG_ROUTER_LISTEN} --bootstrap-relay ${WBG_ROUTER_BOOTSTRAP}
 Restart=on-failure
+SuccessExitStatus=75
+RestartForceExitStatus=75
 RestartSec=5s
 UMask=0077
 NoNewPrivileges=yes
