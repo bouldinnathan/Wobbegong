@@ -1314,6 +1314,20 @@ mode. [Openverse image search](https://api.openverse.org/v1/#tag/images/operatio
 
 ### GIFs and Commons media
 
+On the Linux development desktop, paste a direct Tenor or GIPHY `.gif`
+link into a DM. **Fetch GIF for draft** contacts that site once, revealing
+your IP address. The desktop checks the file and adds it to the encrypted
+draft. Review it and press **Send**. The link stays in your text unless
+you remove it. Files must be at most 8 MiB, 1,024 pixels per side and
+256 frames, with a limit on the total decoded pixels.
+
+Paste the same link again to **Reuse GIF from this DM**. Wobbegong looks
+for a matching link and filename in loaded messages from that chat. This
+uses the existing encrypted attachment without another upload or site
+visit. Check the copy before sharing. A matching name and link cannot
+prove who created the file. This shortcut skips provider pages, redirects
+and links with query strings.
+
 The composer GIF picker searches three GIFs bundled from Pablo Stanley's
 Open Doodles collection (dog, coffee, and sprinting). Browsing the picker
 makes no provider request. Selecting a GIF uses ordinary encrypted attachment

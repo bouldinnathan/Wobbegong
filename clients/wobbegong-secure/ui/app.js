@@ -466,6 +466,7 @@
     desktopUpdateTerminal: false,
     desktopOpenBrowser: false,
     desktopVideoDownload: false,
+    desktopGifDownload: false,
     vaultLockGeneration: null,
     vaultViewRequiresUnlock: false,
     unlocked: false,
@@ -751,9 +752,9 @@
       init.body = JSON.stringify(bodyObj || {});
     }
     const response = await window.fetch(path, init);
-    const videoReply = response.ok && path === "/api/v1/desktop/video";
-    let parsed = videoReply ? await response.blob() : null;
-    const rawText = videoReply ? "" : await response.text();
+    const mediaReply = response.ok && ["/api/v1/desktop/video", "/api/v1/desktop/gif"].includes(path);
+    let parsed = mediaReply ? await response.blob() : null;
+    const rawText = mediaReply ? "" : await response.text();
     if (signal?.aborted) {
       throw new Error("request_aborted");
     }
@@ -17335,6 +17336,8 @@
   function purgeUnlockedClientState() {
     state.desktopOpenBrowser = false;
     state.desktopVideoDownload = false;
+    state.desktopGifDownload = false;
+    composeGif = null;
     state.desktopUpdateTerminal = false;
     if (startupUpdate !== "pending") startupUpdate = "done";
     linuxUpdateReport = null;
@@ -17619,6 +17622,11 @@
         return;
       }
       state.desktopOpenBrowser = state.unlocked && status.desktop_open_browser === true;
+      const gifDownload = state.unlocked && !state.offlineLaunch && status.desktop_gif_download === true;
+      if (state.desktopGifDownload !== gifDownload) {
+        state.desktopGifDownload = gifDownload;
+        updateComposeUrlDetection();
+      }
       const videoDownload = state.unlocked && !state.offlineLaunch && status.desktop_video_download === true;
       if (videoDownload !== state.desktopVideoDownload) {
         state.desktopVideoDownload = videoDownload;
@@ -20774,7 +20782,7 @@
     const mode = previewRules().websites;
     // Provider-specific checks and players always need their own gesture.
     return (mode === "all" || mode === "chat") && origin.startsWith("https://") &&
-      !providerGroup(origin) && !state.offlineLaunch && externalPreviewAllowed(url) &&
+      !providerGroup(origin) && !directGifName(url) && !state.offlineLaunch && externalPreviewAllowed(url) &&
       embedPrivacy.sites.some(site => site.origin === origin &&
         ((mode === "all" && site.scope === "all") || (previewChatToken && site.scope === previewChatToken)));
   }
@@ -28976,12 +28984,74 @@
     updateComposeUrlDetection();
   }
 
+  let composeGif = null;
+  let importingGif = false;
+
+  function directGifName(url) {
+    if (!url || url.length > 512) return "";
+    const tenor = /^https:\/\/media\.tenor\.com\/([A-Za-z0-9_-]+)\/[A-Za-z0-9_-]+\.gif$/.exec(url);
+    if (tenor) return "tenor-" + tenor[1].slice(0, 80) + ".gif";
+    const giphy = /^https:\/\/(?:media[0-4]?|i)\.giphy\.com\/(?:media\/([A-Za-z0-9_-]+)\/giphy|([A-Za-z0-9_-]+))\.gif$/.exec(url);
+    return giphy ? "giphy-" + (giphy[1] || giphy[2]).slice(0, 80) + ".gif" : "";
+  }
+
+  function composerGifOffer(url) {
+    const filename = directGifName(url);
+    if (!filename || !externalPreviewAllowed(url) || state.messageEdit) return null;
+    const scope = currentScope();
+    if (scope?.kind !== "dm" || dmSendRestricted(scope.id)) return null;
+    if (stagedAttachmentsForScope(scope).some(({ attachment }) =>
+      attachment.mime === "image/gif" && attachment.filename === filename)) return { staged: true };
+    const messages = state.messagesByScope.get(scopeKey("dm", scope.id)) || [];
+    for (const msg of messages) {
+      if (msg.deleted || !msg.attachments?.length || extractFirstUrl(msg.body) !== url) continue;
+      const attachment = msg.attachments.find(file => file.mime === "image/gif" && file.filename === filename);
+      if (attachment) return { url, scope, attachment, messageId: msg.message_id };
+    }
+    return state.desktopGifDownload ? { url, scope, filename } : null;
+  }
+
+  async function stageLinkedGif(offer) {
+    const {url, scope, attachment, messageId, filename} = offer;
+    const draft = activeComposeDraft();
+    const {signal} = previewGeneration;
+    const current = () => !signal.aborted && state.unlocked && !state.messageEdit &&
+      currentScope()?.kind === "dm" && currentScope().id === scope.id &&
+      !dmSendRestricted(scope.id) && externalPreviewAllowed(url) && draft && !draft.sending &&
+      draft === activeComposeDraft() && draft.dismissedUrl !== url && extractFirstUrl(el("compose-input").value) === url;
+    if (importingGif || !current()) return;
+    importingGif = true;
+    updateComposeUrlDetection();
+    try {
+      if (attachment) {
+        // A disappearing local choice must never turn into an external request.
+        if (!stageDmAttachment(attachment, { contactId: scope.id, messageId })) {
+          showToast("This GIF is no longer available in the chat.", "error");
+        }
+      } else {
+        if (!state.desktopGifDownload) return;
+        const data = await apiRequest("POST", "/api/v1/desktop/gif", { url, user_consented: true }, signal);
+        if (!current()) return;
+        if (data.type !== "image/gif" || !data.size || data.size > 8 * 1024 * 1024) throw new Error();
+        await encryptAndStageFiles([new File([data], filename, {type: data.type})], scope, current);
+      }
+    } catch (err) {
+      if (current()) showToast(err.status === 413 ? "GIF is larger than 8 MiB."
+        : "Could not load this GIF. You can still send the link.", "error");
+    } finally {
+      importingGif = false;
+      if (state.unlocked) updateComposeUrlDetection();
+    }
+  }
+
   function updateComposeUrlDetection() {
     const draft = activeComposeDraft();
     const bar = el("compose-unfurl-bar");
     const text = el("compose-input").value;
     const foundUrl = extractFirstUrl(text);
-    if (draft && foundUrl && !draft.embed && draft.dismissedUrl !== foundUrl) {
+    const showLink = draft && foundUrl && !draft.embed && draft.dismissedUrl !== foundUrl;
+    composeGif = showLink ? composerGifOffer(foundUrl) : null;
+    if (showLink && !composeGif?.staged) {
       bar.classList.remove("hidden");
       const clean = withoutLinkTracking(foundUrl);
       el("compose-detected-url").textContent = clean;
@@ -28991,7 +29061,17 @@
       const action = el("btn-consent-compose-unfurl");
       action.classList.toggle("hidden", Boolean(youtube && !youtube.videoId));
       setLinkPreviewAction(action, clean, youtube);
+      const reuse = composeGif?.attachment;
+      el("compose-url-note").textContent = !composeGif ? "Your draft keeps the original until you edit it."
+        : reuse ? "A GIF in this chat has the same link. Reuse it without contacting the website."
+        : "The GIF site will see your IP address. Add up to 8 MiB to this draft.";
+      if (composeGif) {
+        action.disabled = importingGif;
+        action.textContent = importingGif ? "Adding GIF…" : reuse ? "Reuse GIF from this DM" : "Fetch GIF for draft";
+        action.title = "";
+      }
     } else {
+      composeGif = null;
       bar.classList.add("hidden");
       el("compose-detected-url").textContent = "";
     }
@@ -37889,7 +37969,11 @@
       const original = extractFirstUrl(el("compose-input").value);
       if (state.unlocked && original) copyToClipboard(original, "Original link");
     });
-    el("btn-consent-compose-unfurl").addEventListener("click", () => {
+    el("btn-consent-compose-unfurl").addEventListener("click", event => {
+      if (composeGif) {
+        if (event.isTrusted) void stageLinkedGif(composeGif);
+        return;
+      }
       const url = extractFirstUrl(el("compose-input").value);
       if (url) {
         consentAndUnfurlUrl(url, null);

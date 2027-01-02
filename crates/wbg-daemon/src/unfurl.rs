@@ -93,7 +93,7 @@ pub async fn unfurl_with_consent(req: &UnfurlRequest) -> Result<UnfurlResponse> 
     })
 }
 
-fn checked_preview_addresses(
+pub(crate) fn checked_preview_addresses(
     addresses: impl IntoIterator<Item = SocketAddr>,
 ) -> Result<Vec<SocketAddr>> {
     let addresses: Vec<_> = addresses
@@ -110,6 +110,51 @@ fn checked_preview_addresses(
         ));
     }
     Ok(addresses)
+}
+
+#[cfg(target_os = "linux")]
+fn gif_destination(raw: &str) -> Result<Url> {
+    let invalid = || DaemonError::InvalidInput("expected a direct Tenor or GIPHY GIF link".into());
+    if raw.len() > 512 {
+        return Err(invalid());
+    }
+    let parsed = parse_and_validate_public_url(raw)?;
+    let url = parsed.url;
+    // Reject even normalized-away ports, fragments and path traversal.
+    if url.as_str() != raw
+        || url.scheme() != "https"
+        || url.port().is_some()
+        || url.query().is_some()
+    {
+        return Err(invalid());
+    }
+    let token = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+    };
+    let path = url.path().strip_suffix(".gif").ok_or_else(invalid)?;
+    let allowed = match parsed.host.as_str() {
+        "media.tenor.com" => path[1..]
+            .split_once('/')
+            .is_some_and(|(id, name)| token(id) && token(name)),
+        "i.giphy.com" | "media.giphy.com" | "media0.giphy.com" | "media1.giphy.com"
+        | "media2.giphy.com" | "media3.giphy.com" | "media4.giphy.com" => {
+            token(&path[1..])
+                || path
+                    .strip_prefix("/media/")
+                    .and_then(|s| s.strip_suffix("/giphy"))
+                    .is_some_and(token)
+        }
+        _ => false,
+    };
+    allowed.then_some(url).ok_or_else(invalid)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn download_gif(raw: &str) -> Result<(&'static str, Vec<u8>)> {
+    let bytes = crate::commons_media::fetch_gif(gif_destination(raw)?).await?;
+    Ok(("image/gif", bytes))
 }
 
 // Do not resolve a link here. Only the chosen browser may contact its site.
@@ -477,6 +522,36 @@ mod tests {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
     use tokio_rustls::TlsAcceptor;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn desktop_gif_requires_a_canonical_direct_link() {
+        for raw in [
+            "https://media.tenor.com/a_B-1/hello-world.gif",
+            "https://media.giphy.com/media/Ab1/giphy.gif",
+            "https://media4.giphy.com/media/Ab1/giphy.gif",
+            "https://i.giphy.com/Ab1.gif",
+        ] {
+            assert_eq!(gif_destination(raw).unwrap().as_str(), raw);
+        }
+        for raw in [
+            "http://i.giphy.com/Ab1.gif",
+            "https://i.giphy.com:443/Ab1.gif",
+            "https://i.giphy.com:444/Ab1.gif",
+            "https://user@i.giphy.com/Ab1.gif",
+            "https://i.giphy.com/Ab1.gif?key=a",
+            "https://i.giphy.com/Ab1.gif#token",
+            "https://media5.giphy.com/media/Ab1/giphy.gif",
+            "https://media.tenor.com.example.com/abc/x.gif",
+            "https://media.tenor.com/abc/../abc/x.gif",
+            "https://media.tenor.com/abc/%2f.gif",
+            "https://media.tenor.com/abc/.gif",
+            "https://media.tenor.com/abc/x.mp4",
+        ] {
+            assert!(gif_destination(raw).is_err());
+        }
+        assert!(gif_destination(&format!("https://i.giphy.com/{}.gif", "a".repeat(512))).is_err());
+    }
 
     #[test]
     fn preview_addresses_exclude_special_use_ranges() {

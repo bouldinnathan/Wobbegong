@@ -2,7 +2,6 @@
 
 use std::future::Future;
 use std::io::Cursor;
-use std::net::SocketAddr;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -24,7 +23,7 @@ use crate::media_repair::{dm_attachment, validate_replica_extent};
 use crate::replicas::TAG_BYTES;
 use crate::service::{DaemonCore, MediaDraft, MediaReadSource, during_vault_session};
 use crate::types::{AttachmentRef, CommonsMediaSource, MediaUploadResponse};
-use crate::unfurl::{is_publicly_routable_ip, sanitize_plain_text};
+use crate::unfurl::{checked_preview_addresses, sanitize_plain_text};
 
 const API: &str = "https://commons.wikimedia.org/w/api.php";
 const OPENVERSE_IMAGES: &str = "https://api.openverse.org/v1/images/";
@@ -370,17 +369,14 @@ fn eligible(page: WikiPage, kind: MediaKind) -> Option<EligibleMedia> {
 
 async fn pinned_client(url: &Url) -> Result<Client> {
     let host = url.host_str().ok_or(DaemonError::ProviderUnavailable)?;
-    let addresses: Vec<SocketAddr> =
+    let resolved =
         tokio::time::timeout(Duration::from_secs(3), tokio::net::lookup_host((host, 443)))
             .await
             .map_err(|_| DaemonError::ProviderUnavailable)?
-            .map_err(|_| DaemonError::ProviderUnavailable)?
-            .collect();
-    if addresses.is_empty()
-        || addresses
-            .iter()
-            .any(|address| !is_publicly_routable_ip(address.ip()))
-    {
+            .map_err(|_| DaemonError::ProviderUnavailable)?;
+    let addresses =
+        checked_preview_addresses(resolved).map_err(|_| DaemonError::ProviderUnavailable)?;
+    if addresses.is_empty() {
         return Err(DaemonError::ProviderUnavailable);
     }
     Client::builder()
@@ -566,14 +562,25 @@ fn verified_openverse_choices(
     ids.iter().filter_map(|id| by_id.remove(id)).collect()
 }
 
-fn validate_gif(bytes: &[u8], width: u32, height: u32) -> Result<()> {
+#[cfg(target_os = "linux")]
+pub(crate) async fn fetch_gif(url: Url) -> Result<Vec<u8>> {
+    let bytes = fetch(url, 8 * 1024 * 1024, "image/gif").await?;
+    tokio::task::spawn_blocking(move || {
+        validate_gif(&bytes, None)?;
+        Ok(bytes)
+    })
+    .await
+    .map_err(|_| DaemonError::ProviderUnavailable)?
+}
+
+fn validate_gif(bytes: &[u8], expected: Option<(u32, u32)>) -> Result<()> {
     let invalid = || DaemonError::InvalidInput("unsupported or malformed GIF".into());
     let mut options = gif::DecodeOptions::new();
     options.check_frame_consistency(true);
     options.check_lzw_end_code(true);
     let mut reader = options.read_info(bytes).map_err(|_| invalid())?;
-    if width != u32::from(reader.width())
-        || height != u32::from(reader.height())
+    let (width, height) = (u32::from(reader.width()), u32::from(reader.height()));
+    if expected.is_some_and(|size| size != (width, height))
         || width == 0
         || height == 0
         || width > MAX_DIMENSION
@@ -996,7 +1003,7 @@ impl DaemonCore {
         let data = during_vault_session(&mut lifetime, async move {
             tokio::task::spawn_blocking(move || {
                 match kind {
-                    MediaKind::Gif => validate_gif(&data, width, height)?,
+                    MediaKind::Gif => validate_gif(&data, Some((width, height)))?,
                     MediaKind::Png => validate_png(&data, width, height)?,
                     MediaKind::Jpeg => validate_jpeg(&data, width, height)?,
                     MediaKind::Webm => webm_header(&data).ok_or_else(|| {
@@ -1841,10 +1848,11 @@ mod tests {
                 .write_frame(&gif::Frame::from_indexed_pixels(1, 1, [0], None))
                 .unwrap();
         }
-        assert!(validate_gif(&bytes, 1, 1).is_ok());
-        assert!(validate_gif(&bytes, 2, 1).is_err());
-        assert!(validate_gif(&bytes[..12], 1, 1).is_err());
-        assert!(validate_gif(b"<svg onload=bad() />", 1, 1).is_err());
+        assert!(validate_gif(&bytes, None).is_ok());
+        assert!(validate_gif(&bytes, Some((1, 1))).is_ok());
+        assert!(validate_gif(&bytes, Some((2, 1))).is_err());
+        assert!(validate_gif(&bytes[..12], None).is_err());
+        assert!(validate_gif(b"<svg onload=bad() />", None).is_err());
     }
 
     #[test]

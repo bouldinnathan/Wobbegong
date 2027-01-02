@@ -5186,7 +5186,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             def desktop_status(route):
                 response = route.fetch()
                 route.fulfill(response=response, json={**response.json(), "desktop_video_download": True,
-                                                        "offline_launch": False})
+                                                        "desktop_gif_download": True, "offline_launch": False})
 
             def copy_video(route):
                 copy_requests.append((route.request.method, route.request.post_data_json))
@@ -5414,7 +5414,8 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             expect(attach).to_be_visible()
             fetched = len(copy_requests)
             sends = []
-            sender.on("request", lambda req: sends.append(req.url) if req.url.endswith("/send") else None)
+            sender.on("request", lambda req: sends.append(req.url)
+                      if req.url.endswith(("/send", "/send-once")) else None)
             with sender.expect_request(lambda req: req.url.endswith("/media/upload")) as upload:
                 attach.click()
             payload = upload.value.post_data_json
@@ -5444,6 +5445,47 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             page.get_by_role("button", name="Close YouTube video").click()
             self.assertEqual(len(copy_requests), fetched)
             self.assertEqual(len(provider_requests), before)
+
+            # Fetch once with consent. Reusing the sent GIF uses its encrypted
+            # reference, without an external request or a second upload.
+            sender.get_by_role("button", name="Close YouTube video").click()
+            gif_url = "https://media.tenor.com/Example_123/coffee.gif"
+            gif = (Path(__file__).parent / "ui" / "gif-coffee.gif").read_bytes()
+            gif_requests, uploads = [], []
+
+            def copy_gif(route):
+                gif_requests.append(route.request.post_data_json)
+                route.fulfill(content_type="image/gif", body=gif)
+
+            sender.route("**/api/v1/desktop/gif", copy_gif)
+            sender.on("request", lambda req: uploads.append(req.url) if req.url.endswith("/media/upload") else None)
+            action = sender.locator("#btn-consent-compose-unfurl")
+            sent_count = len(sends)
+            draft.fill(gif_url)
+            expect(action).to_have_text("Fetch GIF for draft")
+            self.assertEqual(gif_requests, [])
+            with sender.expect_request(lambda req: req.url.endswith("/media/upload")) as upload:
+                action.click()
+            payload = upload.value.post_data_json
+            self.assertEqual(payload["contact_id"], viewer_id)
+            self.assertEqual(base64.b64decode(payload["data_b64"]), gif)
+            staged = sender.locator("#compose-attachments-list")
+            expect(staged).to_contain_text("tenor-Example_123.gif")
+            expect(draft).to_have_value(gif_url)
+            expect(action).to_be_hidden()
+            self.assertEqual(len(sends), sent_count)
+            sender.locator("#btn-send-message").click()
+            expect(draft).to_have_value("")
+            draft.fill(gif_url)
+            expect(action).to_have_text("Reuse GIF from this DM")
+            action.click()
+            expect(staged).to_contain_text("tenor-Example_123.gif")
+            sender.get_by_role("button", name="Remove tenor-Example_123.gif from draft").click()
+            expect(action).to_have_text("Reuse GIF from this DM")
+            expect(action).to_be_visible()
+            self.assertEqual(gif_requests, [{"url": gif_url, "user_consented": True}])
+            self.assertEqual(len(uploads), 1)
+            self.assertEqual(len(sends), sent_count + 1)
             sender.close()
 
             solo = page.locator("#message-timeline .youtube-play-here")
