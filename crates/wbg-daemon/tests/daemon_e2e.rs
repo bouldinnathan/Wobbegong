@@ -12515,7 +12515,11 @@ async fn ipc_security_gates_and_vault_restart_lock() {
     assert_eq!(st_val["unlocked"], false);
     assert!(st_val["account"].is_null());
 
-    for path in ["/api/v1/backup/export", "/api/v1/backup/restore"] {
+    for path in [
+        "/api/v1/backup/export",
+        "/api/v1/backup/restore",
+        "/api/v1/media/youtube/check",
+    ] {
         let (status, body) = client.post(path, json!({})).await;
         assert_eq!(status, 404);
         assert_eq!(body["error"], "not_found");
@@ -12540,21 +12544,6 @@ async fn ipc_security_gates_and_vault_restart_lock() {
             .await,
         (403, json!({"error": "vault_locked"}))
     );
-    let youtube_check = "/api/v1/media/youtube/check";
-    for (body, expected) in [
-        (
-            json!({"video_id": "Fixture_001", "user_consented": false}),
-            "explicit_user_consent_required",
-        ),
-        (
-            json!({"video_id": "Fixture_001", "user_consented": true}),
-            "vault_locked",
-        ),
-    ] {
-        let (status, result) = client.post(youtube_check, body).await;
-        assert_eq!(status, 403);
-        assert_eq!(result["error"], expected);
-    }
     let (no_search_consent, _) = client
         .post(
             "/api/v1/media/commons/search",

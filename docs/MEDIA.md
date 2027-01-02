@@ -1904,34 +1904,27 @@ portable policy or native OS constraints fail.
 
 ## Hosted-media provider adapters
 
-Hosted playback has a separate privacy boundary from native encrypted voice,
-video, files, and published broadcasts. YouTube links offer a local disclosure
-and an explicit action to open YouTube. In a browser connected directly to
-the desktop gateway, **Load YouTube player** checks the selected video's
-eligibility and opens the official player for an eligible video after consent.
-Use **Unload player** to end playback. Closing the disclosure, hiding the
-app tab, or locking the vault also unloads it. In Linux v0.1.8,
-[Watch Together](#watch-parties) synchronizes playback in DMs and Space
-channels. Membership sync remains planned.
+**Development desktop.** A YouTube link is local until you choose to open it
+or load the player. Choose **Play here** to watch alone or **Watch Together**
+to sync in a DM or Space. Each viewer chooses **Load YouTube player**.
+This uses the embedded player directly. There is no developer key, separate
+metadata request or Wobbegong lookup service. The published Linux v0.1.8
+still uses the [earlier setup](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.8/docs/MEDIA.md#hosted-media-provider-adapters).
 
-To enable eligibility checks on each desktop, set
-`WBG_YOUTUBE_DATA_API_KEY_FILE` to an operator-owned file containing a YouTube
-Data API key. Keep the file under the account running the launcher. On Unix,
-remove group and other permissions with `chmod 600`. Restart the daemon to
-apply this setting, or remove the setting and restart to disable checks.
-The daemon sends the key in an HTTPS header and the selected video ID to
-Google. It uses the operator's API quota and keeps the response in memory for
-the request. The embedded player runs on a separate loopback origin with no
-vault API. YouTube receives the player origin as the referrer and supplies the
-controls, branding, ads, and stream. Wobbegong does not persist the stream as
-an attachment. Use **Disable YouTube integration on this device** to hide the
-player and eligibility action. The Android test app and unconfigured
-launchers offer the external link. The Python gateway and forwarded UI ports
-that do not match the gateway's bound port also offer a standalone
-eligibility check when configured.
-[YouTube audience status](https://developers.google.com/youtube/data/guides/made_for_kids_status)
-· [YouTube player requirements](https://developers.google.com/youtube/terms/required-minimum-functionality)
-· [Google API key guidance](https://docs.cloud.google.com/docs/authentication/api-keys-best-practices)
+The player runs on a separate loopback origin without vault access.
+YouTube receives the viewer's network address, player origin and playback
+activity. YouTube controls availability, ads and streaming. Wobbegong sends
+playback timing to participants and does not save or redistribute the stream.
+Use **Unload player** to stop. Closing the panel, hiding the app tab or
+locking the vault also unloads it. Choose **Disable YouTube integration on
+this device** to hide playback actions. Open the link options to enable
+them again. Clients without an isolated player can open or copy the link.
+
+The development change removes the audience classification lookup. The
+player's playback errors do not supply that classification. The
+[YouTube developer policies](https://developers.google.com/youtube/terms/developer-policies)
+still specify an [audience status check](https://developers.google.com/youtube/data/guides/made_for_kids_status)
+for embedded videos. The development build does not meet that requirement.
 
 The target is one provider-neutral interface with capability records for
 YouTube, PeerTube, and other lawful providers. Each record binds the provider
@@ -1994,7 +1987,7 @@ video** to jump to the original attachment or YouTube link in saved history.
 Both shortcuts stay in the current conversation and disappear when the contact
 stops sharing or playback updates expire.
 
-In Linux v0.1.8, start from a shared YouTube link.
+For synchronized YouTube playback, start from a shared link.
 
 1. Choose **Watch Together** beside the link in a DM or Space channel.
    Each person chooses **Load YouTube player** to allow the provider request.

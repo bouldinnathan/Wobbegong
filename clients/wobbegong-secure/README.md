@@ -28,9 +28,10 @@ preview privacy level stays the same.
 
 Use [Voice call](#voice-calls-in-dms) in the DM header or
 [Watch Together](../../docs/MEDIA.md#watch-parties) beside a shared YouTube
-link in a DM or Space channel. Each participating desktop needs a
-[YouTube Data API key](../../docs/MEDIA.md#hosted-media-provider-adapters)
-for embedded YouTube playback.
+link in a DM or Space channel. Choose **Load YouTube player** to contact
+YouTube. Each viewer chooses separately. The [development desktop](../../docs/MEDIA.md#hosted-media-provider-adapters)
+uses the embedded player without a developer key. The published v0.1.8
+still requires a configured desktop.
 
 ## Architecture & Files
 

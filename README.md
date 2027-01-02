@@ -40,10 +40,10 @@ vault and start with a fresh profile on the second device.
 [Known limits by build](docs/LIMITATIONS.md#which-build-does-this-describe)
 
 **[Watch Together](docs/MEDIA.md#watch-parties)** syncs play, pause and
-seek on shared YouTube links in DMs and Space channels. Each desktop needs
-[YouTube eligibility checks configured](docs/MEDIA.md#hosted-media-provider-adapters).
-Each person chooses when to load the player. Without that setup, you can
-open or copy the link.
+seek on shared YouTube links in DMs and Space channels. On the development
+desktop, choose **Load YouTube player** without setting up a developer key.
+The published v0.1.8 still requires [additional setup](docs/MEDIA.md#hosted-media-provider-adapters).
+You can also share an uploaded video in a DM without contacting YouTube.
 
 Simple view gives chats more space. Use the gear for
 Settings and **+** for attachments. Under **Privacy**, High uses local

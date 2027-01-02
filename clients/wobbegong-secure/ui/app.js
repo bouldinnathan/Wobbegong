@@ -494,7 +494,6 @@
     peerCount: 0,
     connectedPeers: [],
     account: null,
-    youtubeCheckConfigured: false,
     dmSendDeduplication: false,
     dmShareDeduplication: false,
 
@@ -17518,7 +17517,6 @@
     if (!androidWebView) {
       el("vault-updates").classList.toggle("hidden", !state.unlocked || !state.linuxUpdateInstallation);
     }
-    state.youtubeCheckConfigured = status.youtube_check_configured === true;
     if (typeof status.offline_launch === "boolean") {
       state.offlineLaunch = status.offline_launch;
     }
@@ -20665,7 +20663,7 @@
     networkImages: ["Images from Wobbegong", "auto", "tap", "never"],
     networkGifs: ["GIFs from Wobbegong", "auto", "tap", "never"],
     websites: ["Website previews", "once", "chat", "all", "never"],
-    youtube: ["YouTube checks and player", "tap", "never"],
+    youtube: ["YouTube player", "tap", "never"],
     commons: ["Wikimedia and Openverse searches and imports", "tap", "never"],
     browser: ["Open links in browser", "tap", "never"],
     typing: ["Share when I’m typing", "share", "never"],
@@ -21272,7 +21270,7 @@
     }
     youtubeReview = null;
     el("youtube-destination").textContent = "";
-    el("youtube-eligibility-status").textContent = "";
+    el("youtube-player-status").textContent = "";
   }
 
   function youtubePlayerConfig() {
@@ -21283,22 +21281,15 @@
   }
 
   function updateYouTubeButton(review) {
-    const button = el("btn-check-youtube");
-    const available = state.youtubeCheckConfigured && !el("youtube-player-disabled").checked;
-    el("youtube-eligibility").classList.toggle("hidden", !available);
-    button.textContent = review.config ? "Load YouTube player" : "Check player eligibility";
-    button.disabled = !available || Boolean(review.busy || review.frame);
-    if (review.inline) {
-      const note = el("youtube-session-note");
-      note.classList.remove("hidden");
-      note.textContent = !review.config || !available
-        ? "This setup can only open YouTube in a browser, without sync. Shared video files in DMs can still sync."
-        : review.inline === "share"
-          ? "Load the player to share play, pause and seek with viewers who join from this message."
-          : review.inline === "follow"
-            ? "Load the player to follow the sender’s playback. You can stop syncing at any time."
-            : "Play on your device without sharing playback.";
-    }
+    const disabled = el("youtube-player-disabled").checked;
+    el("btn-load-youtube").classList.toggle("hidden", !review.config || disabled || Boolean(review.frame));
+    const note = el("youtube-session-note");
+    note.textContent = !review.config ? "Open Wobbegong on the desktop to use the embedded player."
+      : disabled ? "Clear the checkbox below to enable the player on this device."
+      : review.inline === "share" ? "Share play, pause and seek with viewers who join from this message."
+      : review.inline === "follow" ? "Follow the sender’s playback. You can stop syncing at any time."
+      : review.inline === "solo" ? "Play on your device without sharing playback." : "";
+    note.classList.toggle("hidden", !note.textContent);
   }
 
   function unloadYouTubePlayer(review) {
@@ -21318,9 +21309,12 @@
     updateYouTubeButton(review);
   }
 
-  function loadYouTubePlayer(review) {
+  function loadYouTubePlayer(event) {
+    const review = youtubeReview;
+    if (!event.isTrusted || !review?.config || review.frame || !state.unlocked ||
+        el("youtube-player-disabled").checked || !externalPreviewAllowed(review.url)) return;
     const view = el("youtube-player-view");
-    const status = el("youtube-eligibility-status");
+    const status = el("youtube-player-status");
     if (document.hidden) {
       status.textContent = "Return to this tab and choose Load YouTube player again.";
       return;
@@ -21349,6 +21343,7 @@
       }
     };
     review.frame = frame;
+    updateYouTubeButton(review);
     review.onMessage = (event) => {
       if (review !== youtubeReview || event.source !== frame.contentWindow ||
           event.origin !== origin || event.data?.playerProof !== proof) {
@@ -21397,7 +21392,7 @@
       inline = message.sender_id === state.account?.account_id ? "share" : "follow";
     }
     clearYouTubeReview();
-    const config = state.youtubeCheckConfigured ? youtubePlayerConfig() : null;
+    const config = youtubePlayerConfig();
     const watch = message ? newWatchSession(message, {
       videoId,
       ...(channel ? { channelId: message.scope_id, contactId: null, hostId: message.sender_id,
@@ -21407,7 +21402,7 @@
     el("youtube-destination").textContent = youtubeReview.url;
     el("youtube-leaving").classList.toggle("hidden", !androidWebView);
     el("btn-open-youtube").disabled = !mayVisit(youtubeReview.url);
-    el("youtube-player-preference").classList.toggle("hidden", !state.youtubeCheckConfigured);
+    el("youtube-player-preference").classList.toggle("hidden", !config);
     updateYouTubeButton(youtubeReview);
     if (inline) {
       const panel = el("modal-youtube");
@@ -21420,48 +21415,6 @@
       panel.focus();
     } else {
       openModal("modal-youtube");
-    }
-  }
-
-  async function checkYouTubeReview() {
-    if (!youtubeReview || !externalPreviewAllowed(youtubeReview.url)) return;
-    const review = youtubeReview;
-    const button = el("btn-check-youtube");
-    const status = el("youtube-eligibility-status");
-    if (!review || !state.unlocked || !state.youtubeCheckConfigured || button.disabled) {
-      return;
-    }
-    const shouldLoad = review.config && !el("youtube-player-disabled").checked;
-    review.busy = true;
-    updateYouTubeButton(review);
-    status.textContent = "Checking with YouTube…";
-    try {
-      const { eligibility } = await apiRequest("POST", "/api/v1/media/youtube/check", {
-        video_id: review.videoId, user_consented: true,
-      });
-      if (youtubeReview !== review || !state.unlocked || !externalPreviewAllowed(review.url)) {
-        return;
-      }
-      if (eligibility === "eligible" && shouldLoad && !el("youtube-player-disabled").checked) {
-        loadYouTubePlayer(review);
-        return;
-      }
-      const notes = {
-        eligible: "YouTube reports that embedding is permitted. You can open the video on YouTube.",
-        made_for_kids: "YouTube marks the video Made for Kids. Open it on YouTube.",
-        restricted: "YouTube reports playback restrictions. Open the video on YouTube.",
-        unconfigured: "The YouTube check is unavailable on this installation.",
-      };
-      status.textContent = notes[eligibility] || "YouTube did not return enough information to approve embedding.";
-    } catch (_err) {
-      if (youtubeReview === review && state.unlocked) {
-        status.textContent = "YouTube could not verify the playback rules for this video.";
-      }
-    } finally {
-      if (youtubeReview === review) {
-        review.busy = false;
-        updateYouTubeButton(review);
-      }
     }
   }
 
@@ -25769,7 +25722,7 @@
       stopYouTubeWatch(review);
       review.watch = null;
       updateYouTubeWatchControls(review);
-      el("youtube-eligibility-status").textContent = "Reopen the YouTube link from the conversation to resume sync.";
+      el("youtube-player-status").textContent = "Reopen the YouTube link from the conversation to resume sync.";
     }
   }
 
@@ -27313,7 +27266,7 @@
     parent.appendChild(link);
     parent.appendChild(tray);
     const videoId = messageId && youtubeLink(url.href)?.videoId;
-    if (videoId && externalPreviewAllowed(url.href)) {
+    if (videoId && externalPreviewAllowed(url.href) && youtubePlayerConfig() && !el("youtube-player-disabled").checked) {
       const together = makeEl("button", "btn btn-xs btn-primary youtube-watch-together", "Watch Together");
       const solo = makeEl("button", "btn btn-xs btn-secondary youtube-play-here", "Play here");
       together.type = solo.type = "button";
@@ -37740,7 +37693,7 @@
         consentAndUnfurlUrl(url, null);
       }
     });
-    el("btn-check-youtube").addEventListener("click", checkYouTubeReview);
+    el("btn-load-youtube").addEventListener("click", loadYouTubePlayer);
     el("attachment-share-form").addEventListener("submit", sendAttachmentShare);
     el("attachment-share-contact").addEventListener("change", () => {
       el("attachment-share-status").textContent = "";
@@ -37763,14 +37716,15 @@
       if (youtubeReview) {
         if (youtubeDisabled.checked && youtubeReview.frame) {
           unloadYouTubePlayer(youtubeReview);
-          el("youtube-eligibility-status").textContent = "YouTube player unloaded.";
+          el("youtube-player-status").textContent = "YouTube player unloaded.";
         }
         updateYouTubeButton(youtubeReview);
       }
+      refreshPreviewCards();
     });
     el("btn-stop-youtube").addEventListener("click", () => {
       unloadYouTubePlayer(youtubeReview);
-      el("youtube-eligibility-status").textContent = "YouTube player unloaded.";
+      el("youtube-player-status").textContent = "YouTube player unloaded.";
     });
     el("btn-youtube-watch-share").addEventListener("click", () => startYouTubeWatch("share"));
     el("btn-youtube-watch-follow").addEventListener("click", () => startYouTubeWatch("follow"));
@@ -37827,7 +37781,7 @@
       }
       if (document.hidden && youtubeReview?.frame) {
         unloadYouTubePlayer(youtubeReview);
-        el("youtube-eligibility-status").textContent = "YouTube player unloaded.";
+        el("youtube-player-status").textContent = "YouTube player unloaded.";
       }
     });
     window.addEventListener("pagehide", () => {

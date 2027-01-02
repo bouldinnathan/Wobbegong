@@ -962,7 +962,7 @@ pub(crate) async fn bind_and_serve_ui_gateway(
     let bound_addr = listener.local_addr()?;
     validate_loopback_ipc_addr(bound_addr)?;
 
-    let (player_listener, player) = if core.youtube_metadata.is_some()
+    let (player_listener, player) = if !cfg!(target_os = "android")
         && !matches!(access, UiAccess::PrivateHeader(_))
         && let Ok((listener, player)) = YouTubePlayerGateway::bind(bound_addr.port()).await
     {
@@ -4119,10 +4119,6 @@ async fn dispatch_json_route(
                 )
             }
         }
-        ("POST", ["api", "v1", "media", "youtube", "check"]) => {
-            to_val(core.check_youtube_video(parse_json_body(body)?).await?)
-        }
-
         ("POST", ["api", "v1", "embeds", "unfurl"]) => {
             if cfg!(target_os = "android") {
                 return Err(DaemonError::Forbidden(

@@ -92,8 +92,8 @@ already queued it, including after a daemon restart. This applies while the
 browser still has the draft. Check history after locking or reopening the
 browser, which clears the draft and its operation ID.
 
-Link previews and YouTube eligibility checks require explicit consent while
-the vault is unlocked. Locking the vault cancels pending checks. Unlocking
+Link previews and YouTube playback require explicit consent while
+the vault is unlocked. Locking the vault cancels previews and unloads the player. Unlocking
 again starts a new session, where the user can request a fresh preview.
 An HTTPS preview requests metadata from the selected site using certificate
 validation and checked DNS answers. The request includes the path and query,
@@ -368,8 +368,7 @@ belong to the service account, and have no group or other permissions.
 Use regular files for saved media limits and the home server setting. On
 Unix they must belong to the account running Wobbegong, with write permission
 limited to that account. Wobbegong skips an invalid `server.json` and accepts
-at most 4 KiB. The optional YouTube API key uses a private regular file and
-on Unix also requires one link and owner-only permissions.
+at most 4 KiB.
 
 Startup can try up to four endpoints at once, giving each
 pinned handshake two seconds. An available standby can carry traffic while

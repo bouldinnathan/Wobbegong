@@ -632,7 +632,7 @@ exec 9<"$base/.."
 flock -sn 9 || { echo 'Wait for portable setup to finish.' >&2; exit 1; }
 [ "$base" = "$(readlink -f -- "$base/../current")" ] ||
     { echo 'Launch the installed version with current/start.' >&2; exit 1; }
-unset WBG_YOUTUBE_DATA_API_KEY_FILE WBG_DATA_DIR
+unset WBG_DATA_DIR
 exec """ + command + """ "$base" "$data" "$@"
 """)
     (stage / "start").chmod(0o700)

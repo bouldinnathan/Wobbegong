@@ -438,7 +438,6 @@ pub(crate) struct DaemonCore {
     pub(crate) attachment_transfer_slot: Semaphore,
     pub(crate) relay_repair_notify: Notify,
     offline_saves: offline_saves::SaveWorker,
-    pub(crate) youtube_metadata: Option<crate::youtube::YouTubeMetadata>,
     pub(crate) history_search_slot: Arc<Semaphore>,
     /// Vaultless persistent zero-knowledge DHT store (`<data-dir>/relay-dht/dht.sqlite`) when `relay_enabled`.
     pub(crate) relay_dht: Option<Arc<RelayDhtStore>>,
@@ -597,7 +596,6 @@ impl DaemonCore {
             attachment_transfer_slot: Semaphore::new(1),
             relay_repair_notify: Notify::new(),
             offline_saves: offline_saves::SaveWorker::default(),
-            youtube_metadata: crate::youtube::YouTubeMetadata::from_environment(),
             history_search_slot: Arc::new(Semaphore::new(1)),
             relay_dht,
             account_transition: Arc::new(Mutex::new(())),
@@ -1434,7 +1432,6 @@ impl DaemonCore {
                 accepted_for_forwarding_since_start: self.overlay.relayed_envelopes(),
             }),
             account,
-            youtube_check_configured: self.youtube_metadata.is_some(),
             dm_send_deduplication: true,
             dm_share_deduplication: true,
             media_storage: self.media_storage_status(),

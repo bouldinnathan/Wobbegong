@@ -90,7 +90,7 @@ The site sees the requested path and query, the Wobbegong host's IP
 address and the time of the request. A unique URL can identify the
 viewer. The preview fetcher skips redirects. Opening a link in your
 browser is a separate action and the browser can follow redirects.
-YouTube checks and playback, Wikimedia and Openverse searches and
+YouTube playback, Wikimedia and Openverse searches and
 imports still require a click.
 
 **Saved in the encrypted vault.** The level and Custom choices, including
@@ -1195,8 +1195,9 @@ player requires a local opt-in and a disclosure that YouTube/Google receives
 required network, device, origin/client, and usage data. Click-to-load and a
 reduced-contact hostname must not be described as “no tracking.” Watch-party
 state does not proxy or restream media; every participant chooses whether to
-load the provider. Provider policy, child-directed status, regional/age limits,
-credentials, and quota failure degrade to a normal link.
+load the provider. The development desktop skips the separate metadata
+request. The player handles playback restrictions. If it cannot play the
+video, the link remains available.
 
 Imports use official APIs, user-requested exports, or open protocols—never
 stolen credentials, scraping, or client impersonation. Show accounts, rooms,

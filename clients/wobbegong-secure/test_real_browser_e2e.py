@@ -5054,19 +5054,15 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
         except ImportError as exc:
             self.skipTest(f"Python playwright package is unavailable: {exc}")
 
-        key_file = self.temp_dir / "fixture-key"
-        key_file.touch(mode=0o600)
-        key_file.write_text("fixture-key")
         desktop = str(locate_wbg_binary("wobbegong"))
-        with patch.dict(os.environ, {"WBG_YOUTUBE_DATA_API_KEY_FILE": str(key_file)}):
-            launcher = self._spawn([
-                desktop, "--data-dir", str(self.temp_dir / "vault"),
-                "--ui-port", "0", "--offline", "--headless",
-            ])
-            peer = self._spawn([
-                desktop, "--data-dir", str(self.temp_dir / "peer"),
-                "--ui-port", "0", "--offline", "--headless",
-            ])
+        launcher = self._spawn([
+            desktop, "--data-dir", str(self.temp_dir / "vault"),
+            "--ui-port", "0", "--offline", "--headless",
+        ])
+        peer = self._spawn([
+            desktop, "--data-dir", str(self.temp_dir / "peer"),
+            "--ui-port", "0", "--offline", "--headless",
+        ])
         url = launcher.wait_for_regex(
             r"Wobbegong E2EE ready at (http://127\.0\.0\.1:\d+/)"
         ).group(1)
@@ -5113,16 +5109,15 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                     };
                 }
             """)
-            checks = []
+            metadata_requests = []
             provider_requests = []
-            eligibility = "made_for_kids"
             video_id = "M7lc1UVf-VE"
             ready_event = "options.events.onReady({target: player});"
             player_events = ready_event
 
-            def reply_to_check(route):
-                checks.append(route.request.post_data_json)
-                route.fulfill(json={"eligibility": eligibility})
+            def unexpected_metadata_request(route):
+                metadata_requests.append(route.request.method)
+                route.abort()
 
             def provider_request(route):
                 provider_requests.append((route.request.url, route.request.headers.get("referer")))
@@ -5172,7 +5167,8 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                     route.fulfill(content_type="text/html", body="<title>Provider fixture</title>")
 
             def mock_youtube(view):
-                view.route("**/api/v1/media/youtube/check", reply_to_check)
+                view.route("**/api/v1/media/youtube/check", unexpected_metadata_request)
+                view.route("https://www.googleapis.com/youtube/**", unexpected_metadata_request)
                 view.route("https://www.youtube.com/iframe_api", provider_request)
                 view.route("https://www.youtube-nocookie.com/embed/**", provider_request)
 
@@ -5235,24 +5231,18 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
 
             page.locator("#compose-input").fill(f"https://youtu.be/{video_id}?si=discard")
             page.get_by_role("button", name="YouTube options").click()
-            status = page.locator("#youtube-eligibility-status")
+            status = page.locator("#youtube-player-status")
             load = page.get_by_role("button", name="Load YouTube player")
             player = page.locator("#youtube-player-view iframe")
             expect(load).to_be_visible()
             expect(player).to_have_count(0)
-            self.assertEqual(checks, [])
             self.assertEqual(provider_requests, [])
 
-            load.click()
-            expect(status).to_contain_text("Made for Kids")
-            expect(player).to_have_count(0)
-            self.assertEqual(provider_requests, [])
-            eligibility = "eligible"
             load.click()
             expect(status).to_contain_text("YouTube player loaded")
             expect(player).to_be_visible()
             expect(page.frame_locator("#youtube-player-view iframe").locator("iframe")).to_be_visible()
-            self.assertEqual(checks, [{"video_id": video_id, "user_consented": True}] * 2)
+            self.assertEqual(metadata_requests, [])
             self.assertEqual(len(provider_requests), 2)
             for _, referrer in provider_requests:
                 self.assertEqual(referrer, player_origin + "/")
@@ -5264,12 +5254,6 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
 
             page.get_by_role("button", name="Unload player").click()
             expect(player).to_have_count(0)
-            disable = page.get_by_role("checkbox", name="Disable YouTube integration on this device")
-            disable.check()
-            expect(load).to_be_hidden()
-            expect(page.locator("#btn-open-youtube")).to_have_text("Open in browser")
-            expect(page.locator("#btn-open-youtube")).to_be_visible()
-            disable.uncheck()
             player_events = "options.events.onError({data: 153});"
             load.click()
             expect(status).to_contain_text("did not accept this player’s referrer")
@@ -5283,13 +5267,13 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             video_url = f"https://youtu.be/{video_id}"
 
             def watch_together(view):
-                before = len(checks), len(provider_requests)
+                before = len(provider_requests)
                 view.locator("#message-timeline .youtube-watch-together").click()
-                consent = view.locator("#youtube-inline #btn-check-youtube")
+                consent = view.locator("#youtube-inline #btn-load-youtube")
                 expect(consent).to_be_visible()
                 expect(view.locator("#modal-backdrop")).to_be_hidden()
                 expect(view.locator("#youtube-player-view iframe")).to_have_count(0)
-                self.assertEqual((len(checks), len(provider_requests)), before)
+                self.assertEqual(len(provider_requests), before)
                 consent.click()
                 expect(view.locator("#youtube-inline #youtube-player-view iframe")).to_be_visible()
                 expect(view.locator("#btn-youtube-watch-stop")).to_be_visible()
@@ -5338,6 +5322,23 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
 
             page.locator("#contacts-list").get_by_text("watch-host", exact=True).click()
             message = local_api(peer_url, peer_dm + "/send", {"body": f"Watch together {video_url}"})["message"]
+            solo = page.locator("#message-timeline .youtube-play-here")
+            together = page.locator("#message-timeline .youtube-watch-together")
+            contacts_before_review = len(provider_requests)
+            solo.click()
+            expect(load).to_be_visible()
+            disable = page.get_by_role("checkbox", name="Disable YouTube integration on this device")
+            disable.check()
+            expect(load).to_be_hidden()
+            expect(solo).to_be_hidden()
+            expect(together).to_be_hidden()
+            expect(page.locator("#btn-open-youtube")).to_have_text("Open in browser")
+            expect(page.locator("#btn-open-youtube")).to_be_visible()
+            disable.uncheck()
+            expect(solo).to_be_visible()
+            expect(together).to_be_visible()
+            page.get_by_role("button", name="Close YouTube video").click()
+            self.assertEqual(len(provider_requests), contacts_before_review)
             renderer = watch_together(page)
             watch_status = page.locator("#youtube-watch-status")
             expect(watch_status).to_contain_text("Waiting for your contact")
@@ -5360,7 +5361,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             self.assertEqual(renderer.evaluate("() => window.fixtureCalls"), ["pause", "seek", "seek"])
             host_signal(11000, True)
             expect(renderer).to_have_attribute("data-fixture-state", "playing")
-            contacts_before_drop = len(checks), len(provider_requests)
+            contacts_before_drop = len(provider_requests)
             page.evaluate("() => window.fixtureDisconnectEvents()")
             expect(watch_status).to_contain_text("Connection lost")
             expect(renderer).to_have_attribute("data-fixture-state", "paused")
@@ -5374,7 +5375,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             expect(renderer).to_have_attribute("data-fixture-state", "playing")
             expect(watch_status).to_have_text("Following your contact’s playback.")
             self.assertGreaterEqual(int(renderer.get_attribute("data-fixture-position-ms")), 16000)
-            self.assertEqual((len(checks), len(provider_requests)), contacts_before_drop)
+            self.assertEqual(len(provider_requests), contacts_before_drop)
             page.get_by_role("button", name="Stop syncing").click()
             with page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/watch-sync")) as sent:
                 page.get_by_role("button", name="Share my playback").click()
@@ -5397,6 +5398,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             expect(player).to_have_count(0)
             expect(page.locator("#vault-gate-panel")).to_be_visible()
             self.assertIsNone(page.evaluate("() => window.fixtureRefreshPlayback"))
+            self.assertEqual(metadata_requests, [])
             browser.close()
 
     def test_discrub_channel_pages(self) -> None:

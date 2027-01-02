@@ -211,4 +211,4 @@ their ordinary and linked receipt queues. Only the final
 - **Zero-Knowledge DHT & Blind Onion Relay**:
   - `wbgd --relay` hosts opaque `SealedEnvelope` onion routes (`SafetyRoute` + `PrivateRoute`), zero-knowledge `DhtEngine` subkeys, and ciphertext-only `BlockStore` chunks without needing a `VaultDb` or possessing endpoint keys.
 - **Consent-Gated Link Previews**:
-  - `POST /api/v1/embeds/unfurl` requires `user_consented: true` and an unlocked vault before network work. It blocks loopback, private and link-local targets. Locking the vault ends pending link previews and YouTube eligibility checks.
+  - `POST /api/v1/embeds/unfurl` requires `user_consented: true` and an unlocked vault before network work. It blocks loopback, private and link-local targets. Locking the vault ends pending link previews and unloads the desktop player.

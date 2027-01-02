@@ -30,9 +30,8 @@ reopen after success. Other packages and your update schedule stay unchanged.
   beside your chat. After reconnecting, choose **Unmute** to speak.
 - **Watch Together.** Choose it beside a YouTube link in a DM or Space
   channel. Each viewer chooses **Load YouTube player**. The person who
-  posted the link controls play, pause and seek. Each desktop needs a
-  [YouTube Data API key for eligibility checks](https://github.com/bouldinnathan/Wobbegong/blob/main/docs/MEDIA.md#hosted-media-provider-adapters).
-  Without one, use **Open in browser** or **Copy link**.
+  posted the link controls play, pause and seek. No developer key is needed.
+  If embedding is unavailable, use **Open in browser** or **Copy link**.
 - **Update prompts.** After the first unlock, the Linux desktop checks
   for a signed update. Choose **Yes** to start a Wobbegong-only update or
   see manual instructions. **No** skips this launch.

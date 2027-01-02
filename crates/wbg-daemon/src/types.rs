@@ -474,9 +474,6 @@ pub struct StatusResponse {
     /// Usage and quota when the local blockstore is readable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_storage: Option<MediaStorageStatus>,
-    /// An operator configured explicitly consented YouTube metadata requests.
-    #[serde(default)]
-    pub youtube_check_configured: bool,
     /// Local DM requests can carry a stable send-operation ID.
     #[serde(default)]
     pub dm_send_deduplication: bool,

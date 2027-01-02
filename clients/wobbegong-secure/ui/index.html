@@ -2612,11 +2612,8 @@
       <div class="modal-body stack-form">
         <p id="youtube-session-note" class="hidden"></p>
         <p class="youtube-disclosure">Opening or loading this video shares your IP address, device, player origin and playback activity with YouTube. You may see ads.</p>
-        <div id="youtube-eligibility" class="hidden">
-          <p class="muted-note">Checking sends the video ID to YouTube and uses this installation’s API quota. The video streams directly from YouTube.</p>
-          <button type="button" id="btn-check-youtube" class="btn btn-sm btn-primary">Check player eligibility</button>
-          <p id="youtube-eligibility-status" role="status"></p>
-        </div>
+        <button type="button" id="btn-load-youtube" class="btn btn-sm btn-primary hidden">Load YouTube player</button>
+        <p id="youtube-player-status" role="status"></p>
         <div id="youtube-player-view" class="hidden"></div>
         <div id="youtube-watch-controls" class="hidden">
           <div class="inline-row">
