@@ -15,7 +15,10 @@ non-sensitive messages during the experimental trial. No public port,
 paid service, shared storage or automatic discovery is needed for this path.
 
 From the repository root, run `./watch_coverage` (also `./watch-coverage`)
-for progress, `./watch-coverage --list V016` for the [Linux v0.1.6 release](#linux-v016-release),
+for the full plan, `./watch-coverage --list V019` for the [next release](#proposed-v019-checklist)
+and `./watch-coverage --blockers` for open requests.
+
+Other views include `./watch-coverage --list V016` for the [Linux v0.1.6 release](#linux-v016-release),
 `./watch-coverage --list V015` for the [preceding release](RELEASE_015.md),
 `./watch-coverage --list ROADMAP` for the current roadmap,
 `./watch-coverage --list ADAPTIVE` for [adaptive routing](#round-4--adaptive-routing-redundancy-and-automatic-failover),
@@ -29,8 +32,10 @@ result with `./watch_coverage --check DAY-01`. See the
 
 ### Proposed v0.1.9 checklist
 
-Run `./watch-coverage --list V019` for the proposed work. This view reuses
-existing tasks. It does not set a release date or mark a build approved.
+Run `./watch-coverage --list V019` for development and release progress.
+The private builds use [dc626c1](https://github.com/bouldinnathan/Wobbegong/commit/dc626c128559ce92875bc0a0f7f486392a425d6e).
+The stable Linux packages still deliver v0.1.8. REL-23 tracks building
+the candidates. REL-24 tracks getting the update to installed systems.
 
 1. Prioritize [adaptive routing](#round-4--adaptive-routing-redundancy-and-automatic-failover).
    Keep DMs and receipts moving when either shared router silently drops traffic.
@@ -112,12 +117,13 @@ requests when resolved. Keep device addresses, codes and keys out of this table.
 
 | Task or release | Who | Blocker | What would unblock it |
 | --- | --- | --- | --- |
+| REL-24 | Engineering | Publish the Linux update | Resolve MEDIA-21 for the shipping player, prepare the release packages, sign the native and portable update notices and publish the matching installer. The development archives are private test builds. |
 | MEDIA-21 | Engineering | YouTube audience status without personal API keys | The local desktop plays through the embedded player after consent. The separate audience lookup was removed. Resolve the [provider requirement](MEDIA.md#hosted-media-provider-adapters) before publishing that change. |
-| FIX-09 | Owner | Make the disposable Windows VM reachable | The guest was unreachable before SSH login. Start it and check its network connection, or authorize a check of the VM host and startup of the Windows guest. The installer check needs no signing credentials. |
+| FIX-09 | Owner | Make the disposable Windows VM reachable | The v0.1.9 ZIP is built. SSH reported no route to the guest before login. Start the guest and restore its network connection to run the Windows installer check. |
 | FIX-09 | Engineering | Run the Windows installer fixture on a Windows runner | Select Windows in the test package workflow on a branch containing the change. The disposable fixture needs no signing credentials. |
 | FIX-10 | Engineering | Check mobile and Home Assistant startup on their target systems | Verify Check passphrase on a phone and interrupt a fresh local installation on a disposable Home Assistant Supervisor host. Retain the existing device and identity checks. |
 | v0.1.7 | Owner | Select a Windows publisher and confirm distribution terms | The Windows x64 ZIP now builds. Confirm the signing environment and distribution terms, then check installation, update and recovery on Windows. This does not delay Linux. |
-| v0.1.7 | Engineering | Check the router image and Linux ARM64 archive on target hosts | On Docker or Podman, import the image and confirm the router keeps its identity across replacement. On ARM64 Linux with glibc 2.39 or later, check startup and upgrade with saved data. See [platform results](RELEASE_017.md). |
+| NODE-10 PROD-08 | Engineering | Check the router image and Linux ARM64 archive on target hosts | The v0.1.9 ARM64 archive requires glibc 2.38 or later. SSH reported no route to the ARM64 guest. Restore connectivity and check startup and upgrade with saved data. On a Docker or Podman host, confirm that the router keeps its identity across replacement. |
 | DAY-12 DAY-13 MOB-02 MOB-04 MOB-05 MOB-07 MOB-08 MEDIA-03 | Owner | Connect a physical Android test phone | A spare ARM64 Android phone can run the app checks now. Connect it by USB or wireless debugging and approve ADB on the phone for installation. Check the keyboard, rotation, Back, Settings, default browser handoff and returning to a draft. Other checks include linked messaging, reboot, Wi-Fi to cellular handoff, discovery, battery and thermal limits, video formats and hardware decoding. MOB-02 also needs a physical GrapheneOS phone. |
 | MOB-01 | Owner | Select the Android trial signer | Identify the authorized signing environment and the previous signed APK if one exists. Keep the keystore and passwords there. A test device alone cannot authorize a signed release. |
 | DAY-01 MEDIA-06 | Owner | Two Linux desktops with real screens | Make two Linux test computers available for menu launch, vault reopening and screen capture permission loss. A graphical Ubuntu VM can separately help with Firefox Snap pairing. |
@@ -309,7 +315,7 @@ verified work in this plan, never elapsed effort or security assurance.
 | V017 | v0.1.7 UI priorities | UI DAY-11 DAY-12 |
 | PRIORITY | v0.1.8 features | MEDIA-17 REL-22 MEDIA-20 |
 | V018 | Linux v0.1.8 release | PRIORITY FIX |
-| V019 | Proposed v0.1.9 | ADAPTIVE MEDIA-21 MEDIA-22 MEDIA-23 MEDIA-25 MEDIA-06 EXT-08 DAY-01 MOB-07 FIX-09 FIX-10 MOB-01 MOB-02 MOB-04 NODE-10 PROD-08 |
+| V019 | Proposed v0.1.9 | ADAPTIVE MEDIA-21 MEDIA-22 MEDIA-23 MEDIA-25 MEDIA-06 EXT-08 DAY-01 MOB-07 FIX-09 FIX-10 MOB-01 MOB-02 MOB-04 NODE-10 PROD-08 REL-23 REL-24 |
 | RELEASE | Linux release v0.1.2 | DAY-01 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 REL-01 REL-02 REL-04 REL-09 REL-17 NET-02 NET-08 DAY-07 DAY-08 MEDIA-06 REL-16 REL-19 |
 | NETWORK | Networking | ROUTING NET |
 | MOBILE | Android app and GrapheneOS testing | MOB-07 MOB-02 DAY-13 MOB |
@@ -500,6 +506,17 @@ browser access behind SSH. Review protocol changes independently.
   Stay quiet when current, offline or unable to verify the offer. Show the
   result in Settings. Keep remote sessions outside local install permissions.
   Update the privacy notice to describe the startup check before release.
+- [x] REL-23 Build v0.1.9 private candidates from one source revision for Linux x86-64 and ARM64, Debian, Arch, Windows, Android, Docker and Home Assistant.
+  Keep private router pins and local Android test builds out of public
+  packages. Record missing platforms and check each target separately.
+  Native macOS and iOS packages are outside this round.
+  All eight candidates were built from dc626c1. The universal Android
+  Test and private ARM64 Lab APKs passed local signature checks. Neither
+  is an Android release. Physical device checks remain under MOB-02,
+  MOB-04 and MOB-07.
+- [ ] REL-24 Publish the v0.1.9 Linux release and refresh the signed APT, pacman and portable update channels.
+  Update the single installer and the README commands. Verify that an
+  installed v0.1.8 client sees the offer and can update Wobbegong alone.
 
 ### Router setup examples for REL-20
 
