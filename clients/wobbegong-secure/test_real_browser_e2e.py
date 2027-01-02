@@ -5483,6 +5483,55 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             sender.get_by_role("button", name="Remove tenor-Example_123.gif from draft").click()
             expect(action).to_have_text("Reuse GIF from this DM")
             expect(action).to_be_visible()
+            expect(sender.locator("#btn-find-saved-gif")).to_be_hidden()
+
+            # A different DM may find a local file by name. Only an explicit
+            # confirmation creates a new encrypted copy for that contact.
+            third = self._spawn([
+                desktop, "--data-dir", str(self.temp_dir / "third"),
+                "--ui-port", "0", "--offline", "--headless",
+            ])
+            third_url = third.wait_for_regex(
+                r"Wobbegong E2EE ready at (http://127\.0\.0\.1:\d+/)"
+            ).group(1)
+            pairing = page.request.post(
+                third_url + "pair", headers={"Origin": third_url.rstrip("/")},
+                form={"code": issue_browser_code("third")}, max_redirects=0,
+            )
+            origin_proof[third_url] = re.search(
+                r'name="wbg-origin-proof" content="([a-f0-9]{64})"', pairing.text()
+            )[1]
+            local_api(third_url, "account/create", {
+                "alias": "other-viewer", "passphrase": "other-viewer-test-passphrase",
+            })
+            other = local_api(third_url, "status")
+            local_api(third_url, "peers/connect", {"addr": host["listen_addr"], "relay": False})
+            local_api(peer_url, "peers/connect", {"addr": other["listen_addr"], "relay": False})
+            invite = local_api(third_url, "invites/create", {})["invite_code"]
+            local_api(peer_url, "invites/accept", {"invite_code": invite, "alias": "other-viewer"})
+            sender.locator("#contacts-list").get_by_text("other-viewer", exact=True).click()
+            draft.fill(video_url)
+            sender.get_by_role("button", name="YouTube options").click()
+            sender.locator("#btn-find-saved-video").click()
+            expect(sender.locator("#gif-offline-only")).to_be_checked()
+            expect(sender.locator("#gif-query")).to_have_value(f"video-{video_id}.")
+            expect(sender.locator("#gif-results")).to_contain_text(f"video-{video_id}.webm")
+            sender.get_by_role("button", name="Close media picker").click()
+            expect(draft).to_have_value(video_url)
+            draft.fill(gif_url)
+            sender.locator("#btn-find-saved-gif").click()
+            expect(sender.locator("#gif-offline-only")).to_be_checked()
+            expect(sender.locator("#commons-gif-search")).to_be_hidden()
+            expect(sender.locator("#saved-copy-hint")).to_be_visible()
+            sender.get_by_role("button", name=re.compile(r"^Add saved tenor-Example_123\.gif from")).click()
+            expect(staged).to_be_hidden()
+            with sender.expect_response(lambda res: res.url.endswith("/stage-saved-gif")) as copied:
+                sender.get_by_role("button", name="I have permission. Add copy").click()
+            self.assertEqual(copied.value.status, 200)
+            expect(staged).to_contain_text("tenor-Example_123.gif")
+            expect(draft).to_have_value(gif_url)
+            self.assertEqual(len(copy_requests), fetched)
+            self.assertEqual(len(provider_requests), before)
             self.assertEqual(gif_requests, [{"url": gif_url, "user_consented": True}])
             self.assertEqual(len(uploads), 1)
             self.assertEqual(len(sends), sent_count + 1)

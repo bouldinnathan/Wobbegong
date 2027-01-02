@@ -1255,6 +1255,19 @@ already held by routers subject to their own retention policies.
 
 ### Search saved media first
 
+In a DM, choose **Find saved GIF** beside a direct Tenor or GIPHY link,
+or **Find saved video** in YouTube options. These shortcuts start with
+**Available offline only** checked. They search the unlocked vault for
+filenames on this computer. Browsing those results sends no search to a
+provider or router. Matching names can refer to different files. Open the
+preview and check the name and description before sharing.
+
+For a file from another conversation, choose the file and confirm that you
+have permission. Wobbegong encrypts a separate copy for the new recipient
+and puts it in the draft. This uses storage but keeps the original chat's
+file reference and key private. Press **Send** when ready. The shortcut
+for an existing copy in the same DM uses that encrypted reference directly.
+
 Typing in the GIF, image or video picker searches saved conversations.
 Choosing Wikimedia Commons or Openverse waits for the current saved search.
 Wobbegong follows empty local pages until it finds a match or reaches the

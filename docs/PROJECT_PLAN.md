@@ -4737,6 +4737,9 @@ before encoding. Transport congestion control remains under MEDIA-05.
   attachment through a shared media router. A filename alone cannot
   authenticate the original video.
 - [ ] MEDIA-24 Reuse authorized cached video and GIF copies before asking YouTube, Tenor or another external provider for the same media.
+  **Find saved GIF** and **Find saved video** search offline by filename.
+  Review possible matches before copying between DMs. Automatic lookup
+  still needs a reliable association between a file and its source.
   Bind each source to the verified content. Enforce storage and privacy
   limits and avoid disclosing which other chats have a copy. Keep an
   explicit load action in Paranoid mode.
@@ -5375,6 +5378,9 @@ separate native v1 carrier still needs production integration and review.
 
 **EXT-08 in progress.** The shared interface now has one Settings gear,
 an optional Advanced view and a guided Wobbegong-only update.
+Recognized Linux packages offer a short fallback command. On the local
+desktop, opening Update refreshes expired offers. Supported packages
+still use a terminal for confirmation.
 Run `./watch-coverage --list UI` for the five tasks. See the
 [responsive layout](#responsive-chat-and-settings),
 [privacy presets](#four-embed-privacy-levels) and

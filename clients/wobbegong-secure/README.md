@@ -219,8 +219,12 @@ To check manually on a supported system package from v0.1.7 onward, go to
 **Settings → Update → Check for updates**. If a newer signed release is
 available, choose **Update Wobbegong**. Review the indicated versions and
 confirm in the terminal. Reopen the app after it reports success.
-An expired offer needs a new check. **Manual update** has the fallback
-command for supported packages. A development checkout uses the
+Opening **Update** refreshes an expired desktop offer. Where the terminal
+cannot open, **Copy update command** copies `/usr/bin/wbg updates install`
+for a recognized system package. Paste it on the host and confirm. This
+updates only Wobbegong and keeps the existing schedule. Portable and
+manually selected installations retain the full installer command.
+A development checkout uses the
 [source update instructions](../../DEVELOPMENT.md#try-the-development-build).
 
 On Linux v0.1.6, unlock the vault and choose **Update** beside the close button in

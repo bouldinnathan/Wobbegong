@@ -975,6 +975,7 @@
             <div class="unfurl-prompt-actions">
               <button type="button" id="btn-clean-compose-url" class="btn btn-xs btn-secondary hidden">Remove tracking from draft</button>
               <button type="button" id="btn-copy-original-url" class="btn btn-xs btn-secondary hidden">Copy original</button>
+              <button type="button" id="btn-find-saved-gif" class="btn btn-xs btn-secondary hidden">Find saved GIF</button>
               <button type="button" id="btn-consent-compose-unfurl" class="btn btn-xs btn-primary">
                 Preview link
               </button>
@@ -1389,7 +1390,7 @@
             <button type="button" id="vault-update-primary-copy" class="btn btn-primary hidden" aria-describedby="vault-update-steps">Copy update command</button>
             <button type="button" id="vault-update-check" class="btn btn-primary" aria-describedby="vault-update-privacy">Check for updates</button>
           </div>
-          <p id="vault-update-privacy" class="muted-note">Checking contacts GitHub from the computer running Wobbegong.</p>
+          <p id="vault-update-privacy" class="muted-note">The computer running Wobbegong contacts GitHub to check for updates.</p>
           <div id="vault-update-action" class="stack-form hidden">
             <details id="vault-update-details">
               <summary>Manual update</summary>
@@ -2396,6 +2397,7 @@
       </div>
       <div class="modal-body stack-form">
         <input type="search" id="gif-query" class="field-input" aria-label="Search GIFs" placeholder="Search by name or keyword" maxlength="200" autocomplete="off">
+        <p id="saved-copy-hint" class="muted-note hidden">These are possible filename matches. Preview the file and check its name and description before sharing it.</p>
         <label id="gif-offline-filter" class="checkbox-row hidden">
           <input type="checkbox" id="gif-offline-only">
           Available offline only
@@ -2616,6 +2618,7 @@
         <p class="youtube-disclosure" id="youtube-disclosure">YouTube sees your IP address when you connect. Its player also shares device, origin and playback data and may show ads. A local copy stays on your device.</p>
         <div class="inline-row youtube-sources">
           <button type="button" id="btn-play-dm-copy" class="btn btn-sm btn-primary hidden" aria-describedby="youtube-dm-copy-note">Play DM copy</button>
+          <button type="button" id="btn-find-saved-video" class="btn btn-sm btn-secondary hidden">Find saved video</button>
           <button type="button" id="btn-load-video" class="btn btn-sm btn-primary hidden" aria-describedby="youtube-local-note youtube-disclosure">Play video</button>
           <button type="button" id="btn-load-youtube" class="btn btn-sm btn-secondary hidden" aria-describedby="youtube-disclosure">Load YouTube player</button>
           <button type="button" id="btn-choose-video" class="btn btn-sm btn-secondary hidden">Open local copy</button>

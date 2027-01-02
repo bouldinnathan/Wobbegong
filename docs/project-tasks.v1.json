@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2027-01-02T10:57:59Z",
+  "updated_at": "2027-01-02T11:02:13Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Linux 0.1.8-1 published. All 13 adaptive routing checks passed locally, including mixed versions, strict mode and independent failure reports. Plain routers now connect to pinned upstreams. Two browsers synced an encrypted DM video. Linux drafts can fetch a direct Tenor or GIPHY file once and reuse it in the chat. GIF providers were simulated. Private candidates from c7bcb45 are local. See ./watch-coverage --list V019."
+      "note": "Stable Linux 0.1.8-1. The 0.1.9 preview passed all 13 local adaptive routing checks, including strict mixed versions. A third desktop found saved video and GIF files locally, confirmed a separately encrypted GIF draft and sent nothing. Provider responses were simulated. Recognized Linux packages can copy /usr/bin/wbg updates install. Automatic cross-chat source matching remains open. See ./watch-coverage --list V019."
     },
     {
       "id": "B-02",

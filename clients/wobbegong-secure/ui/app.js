@@ -21319,6 +21319,8 @@
     const choosing = !androidWebView && !disabled && !active;
     const offerCopy = choosing && !!review.dmCopy && !dmBlocked(review.dmCopy.contactId);
     el("btn-play-dm-copy").classList.toggle("hidden", !offerCopy);
+    el("btn-find-saved-video").classList.toggle("hidden", !choosing || offerCopy ||
+      !canFindSavedCopy(review.sourceDm));
     el("youtube-dm-copy-note").classList.toggle("hidden", !offerCopy);
     el("btn-load-youtube").classList.toggle("hidden", !choosing || !review.config);
     el("btn-choose-video").classList.toggle("hidden", !choosing);
@@ -21569,6 +21571,7 @@
         senderSequences: new Map() } : {}),
     }) : null;
     youtubeReview = { videoId, url: "https://www.youtube.com/watch?v=" + videoId, config, watch, inline };
+    youtubeReview.sourceDm = scope?.kind === "dm" ? scope.id : null;
     youtubeReview.dmCopy = matchingDmVideo(youtubeReview);
     el("youtube-destination").textContent = youtubeReview.url;
     el("youtube-leaving").classList.toggle("hidden", !androidWebView);
@@ -29062,6 +29065,8 @@
       action.classList.toggle("hidden", Boolean(youtube && !youtube.videoId));
       setLinkPreviewAction(action, clean, youtube);
       const reuse = composeGif?.attachment;
+      el("btn-find-saved-gif").classList.toggle("hidden", Boolean(reuse) ||
+        !directGifName(foundUrl) || !canFindSavedCopy(currentScope()?.id));
       el("compose-url-note").textContent = !composeGif ? "Your draft keeps the original until you edit it."
         : reuse ? "A GIF in this chat has the same link. Reuse it without contacting the website."
         : "The GIF site will see your IP address. Add up to 8 MiB to this draft.";
@@ -29553,7 +29558,13 @@
     el("gif-status").textContent = "";
   }
 
-  function openComposerMediaPicker(kind) {
+  function canFindSavedCopy(contactId) {
+    const scope = currentScope();
+    return state.unlocked && scope?.kind === "dm" && scope.id === contactId &&
+      !state.messageEdit && !dmSendRestricted(contactId) && !activeComposeDraft()?.sending;
+  }
+
+  function openComposerMediaPicker(kind, filename = "") {
     const scope = currentScope();
     if (!state.unlocked || !scope || (kind !== "gif" && scope.kind !== "dm")) {
       return;
@@ -29563,6 +29574,9 @@
     const name = COMMONS_PICKER_FORMATS[kind].name;
     el("gif-picker-title").textContent = "Find " + (kind === "image" ? "an " : "a ") + name;
     el("gif-query").setAttribute("aria-label", "Search " + name + "s");
+    el("gif-query").value = filename;
+    el("gif-offline-only").checked = Boolean(filename);
+    el("saved-copy-hint").classList.toggle("hidden", !filename);
     openModal("modal-gifs");
     updateComposerMediaQuery();
     el("gif-query").focus();
@@ -33791,6 +33805,9 @@
         linuxUpdateReport?.state === "newer") return "";
     const installation = el("vault-update-installation").value;
     if (installation !== "package" && installation !== "portable") return "";
+    if (installation === "package" && state.linuxUpdateInstallation === "package") {
+      return "/usr/bin/wbg updates install";
+    }
     const mode = installation === "package" ? "--update-only" : "--portable stable";
     return String.raw`(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.8/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" ea5ef59f4d529a2ec6ef1b7287ea1071b48e8745b68582197108371aeba83c25 "$wbg_install" | sha256sum -c - && sh "$wbg_install" ${mode})`;
   }
@@ -33889,8 +33906,8 @@
     const privacy = el("vault-update-privacy");
     privacy.classList.toggle("hidden", !known);
     privacy.textContent = localUpdateSession()
-      ? "This computer checks GitHub once after you unlock Wobbegong at startup."
-      : "Checking contacts GitHub from the computer running Wobbegong.";
+      ? "This computer checks GitHub after startup unlock. Opening Update refreshes an expired offer."
+      : "The computer running Wobbegong contacts GitHub to check for updates.";
     now.classList.toggle("hidden", !terminal);
     now.disabled = !terminal || launching;
     now.textContent = launching ? "Opening…" : "Update Wobbegong";
@@ -37980,6 +37997,18 @@
       }
     });
     el("btn-load-youtube").addEventListener("click", loadYouTubePlayer);
+    el("btn-find-saved-video").addEventListener("click", event => {
+      const review = selectedVideo(event);
+      if (review && canFindSavedCopy(review.sourceDm)) {
+        openComposerMediaPicker("video", "video-" + review.videoId + ".");
+      }
+    });
+    el("btn-find-saved-gif").addEventListener("click", event => {
+      const filename = directGifName(extractFirstUrl(el("compose-input").value));
+      if (event.isTrusted && filename && canFindSavedCopy(currentScope()?.id)) {
+        openComposerMediaPicker("gif", filename);
+      }
+    });
     el("btn-play-dm-copy").addEventListener("click", event => {
       const review = selectedVideo(event);
       const source = review?.dmCopy;
