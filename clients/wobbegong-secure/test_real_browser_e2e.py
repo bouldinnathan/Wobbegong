@@ -5389,12 +5389,27 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             expect(player).to_have_count(0)
             expect(video).to_have_count(0)
             page.locator("#contacts-list").get_by_text("watch-host", exact=True).click()
+            # The media store is on an approved router. Peering the two
+            # desktop daemons alone only exercises the message channel.
+            relay = self.temp_dir / "media-relay"
+            relay.mkdir()
+            cli = locate_wbg_binary("wbg")
+            self._spawn([str(locate_wbg_binary("wbgd")), "--data-dir", str(relay),
+                         "--relay", "--listen-addr", "127.0.0.1:0"])
+            self._wait_relay_listen_addr(cli, relay)
+            spec = json.loads(subprocess.check_output(
+                [str(cli), "--data-dir", str(relay), "status"], text=True, timeout=10,
+            ))["relay_peer_spec"]
+            for base in (url, peer_url):
+                local_api(base, "peers/add-relay", {"peer_spec": spec})
             message = local_api(peer_url, peer_dm + "/send", {"body": f"Watch together {video_url}"})["message"]
             sender.locator("#rail-dm-home").click()
             sender.locator("#contacts-list").get_by_text("viewer", exact=True).click()
             draft = sender.locator("#compose-input")
             draft.fill("Keep this draft")
             sender.locator("#message-timeline .youtube-play-here").click()
+            play_dm = sender.locator("#btn-play-dm-copy")
+            expect(play_dm).to_be_hidden()
             sender.locator("#btn-load-video").click()
             expect(attach).to_be_visible()
             fetched = len(copy_requests)
@@ -5409,6 +5424,24 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             expect(draft).to_have_value("Keep this draft")
             expect(attach).to_be_hidden()
             self.assertEqual(sends, [])
+            self.assertEqual(len(copy_requests), fetched)
+            self.assertEqual(len(provider_requests), before)
+            # Only after an explicit send can the link use the encrypted DM copy.
+            sender.get_by_role("button", name="Close YouTube video").click()
+            sender.locator("#btn-send-message").click()
+            expect(sender.locator("#message-timeline")).to_contain_text("Keep this draft")
+            sender.locator("#message-timeline .youtube-watch-together").click()
+            play_dm.click()
+            expect(host_video).to_have_js_property("duration", 6)
+            expect(host_video).to_have_attribute("src", re.compile("^/media/video/"))
+            expect(sender.locator("#btn-youtube-watch-stop")).to_be_visible()
+            expect(page.locator("#message-timeline")).to_contain_text("Keep this draft")
+            page.locator("#message-timeline .youtube-watch-together").click()
+            page.locator("#btn-play-dm-copy").click()
+            expect(video).to_have_js_property("duration", 6)
+            host_video.evaluate("video => { video.currentTime = 2; }")
+            expect(video).to_have_js_property("currentTime", 2)
+            page.get_by_role("button", name="Close YouTube video").click()
             self.assertEqual(len(copy_requests), fetched)
             self.assertEqual(len(provider_requests), before)
             sender.close()

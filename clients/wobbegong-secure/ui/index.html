@@ -2615,11 +2615,13 @@
         <p id="youtube-local-note" class="muted-note hidden"><strong>Play video</strong> fetches a temporary copy from YouTube with yt-dlp (up to 256 MiB). Choose <strong>Download video</strong> to keep it.</p>
         <p class="youtube-disclosure" id="youtube-disclosure">YouTube sees your IP address when you connect. Its player also shares device, origin and playback data and may show ads. A local copy stays on your device.</p>
         <div class="inline-row youtube-sources">
+          <button type="button" id="btn-play-dm-copy" class="btn btn-sm btn-primary hidden" aria-describedby="youtube-dm-copy-note">Play DM copy</button>
           <button type="button" id="btn-load-video" class="btn btn-sm btn-primary hidden" aria-describedby="youtube-local-note youtube-disclosure">Play video</button>
           <button type="button" id="btn-load-youtube" class="btn btn-sm btn-secondary hidden" aria-describedby="youtube-disclosure">Load YouTube player</button>
           <button type="button" id="btn-choose-video" class="btn btn-sm btn-secondary hidden">Open local copy</button>
           <input id="youtube-local-file" type="file" accept="video/mp4,video/webm" hidden>
         </div>
+        <p id="youtube-dm-copy-note" class="muted-note hidden">A file in this chat matches the video’s filename. The content may differ. Playing it uses Wobbegong and skips YouTube.</p>
         <p id="youtube-player-status" role="status"></p>
         <div id="youtube-player-view" class="hidden"></div>
         <div id="youtube-watch-controls" class="hidden">

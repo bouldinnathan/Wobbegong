@@ -1397,7 +1397,8 @@
     }
     for (const id of removed.keys()) state.consentedMessageEmbeds.delete(id);
     if (removed.has(state.sharedVideoActivity?.messageId)) clearSharedVideoActivity();
-    if ([lightboxMessageId, youtubeReview?.watch?.messageId, dmReport?.id, dmDeletion?.review.message_id, offlineDm?.id,
+    if ([lightboxMessageId, youtubeReview?.watch?.messageId, youtubeReview?.dmCopy?.messageId,
+         dmReport?.id, dmDeletion?.review.message_id, offlineDm?.id,
          relayRepairView?.target?.messageId, attachmentShare?.messageId, state.watchSession?.messageId]
         .some(id => removed.has(id))) closeModals();
     if (removed.has(state.messageEdit?.messageId)) state.messageEdit = null;
@@ -1441,7 +1442,7 @@
       if (updateReplyDrafts(id, change)) renderComposeStaging();
       invalidateMessageSearch(new Set([id]));
       if (state.sharedVideoActivity?.messageId === id) hideSharedVideo();
-      if (youtubeReview?.watch?.messageId === id || dmReport?.id === id ||
+      if (youtubeReview?.watch?.messageId === id || youtubeReview?.dmCopy?.messageId === id || dmReport?.id === id ||
           dmDeletion?.review.message_id === id || offlineDm?.id === id) closeModals();
     }
     if (target) {
@@ -17975,6 +17976,7 @@
     }
     if (youtubeReview?.watch && changed(youtubeReview.watch.contactId)) {
       if (dmBlocked(youtubeReview.watch.contactId)) stopYouTubeWatch(youtubeReview, false);
+      updateYouTubeButton(youtubeReview);
       updateYouTubeWatchControls(youtubeReview, "Playback controls are local.");
     }
     if (pendingDmsView) refreshPendingDms();
@@ -19702,6 +19704,7 @@
     }
     if (state.watchSession?.allowSync) stale.add(state.watchSession.messageId);
     if (youtubeReview?.watch?.contactId) stale.add(youtubeReview.watch.messageId);
+    if (youtubeReview?.dmCopy) stale.add(youtubeReview.dmCopy.messageId);
     if (savedMediaSearch) searchSavedMedia();
     return () => {
       for (const [key, messages] of state.messagesByScope) {
@@ -21287,10 +21290,28 @@
       origin !== location.origin && /^[0-9a-f]{64}$/.test(proof || "") ? { origin, proof } : null;
   }
 
+  function matchingDmVideo(review) {
+    const contactId = review.watch?.contactId;
+    if (!contactId || dmBlocked(contactId)) return null;
+    const messages = state.messagesByScope.get(scopeKey("dm", contactId)) || [];
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i];
+      if (message.deleted || message.scope_id !== contactId || !message.attachments) continue;
+      const index = message.attachments.findIndex(file =>
+        ["video/webm", "video/mp4"].includes(file.mime) &&
+        file.filename === "video-" + review.videoId + "." + RANGE_VIDEO_SUFFIXES.get(file.mime));
+      if (index >= 0) return { contactId, messageId: message.message_id, index, file: message.attachments[index] };
+    }
+    return null;
+  }
+
   function updateYouTubeButton(review) {
     const disabled = el("youtube-player-disabled").checked;
     const active = Boolean(review.frame || review.fetching);
     const choosing = !androidWebView && !disabled && !active;
+    const offerCopy = choosing && !!review.dmCopy && !dmBlocked(review.dmCopy.contactId);
+    el("btn-play-dm-copy").classList.toggle("hidden", !offerCopy);
+    el("youtube-dm-copy-note").classList.toggle("hidden", !offerCopy);
     el("btn-load-youtube").classList.toggle("hidden", !choosing || !review.config);
     el("btn-choose-video").classList.toggle("hidden", !choosing);
     el("btn-load-video").classList.toggle("hidden", !choosing || !state.desktopVideoDownload);
@@ -21322,7 +21343,7 @@
       review.frame.pause();
       review.frame.removeAttribute("src");
       review.frame.load();
-      URL.revokeObjectURL(review.localUrl);
+      if (review.localUrl.startsWith("blob:")) URL.revokeObjectURL(review.localUrl);
       review.localUrl = null;
       if (review.watch) review.watch.player = null;
       const save = el("btn-save-video");
@@ -21350,9 +21371,9 @@
     if (review.inline === "share" || review.inline === "follow") startYouTubeWatch(review.inline);
   }
 
-  function playVideoCopy(review, file, downloaded) {
+  function playVideoCopy(review, file, downloaded, dmUrl = "") {
     const status = el("youtube-player-status");
-    if (!file.size || !["video/mp4", "video/webm"].includes(file.type)) {
+    if (!dmUrl && (!file.size || !["video/mp4", "video/webm"].includes(file.type))) {
       status.textContent = "Choose an MP4 or WebM video.";
       updateYouTubeButton(review);
       return;
@@ -21361,7 +21382,7 @@
     player.controls = true;
     player.playsInline = true;
     player.setAttribute("aria-label", "Shared video");
-    review.localUrl = URL.createObjectURL(file);
+    review.localUrl = dmUrl || URL.createObjectURL(file);
     review.frame = player;
     if (review.watch) {
       review.watch.player = player;
@@ -21369,7 +21390,8 @@
     }
     player.addEventListener("loadedmetadata", () => {
       if (review !== youtubeReview || review.frame !== player) return;
-      status.textContent = downloaded ? "Temporary copy ready." : "Local copy ready. The file stays on this device.";
+      status.textContent = dmUrl ? "Playing the DM copy through Wobbegong."
+        : downloaded ? "Temporary copy ready." : "Local copy ready. The file stays on this device.";
       if (downloaded && review.inline && review.watch?.contactId && !dmSendRestricted(review.watch.contactId)) {
         // The upload request includes base64 and JSON in a 64 MiB body.
         if (file.size <= 48 * 1024 * 1024 - 1024) {
@@ -21391,7 +21413,8 @@
     player.addEventListener("error", () => {
       if (review !== youtubeReview || review.frame !== player) return;
       unloadYouTubePlayer(review);
-      status.textContent = "This browser could not play that file. Try another MP4 or WebM copy.";
+      status.textContent = dmUrl ? "This DM copy could not be played. Try a different source."
+        : "This browser could not play that file. Try another MP4 or WebM copy.";
     }, { once: true });
     if (downloaded) {
       const save = el("btn-save-video");
@@ -21538,6 +21561,7 @@
         senderSequences: new Map() } : {}),
     }) : null;
     youtubeReview = { videoId, url: "https://www.youtube.com/watch?v=" + videoId, config, watch, inline };
+    youtubeReview.dmCopy = matchingDmVideo(youtubeReview);
     el("youtube-destination").textContent = youtubeReview.url;
     el("youtube-leaving").classList.toggle("hidden", !androidWebView);
     el("btn-open-youtube").disabled = !mayVisit(youtubeReview.url);
@@ -37872,6 +37896,13 @@
       }
     });
     el("btn-load-youtube").addEventListener("click", loadYouTubePlayer);
+    el("btn-play-dm-copy").addEventListener("click", event => {
+      const review = selectedVideo(event);
+      const source = review?.dmCopy;
+      if (!source || dmBlocked(source.contactId) || !dmAttachmentIsCurrent(currentScope(), source, source.file) ||
+          findMessageById(source.messageId)?.attachments?.[source.index]?.blob_cid !== source.file.blob_cid) return;
+      playVideoCopy(review, null, false, videoRangeUrl(source.messageId, source.index));
+    });
     el("btn-load-video").addEventListener("click", fetchVideoCopy);
     el("btn-attach-video").addEventListener("click", attachVideoCopy);
     const localVideo = el("youtube-local-file");

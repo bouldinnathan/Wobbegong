@@ -1919,6 +1919,11 @@ doesn't contact YouTube.
   Review it and press **Send**. Your contact can play the attachment without
   contacting YouTube. This uses the ordinary attachment size limit, just
   under 48 MiB. Larger files can still play and download.
+- **Play DM copy** appears when this chat has a matching MP4 or WebM in
+  the loaded history. Open the original link with **Watch Together** and
+  choose that copy. Wobbegong streams the attachment from this device or
+  a shared router. The filename suggests a match. Check that the video is
+  the one you expected. No provider request is needed for this option.
 - **Load YouTube player** uses the official embedded player. It may show ads.
   This option needs no developer key or Wobbegong metadata service.
 
@@ -1933,8 +1938,11 @@ Linux desktop session. It is unavailable in offline, router and managed mesh
 setups. The helper requests a public MP4 or WebM with audio, including completed replays,
 over HTTPS. Playback waits for the whole file, up to 256 MiB and three minutes.
 Only one fetch runs at a time. The helper uses no account cookies or playlists.
-If the video is unavailable, choose another source. Each viewer fetches or
-opens their own copy. Sync never serves the file to another viewer.
+If the video is unavailable, choose another source. Playback controls
+share timing only. To send the file, choose **Attach to DM** and **Send**.
+Both people need access to the bytes, for example through a common router
+that accepts media uploads. A delivered text message alone cannot guarantee
+that the video is available.
 
 The published Linux v0.1.8
 still uses the [earlier setup](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.8/docs/MEDIA.md#hosted-media-provider-adapters).
