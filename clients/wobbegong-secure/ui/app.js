@@ -34163,6 +34163,15 @@
     list.replaceChildren();
     const title = el("network-diagnostics-title");
     title.textContent = "Network diagnostics";
+    const routers = visible ? report.links.length : 0;
+    el("network-router-count").textContent = visible
+      ? routers + (routers === 1 ? " connected router" : " connected routers") : "Router connections";
+    el("network-routing-policy").textContent = !visible ? ""
+      : state.network?.active_mode === "offline" ? "Offline mode is on. Reconnect to resume delivery."
+      : state.network?.active_strict ? "Strict mode keeps messages queued until a permitted multi-router path is available."
+      : routers === 0 ? "Messages without a route stay here and retry when a router connects."
+      : routers === 1 ? "One shared router can carry messages and receipts."
+      : "When your contact shares a backup route, unconfirmed messages can retry through it.";
     const hasReceipts = visible && Number.isSafeInteger(report.delivered_dms) &&
       Number.isSafeInteger(report.read_dms) && report.read_dms >= 0 && report.read_dms <= report.delivered_dms;
     el("network-confirmed-dms").classList.toggle("hidden", !hasReceipts);

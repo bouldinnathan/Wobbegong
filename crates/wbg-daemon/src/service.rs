@@ -4,6 +4,8 @@
 //! 64 KiB encrypt-before-transfer media replication.
 
 mod channel_watch;
+mod delivery_paths;
+use delivery_paths::{DeliveryPaths, Ingress};
 mod device_link;
 #[cfg(target_os = "linux")]
 pub(crate) use device_link::offline_qrs;
@@ -158,6 +160,7 @@ const CONTACT_INVITE_REVOCATION: &[u8] = b"wbg.contact-invite.revoked.v1";
 const INVITE_REVOCATION_RELAY_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_LOCKED_INBOUND_BUFFER: usize = 256;
 const OUTBOX_DM_ACK_RETRY_MS: u64 = 1_200;
+const MAILBOX_COPY_COOLDOWN_MS: u64 = 120_000;
 const OUTBOX_UNREADABLE_RETRY_MS: u64 = 60 * 60 * 1_000;
 const MANUAL_DM_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_ACTIVE_OUTBOX_TARGETS: usize = 4;
@@ -202,6 +205,7 @@ pub(crate) struct UnlockedRuntime {
     pub(crate) pending_invites: HashMap<[u8; 32], PendingContactInvite>,
     // The inline send owns the ID until it finishes or is cancelled.
     initial_dm_sends: HashMap<String, Weak<str>>,
+    delivery_paths: DeliveryPaths,
     mobile_mail_disk_full: bool,
     dm_alerts_revision: u64,
     dm_blocks_revision: u64,
@@ -2045,6 +2049,7 @@ impl DaemonCore {
             private_route,
             pending_invites: HashMap::new(),
             initial_dm_sends: HashMap::new(),
+            delivery_paths: DeliveryPaths::default(),
             relay_read_groups: BTreeMap::new(),
             mobile_mail_disk_full: false,
             dm_alerts_revision: 0,
@@ -2343,6 +2348,7 @@ impl DaemonCore {
             private_route,
             pending_invites,
             initial_dm_sends: HashMap::new(),
+            delivery_paths: DeliveryPaths::default(),
             mobile_mail_disk_full: false,
             dm_alerts_revision: 0,
             dm_blocks_revision: 0,
@@ -3060,57 +3066,124 @@ impl DaemonCore {
         entry_id: Option<&str>,
         attempt: u32,
     ) -> Result<bool> {
-        let receipt = matches!(message, AppMessage::DmReceiptAck { .. });
+        let send_original = || {
+            self.send_via_entry(
+                dest,
+                &message,
+                recipient,
+                entry_id,
+                attempt,
+                Ingress::Normal,
+            )
+        };
+        let dm = match (&message, recipient) {
+            (AppMessage::DmRatchetFrame { msg_id, .. }, Some((vault, peer))) => {
+                Some((vault, peer, Some(msg_id)))
+            }
+            (AppMessage::DmReceiptAck { .. }, Some((vault, peer))) => Some((vault, peer, None)),
+            _ => None,
+        };
+        let Some((vault, peer, msg_id)) = dm.filter(|_| {
+            self.dm_alternates_allowed()
+                && crate::dm_route::is_relay_tunnel_route(dest, self.config.allows_remote_overlay())
+        }) else {
+            return send_original().await;
+        };
+        let approved = self.verified_dm_alternates(vault, peer, dest).await;
+        if approved.is_empty() {
+            return send_original().await;
+        }
+        let routers = self.client_routers().await;
+        let live = self.live_dm_relay_keys(&routers).await;
         let mut paths = vec![dest.clone()];
-        let mut independent = false;
-        if (receipt || matches!(message, AppMessage::DmRatchetFrame { .. }))
-            && self.dm_alternates_allowed()
-            && let Some((vault, peer)) = recipient
-            && crate::dm_route::is_relay_tunnel_route(dest, self.config.allows_remote_overlay())
-        {
-            let approved = self.verified_dm_alternates(vault, peer, dest).await;
-            if !approved.is_empty() {
-                let routers = self.client_routers().await;
-                let live = self.live_dm_relay_keys(&routers).await;
-                for key in approved {
-                    if !live.contains(&key)
-                        || key == dest.target_pk
-                        || key == self.overlay.hop_public_key()
-                    {
-                        continue;
-                    }
-                    if let Some(hop) = routers.iter().find(|h| h.hop_pk == key) {
-                        let mut path = dest.clone();
-                        path.hops[0] = hop.clone();
-                        paths.push(path);
-                    }
-                }
-                if paths.len() > 1 {
-                    // With just A and B, making B forward through A (or vice
-                    // versa) would leave either router able to block both paths.
-                    independent = live.len() <= 2;
-                    let offset = attempt as usize % paths.len();
-                    paths.rotate_left(offset);
-                }
+        for key in approved {
+            if !live.contains(&key) || key == dest.target_pk || key == self.overlay.hop_public_key()
+            {
+                continue;
+            }
+            if let Some(hop) = routers.iter().find(|h| h.hop_pk == key) {
+                let mut path = dest.clone();
+                path.hops[0] = hop.clone();
+                paths.push(path);
             }
         }
+        if paths.len() == 1 {
+            return send_original().await;
+        }
+        let preferred = self
+            .unlocked
+            .lock()
+            .await
+            .as_ref()
+            .filter(|rt| std::ptr::eq(rt.vault.as_ref(), vault))
+            .and_then(|rt| rt.delivery_paths.preferred(peer, Instant::now()));
+        if let Some(key) = preferred {
+            paths.sort_by_key(|path| path.hops[0].hop_pk != key);
+        }
+        let entries = [paths[0].hops[0].hop_pk, paths[1].hops[0].hop_pk];
+        let separate = delivery_paths::separate_ingress(&live, &entries);
+        let offset = attempt as usize % paths.len();
+        paths.rotate_left(offset);
         let mut result = None;
-        // Receipts have no receipt of their own. Send one extra copy through
-        // an independent entry, so a false forwarding claim cannot strand it.
-        for (index, path) in paths.iter().take(2).enumerate() {
-            if index > 0 && !self.dm_alternates_allowed() {
-                break;
+        // Use at most two entries per pass. An offline copy and a receipt
+        // both need a second path, whereas a live DM waits for confirmation.
+        for path in paths.iter().take(2) {
+            let key = path.hops[0].hop_pk;
+            let ingress = if live.len() <= 2 {
+                Ingress::Independent
+            } else if let Some(pair) = separate
+                && let Some(index) = entries.iter().position(|k| *k == key)
+            {
+                Ingress::Prefer(pair[index])
+            } else {
+                Ingress::Normal
+            };
+            if let Some(id) = msg_id {
+                // A mailbox proof only suppresses repeated stores briefly.
+                // It cannot complete the outbox or suppress another entry.
+                if attempt > 0
+                    && vault.has_recent_dm_router_storage_ack(
+                        id,
+                        &key,
+                        unix_ms().saturating_sub(MAILBOX_COPY_COOLDOWN_MS),
+                    )?
+                {
+                    result = Some(Ok(true));
+                    continue;
+                }
+                let mut guard = self.unlocked.lock().await;
+                let rt = guard
+                    .as_mut()
+                    .filter(|rt| std::ptr::eq(rt.vault.as_ref(), vault))
+                    .ok_or(DaemonError::VaultLocked)?;
+                if let Some(entry) = entry_id.filter(|e| e.starts_with("dm:"))
+                    && !vault.has_outbox_entry(entry)?
+                {
+                    break;
+                }
+                rt.delivery_paths.attempted(id, key, Instant::now());
             }
             let sent = self
-                .send_via_entry(path, &message, recipient, entry_id, attempt, independent)
+                .send_via_entry(path, &message, recipient, entry_id, attempt, ingress)
                 .await;
             match sent {
-                Ok(stored) => {
-                    if !receipt {
-                        return Ok(stored);
+                Ok(true) => {
+                    if let Some(id) = msg_id {
+                        if let Some(rt) = self
+                            .unlocked
+                            .lock()
+                            .await
+                            .as_mut()
+                            .filter(|rt| std::ptr::eq(rt.vault.as_ref(), vault))
+                        {
+                            rt.delivery_paths.stored(id);
+                        }
+                        vault.record_dm_router_storage_ack(id, &key, unix_ms())?;
                     }
-                    result = Some(Ok(stored));
+                    result = Some(Ok(true));
                 }
+                Ok(false) if msg_id.is_some() => return Ok(matches!(result, Some(Ok(true)))),
+                Ok(false) => result = Some(Ok(false)),
                 Err(
                     error @ (DaemonError::DmContactBlocked
                     | DaemonError::VaultLocked
@@ -3130,7 +3203,7 @@ impl DaemonCore {
         recipient: Option<(&VaultDb, &str)>,
         entry_id: Option<&str>,
         attempt: u32,
-        independent: bool,
+        ingress: Ingress,
     ) -> Result<bool> {
         self.check_route_recipient(recipient, message, entry_id)
             .await?;
@@ -3171,7 +3244,10 @@ impl DaemonCore {
             .cloned()
             .collect();
 
-        if independent && self.dm_alternates_allowed() && connected_entry {
+        if matches!(ingress, Ingress::Independent)
+            && self.dm_alternates_allowed()
+            && connected_entry
+        {
             distinct_safety_hops.clear();
         } else if let Some(ref pref) = preferred_addr {
             distinct_safety_hops.sort_by_key(|h| usize::from(h.addr != *pref));
@@ -3180,6 +3256,9 @@ impl DaemonCore {
         if attempt > 0 && distinct_safety_hops.len() > 1 {
             let offset = attempt as usize % distinct_safety_hops.len();
             distinct_safety_hops.rotate_left(offset);
+        }
+        if let Ingress::Prefer(key) = ingress {
+            distinct_safety_hops.sort_by_key(|hop| hop.hop_pk != key);
         }
         distinct_safety_hops.truncate(MAX_SAFETY_RELAY_CHECKS);
         for safety_hop in &distinct_safety_hops {
@@ -6605,8 +6684,8 @@ impl DaemonCore {
         };
 
         let updated_state = {
-            let guard = self.unlocked.lock().await;
-            let Some(rt) = guard.as_ref() else {
+            let mut guard = self.unlocked.lock().await;
+            let Some(rt) = guard.as_mut() else {
                 return Ok(());
             };
             let Some(msg) = rt.vault.get_message(msg_id)? else {
@@ -6634,6 +6713,8 @@ impl DaemonCore {
                 return Ok(());
             }
             let next = rt.vault.commit_dm_receipt(msg_id, target_state)?;
+            rt.delivery_paths
+                .confirmed(&ack_sender, msg_id, Instant::now());
             if let Ok(Some(mut contact)) = rt.vault.get_contact(&ack_sender)
                 && contact
                     .dht_record_cap_opt

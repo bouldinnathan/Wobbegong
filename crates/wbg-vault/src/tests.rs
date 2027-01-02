@@ -1481,6 +1481,15 @@ fn outbound_dm_rolls_back_before_retry_packet_can_be_stored() {
     );
     let id = &msg.message_id;
     assert!(!vault.record_dm_storage_ack(id).unwrap());
+    let first = [1; 32];
+    let second = [2; 32];
+    let stored =
+        |v: &VaultDb, key, since| v.has_recent_dm_router_storage_ack(id, &key, since).unwrap();
+    assert!(vault.record_dm_router_storage_ack(id, &first, 10).unwrap());
+    assert!(!vault.record_dm_router_storage_ack(id, &first, 9).unwrap());
+    assert!(!stored(&vault, second, 0));
+    assert!(stored(&vault, first, 10));
+    assert!(!stored(&vault, first, 11));
     vault.record_carrier_acceptance(id).unwrap();
     assert!(!vault.dm_storage_acknowledged(id).unwrap());
     assert!(vault.record_dm_storage_ack(id).unwrap());
@@ -1488,6 +1497,21 @@ fn outbound_dm_rolls_back_before_retry_packet_can_be_stored() {
     drop(vault);
     let vault = VaultDb::open_existing(dir.path(), passphrase).unwrap();
     assert!(vault.dm_storage_acknowledged(id).unwrap());
+    assert!(stored(&vault, first, 10));
+    for key in 2..=5 {
+        assert!(
+            vault
+                .record_dm_router_storage_ack(id, &[key; 32], 20)
+                .unwrap()
+        );
+    }
+    assert!(!stored(&vault, first, 0));
+    assert!(stored(&vault, second, 20));
+    let mut replacement = outbox.clone();
+    replacement.packet_bytes.push(1);
+    vault.enqueue_outbox(&replacement).unwrap();
+    assert!(!stored(&vault, second, 0));
+    assert!(vault.record_dm_router_storage_ack(id, &first, 30).unwrap());
     assert_eq!(
         vault.get_message(id).unwrap().unwrap().receipt_state,
         ReceiptState::AcceptedByCarrier
@@ -1496,6 +1520,8 @@ fn outbound_dm_rolls_back_before_retry_packet_can_be_stored() {
     assert!(vault.ack_outbox_entry(&outbox.entry_id).unwrap());
     assert!(!vault.record_dm_storage_ack(id).unwrap());
     vault.enqueue_outbox(&outbox).unwrap();
+    assert!(!stored(&vault, first, 0));
+    assert!(vault.record_dm_router_storage_ack(id, &first, 40).unwrap());
     assert!(!vault.dm_storage_acknowledged(id).unwrap());
     assert!(vault.record_dm_storage_ack(id).unwrap());
     // A late storage response must lose to delivery even before journal cleanup.
@@ -1504,6 +1530,8 @@ fn outbound_dm_rolls_back_before_retry_packet_can_be_stored() {
         .unwrap();
     assert!(!vault.dm_storage_acknowledged(id).unwrap());
     assert!(!vault.record_dm_storage_ack(id).unwrap());
+    assert!(!stored(&vault, first, 0));
+    assert!(!vault.record_dm_router_storage_ack(id, &first, 50).unwrap());
     assert_eq!(
         vault.get_dm_send_operation(operation.0).unwrap(),
         Some((msg.message_id.clone(), Some(operation.1.to_vec())))
@@ -1529,6 +1557,11 @@ fn outbound_dm_rolls_back_before_retry_packet_can_be_stored() {
     vault
         .commit_outbound_dm(&session, &msg, &outbox, &receipt_key)
         .unwrap();
+    assert!(
+        vault
+            .record_dm_router_storage_ack("dm-2", &first, 10)
+            .unwrap()
+    );
     assert!(vault.has_outbox_entry(&outbox.entry_id).unwrap());
     let queued = |id: &str| OutboxEntry {
         entry_id: id.to_owned(),
@@ -1570,6 +1603,11 @@ fn outbound_dm_rolls_back_before_retry_packet_can_be_stored() {
     assert!(!vault.has_outbox_entry(&removal.entry_id).unwrap());
     removal.next_retry_ms = msg.created_at_ms;
     retract(&removal).unwrap();
+    assert!(
+        !vault
+            .has_recent_dm_router_storage_ack("dm-2", &first, 0)
+            .unwrap()
+    );
     let cancelled = |frame, entry| {
         vault
             .dm_handoff_cancelled(frame, entry, &session.contact_id, msg.created_at_ms)

@@ -24304,6 +24304,10 @@ networkFixture.diagnostics = {
 };
 await byId.get("mesh-status-pill").click();
 const linkText = collectText(routerLinks);
+if (byId.get("network-router-count").textContent !== "3 connected routers" ||
+    !byId.get("network-routing-policy").textContent) {
+  throw new Error("Network diagnostics should show the link count and explain the active policy");
+}
 if (diagnostics.classList.contains("hidden") || !linkText.includes("first.test:19410") ||
     !linkText.includes("second.test:19410") || !linkText.includes("Opened by this host") ||
     !linkText.includes("Opened by the router") || !linkText.includes("Forwarding available") ||

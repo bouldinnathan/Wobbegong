@@ -729,9 +729,9 @@ simultaneously available paths, including the return path for receipts.
 - [ ] NET-30 Adjust the preferred hop count and number of active paths as routers join or leave. Avoid rapid switching during brief outages.
 - [x] NET-31 In default mode, queue with zero routers and resume through a single approved router after an outage or restart.
 - [x] NET-32 Maintain multiple active connections where possible. With two shared routers, let either carry DMs and receipts independently.
-- [ ] NET-33 [implemented] Retry unconfirmed messages and lost receipts over another permitted path, even after a forwarding claim. Bound retries and use backoff.
+- [x] NET-33 Retry unconfirmed messages and lost receipts over another permitted path, even after a forwarding claim. Bound retries and use backoff.
 - [x] NET-34 Mark a message delivered only after authenticating a recipient confirmation for that message and conversation. Keep forwarded, stored and read states separate.
-- [ ] NET-35 Deprioritize routes with repeated failures or misleading acknowledgments. Compare results across routes, allow recovery and account for offline recipients.
+- [x] NET-35 Deprioritize routes with repeated failures or misleading acknowledgments. Compare results across routes, allow recovery and account for offline recipients.
 - [ ] NET-36 [implemented] Show each message once and preserve conversation order across concurrent arrivals, late retries, replicated inboxes and restarts.
 - [ ] NET-37 Replicate encrypted offline messages across eligible routers within storage and expiry limits. Track each storage acknowledgment and retire copies after delivery or expiry.
 - [ ] NET-38 Upgrade automatically to two-hop and then disjoint paths as the network grows. Score larger route sets by reliability, availability, diversity and performance.
@@ -746,8 +746,16 @@ Messages arrived once after loss of the primary, a total outage and the
 return of a single router. A separate run kept the sender on A while the
 recipient returned on B. A's storage acknowledgment left the DM pending
 until the recipient confirmed it. Strict mode held a DM on one router.
-Selective dropping with both links up and independent four-router paths
-still need their own checks.
+With both links up, A silently dropped a message and a read receipt.
+B carried the retries and the recipient saw one message. Two successive
+confirmed recoveries favor the working router for ten minutes. Offline
+storage alone does not affect this preference.
+
+With four routers, C and D each forwarded one encrypted copy to separate
+mailboxes on A and B. The recipient returned on B alone. The sender keeps
+short-lived storage records per router to limit repeat writes. Uncollected
+copies still rely on mailbox expiry. Cross-router deletion, stability
+during brief outages and mixed-version trials remain open.
 
 1. With both desktops connected to A and B, disconnect A, silently drop
    selected messages, then claim forwarding without delivery in separate

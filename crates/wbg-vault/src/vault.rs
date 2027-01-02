@@ -597,6 +597,30 @@ CREATE TABLE IF NOT EXISTS dm_storage_acks (
     entry_id TEXT PRIMARY KEY NOT NULL REFERENCES outbox_journal(entry_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS dm_router_storage_acks (
+    entry_id TEXT NOT NULL REFERENCES outbox_journal(entry_id) ON DELETE CASCADE,
+    router_tag BLOB NOT NULL CHECK (length(router_tag) = 32),
+    stored_at_ms INTEGER NOT NULL CHECK (stored_at_ms >= 0),
+    PRIMARY KEY (entry_id, router_tag)
+);
+
+-- Keep at most one signed route set per pending message, even as pins change.
+CREATE TRIGGER IF NOT EXISTS limit_dm_router_storage_acks
+AFTER INSERT ON dm_router_storage_acks
+BEGIN
+    DELETE FROM dm_router_storage_acks WHERE rowid IN (
+        SELECT rowid FROM dm_router_storage_acks WHERE entry_id = NEW.entry_id
+        ORDER BY stored_at_ms DESC, rowid DESC LIMIT -1 OFFSET 4
+    );
+END;
+
+CREATE TRIGGER IF NOT EXISTS clear_replaced_dm_router_storage_acks
+AFTER UPDATE OF target_id, packet_bytes ON outbox_journal
+WHEN OLD.target_id <> NEW.target_id OR OLD.packet_bytes <> NEW.packet_bytes
+BEGIN
+    DELETE FROM dm_router_storage_acks WHERE entry_id = OLD.entry_id;
+END;
+
 CREATE TRIGGER IF NOT EXISTS clear_replaced_dm_storage_ack
 AFTER UPDATE OF target_id, packet_bytes ON outbox_journal
 WHEN OLD.target_id <> NEW.target_id OR OLD.packet_bytes <> NEW.packet_bytes
@@ -5851,6 +5875,83 @@ impl VaultDb {
             "SELECT EXISTS(SELECT 1 FROM unconfirmed_forwarded_dms
              JOIN dm_storage_acks USING (entry_id) WHERE message_id = ?1)",
             [message_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    // A router need not be identifiable across messages. Check the live
+    // journal under the same lock as the subsequent read or write.
+    fn dm_router_storage_tag(
+        conn: &Connection,
+        message_id: &str,
+        router_key: &[u8; 32],
+    ) -> Result<Option<blake3::Hash>> {
+        let key = conn
+            .query_row(
+                "SELECT k.receipt_key FROM messages m
+                 JOIN dm_receipt_keys k USING (message_id)
+                 JOIN local_account a ON a.account_id = m.sender_id
+                 JOIN outbox_journal o ON o.entry_id = 'dm:' || m.message_id AND o.target_id = m.scope_id
+                 WHERE m.message_id = ?1 AND m.scope_kind = 'dm' AND m.sender_id <> m.scope_id
+                   AND m.deleted = 0 AND m.receipt_state IN ('queued_local', 'accepted_by_carrier')",
+                [message_id],
+                |row| Ok(Zeroizing::new(row.get::<_, [u8; 32]>(0)?)),
+            )
+            .optional()?;
+        Ok(key.map(|key| {
+            let mut tag = blake3::Hasher::new_keyed(&key);
+            tag.update(b"wbg.v1.dm-storage-router\0");
+            tag.update(message_id.as_bytes());
+            tag.update(router_key);
+            tag.finalize()
+        }))
+    }
+
+    /// Remember a verified router storage report without changing delivery state.
+    /// A late report for a completed or removed DM is ignored.
+    ///
+    /// # Errors
+    /// Returns an error if the vault cannot persist the timestamp.
+    pub fn record_dm_router_storage_ack(
+        &self,
+        message_id: &str,
+        router_key: &[u8; 32],
+        now_ms: u64,
+    ) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        let Some(tag) = Self::dm_router_storage_tag(&conn, message_id, router_key)? else {
+            return Ok(false);
+        };
+        Ok(conn.execute(
+            "INSERT INTO dm_router_storage_acks VALUES ('dm:' || ?1, ?2, ?3)
+             ON CONFLICT(entry_id, router_tag) DO UPDATE SET stored_at_ms = excluded.stored_at_ms
+             WHERE excluded.stored_at_ms > stored_at_ms",
+            params![message_id, tag.as_bytes(), u64_to_sql(now_ms, "now_ms")?],
+        )? != 0)
+    }
+
+    /// Check whether this pending DM has a storage report from this router since the cutoff.
+    ///
+    /// # Errors
+    /// Returns an error if the vault cannot read the report.
+    pub fn has_recent_dm_router_storage_ack(
+        &self,
+        message_id: &str,
+        router_key: &[u8; 32],
+        since_ms: u64,
+    ) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        let Some(tag) = Self::dm_router_storage_tag(&conn, message_id, router_key)? else {
+            return Ok(false);
+        };
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM dm_router_storage_acks
+             WHERE entry_id = 'dm:' || ?1 AND router_tag = ?2 AND stored_at_ms >= ?3)",
+            params![
+                message_id,
+                tag.as_bytes(),
+                u64_to_sql(since_ms, "since_ms")?
+            ],
             |row| row.get(0),
         )?)
     }

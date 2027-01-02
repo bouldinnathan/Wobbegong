@@ -2868,7 +2868,108 @@ async fn shared_routers_deliver_once_after_primary_loss_and_total_outage() {
 
 #[cfg(not(feature = "experimental-remote"))]
 #[tokio::test]
+async fn shared_routers_retry_after_silent_primary_loss() {
+    let tmp = TempDir::new().unwrap();
+    let primary = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("primary"), true))
+        .await
+        .unwrap();
+    let standby = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("standby"), true))
+        .await
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hop = wbg_overlay::RouteHop::new(
+        listener.local_addr().unwrap().to_string(),
+        primary.overlay().hop_public_key(),
+    );
+    let backend = primary.listen_addr();
+    let (cut, blocked) = watch::channel(false);
+    let losses = Arc::new(AtomicUsize::new(0));
+    let discarded = Arc::clone(&losses);
+    let proxy = tokio::spawn(async move {
+        let mut pipes = tokio::task::JoinSet::new();
+        loop {
+            tokio::select! {
+                incoming = listener.accept() => {
+                    let (mut stream, _) = incoming.unwrap();
+                    let drop_frame = *blocked.borrow();
+                    let discarded = Arc::clone(&discarded);
+                    pipes.spawn(async move {
+                        if drop_frame {
+                            // Read the complete frame so the write succeeds. Leave existing
+                            // tunnels open, but send no reply and never pass the frame to A.
+                            if let Ok(len) = stream.read_u32().await {
+                                let mut frame = stream.take(u64::from(len));
+                                let _ = tokio::io::copy(&mut frame, &mut tokio::io::sink()).await;
+                                // The direct directory lookup fits in the smallest bucket.
+                                // An envelope wrapping the recipient's frame cannot.
+                                if frame.limit() == 0 && len as usize > wbg_overlay::ENVELOPE_BUCKETS[0] {
+                                    discarded.fetch_add(1, Ordering::Relaxed);
+                                }
+                            }
+                        } else if let Ok(mut relay) = TcpStream::connect(backend).await {
+                            let _ = tokio::io::copy_bidirectional(&mut stream, &mut relay).await;
+                        }
+                    });
+                }
+                _ = pipes.join_next(), if !pipes.is_empty() => {}
+            }
+        }
+    });
+    let pin = hop.to_peer_spec();
+    let (alice, a) = pinned_dm_client(&tmp.path().join("alice"), "Alice", &pin).await;
+    let (bob, b) = pinned_dm_client(&tmp.path().join("bob"), "Bob", &pin).await;
+    for api in [&a, &b] {
+        let extra = json!({"peer_spec": standby.peer_spec()});
+        assert_eq!(api.post("/api/v1/peers/add-relay", extra).await.0, 200);
+    }
+    let [ab, ba] = verified_trial_paths(&a, &b).await;
+    let forwarded = standby.overlay().relayed_envelopes();
+    cut.send(true).unwrap();
+    let sent = send_trial_dm(&a, &ab, "A loses the write").await;
+    assert_eq!(sent["receipt_state"], "AcceptedByCarrier");
+    assert_eq!(sent["retry_pending"], true);
+    assert_eq!(
+        b.get(&format!("{ba}/messages")).await.1["messages"],
+        json!([])
+    );
+    wait_for_trial_receipt(&a, &ab, &sent, "DeliveredToRecipient").await;
+    assert!(standby.overlay().relayed_envelopes() > forwarded);
+    // No DM is pending now. Isolate Bob's read receipt while A still drops traffic.
+    let before = losses.load(Ordering::Relaxed);
+    let forwarded = standby.overlay().relayed_envelopes();
+    let read = json!({"message_id": sent["message_id"]});
+    assert_eq!(b.post(&format!("{ba}/read"), read).await.0, 200);
+    wait_for_trial_receipt(&a, &ab, &sent, "ReadByRecipient").await;
+    assert!(losses.load(Ordering::Relaxed) > before);
+    assert!(standby.overlay().relayed_envelopes() > forwarded);
+    for client in [&alice, &bob] {
+        assert!(client.overlay().has_live_relay_tunnel(&hop).await);
+    }
+    let (_, history) = b.get(&format!("{ba}/messages")).await;
+    let messages = history["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["message_id"], sent["message_id"]);
+    alice.shutdown().await;
+    bob.shutdown().await;
+    proxy.abort();
+    primary.shutdown().await;
+    standby.shutdown().await;
+}
+
+#[cfg(not(feature = "experimental-remote"))]
+#[tokio::test]
 async fn shared_routers_retry_a_stored_dm_when_only_the_recipient_moves() {
+    offline_dm_copies(false).await;
+}
+
+#[cfg(not(feature = "experimental-remote"))]
+#[tokio::test]
+async fn four_routers_use_separate_paths_to_the_two_mailboxes() {
+    offline_dm_copies(true).await;
+}
+
+#[cfg(not(feature = "experimental-remote"))]
+async fn offline_dm_copies(two_hops: bool) {
     let tmp = TempDir::new().unwrap();
     let primary = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("primary"), true))
         .await
@@ -2884,19 +2985,61 @@ async fn shared_routers_retry_a_stored_dm_when_only_the_recipient_moves() {
         let extra = json!({"peer_spec": standby.peer_spec()});
         assert_eq!(api.post("/api/v1/peers/add-relay", extra).await.0, 200);
     }
+    // Either ingress can reach either mailbox, so using both is a routing choice.
+    let mut ingress = Vec::new();
+    if two_hops {
+        for name in ["C", "D"] {
+            let node = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join(name), true))
+                .await
+                .unwrap();
+            for exit in [&primary, &standby] {
+                node.overlay()
+                    .connect_relay(&exit.peer_spec())
+                    .await
+                    .unwrap();
+            }
+            let extra = json!({"peer_spec": node.peer_spec()});
+            assert_eq!(a.post("/api/v1/peers/add-relay", extra).await.0, 200);
+            ingress.push(node);
+        }
+    }
     let [ab, ba] = verified_trial_paths(&a, &b).await;
     // Forgetting the saved pin changes Bob's next login, leaving A live for Alice.
     let forget = json!({"peer_spec": pin});
     assert_eq!(b.post("/api/v1/peers/forget", forget).await.0, 200);
     bob.shutdown().await;
     let router = IpcTestClient::from_handle(&primary);
+    let backup = IpcTestClient::from_handle(&standby);
+    let remaining = 1 + ingress.len();
     wait_until(Duration::from_secs(3), || async {
-        router.get("/api/v1/host/router-links").await.1["activity"]["inbound_tunnels"] == 1
+        router.get("/api/v1/host/router-links").await.1["activity"]["inbound_tunnels"] == remaining
+            && backup.get("/api/v1/host/router-links").await.1["activity"]["inbound_tunnels"]
+                == remaining
     })
     .await;
+    let pending = async || {
+        (
+            primary.overlay().mailbox_counts().await.0,
+            standby.overlay().mailbox_counts().await.0,
+        )
+    };
+    let before = pending().await;
+    let counts: Vec<_> = ingress
+        .iter()
+        .map(|node| node.overlay().router_traffic().forwarded)
+        .collect();
     let stored = send_trial_dm(&a, &ab, "Stored on A, delivered via B").await;
     assert_eq!(stored["receipt_state"], "StoredRemotely");
     assert_eq!(stored["retry_pending"], true);
+    assert_eq!(
+        pending().await,
+        (before.0 + 1, before.1 + 1),
+        "each independent mailbox must receive a copy"
+    );
+    for (node, prior) in ingress.into_iter().zip(counts) {
+        assert_eq!(node.overlay().router_traffic().forwarded, prior + 1);
+        node.shutdown().await;
+    }
 
     let mut cfg = strict_dm_config(&bob_dir);
     cfg.automatic_relay_discovery = false;

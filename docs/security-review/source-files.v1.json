@@ -131,6 +131,7 @@
     "crates/wbg-daemon/src/router_traffic.rs",
     "crates/wbg-daemon/src/service.rs",
     "crates/wbg-daemon/src/service/channel_watch.rs",
+    "crates/wbg-daemon/src/service/delivery_paths.rs",
     "crates/wbg-daemon/src/service/device_link.rs",
     "crates/wbg-daemon/src/service/device_sync.rs",
     "crates/wbg-daemon/src/service/device_text.rs",
