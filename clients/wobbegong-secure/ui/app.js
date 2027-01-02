@@ -33942,7 +33942,8 @@
       result.textContent = !runningVersion || runningVersion === installed ? "Wobbegong is up to date."
         : runningVersion.localeCompare(installed, "en", { numeric: true }) > 0
           ? "This preview is newer than the installed stable package."
-          : "The latest release is installed. Finish calls and transfers, then reopen Wobbegong or restart the service.";
+          : managed ? "Update installed. Wobbegong will restart and lock your vault. If it stays open, reopen it."
+          : "The latest release is installed. Reopen Wobbegong or restart the service.";
     } else result.textContent = report.message;
 
     if (report && !stale && !checking && !launching) {
@@ -33959,7 +33960,7 @@
     el("vault-update-preference").classList.toggle("hidden", !known || !localUpdateSession() || managed);
     el("vault-update-mode").value = mode;
     el("vault-update-system").classList.toggle("hidden", managed || !known || state.linuxUpdateInstallation !== "package");
-    privacy.textContent = (managed ? "Automatic mode uses a 15-minute system timer to update only Wobbegong. " : "") +
+    privacy.textContent = (managed ? "Automatic mode uses a 15-minute system timer to update only Wobbegong. Updates restart the app and lock your vault, ending calls and interrupting transfers. " : "") +
       (localUpdateSession() && mode !== "manual"
         ? "This browser checks GitHub through Wobbegong after unlock and every 15 minutes while visible."
         : "The computer running Wobbegong contacts GitHub when you check for updates.");
@@ -33970,7 +33971,7 @@
     el("vault-update-copy").classList.toggle("hidden", copy);
     const manual = installation === "portable"
       ? "Copy the command, quit the stable app in ~/Wobbegong-portable and run it on that computer. Reopen with ~/Wobbegong-portable/current/start."
-      : "Run this on the Linux computer hosting Wobbegong. The new package enables automatic Wobbegong-only updates. Reopen the app or restart the service when ready.";
+      : "Run this on the Linux computer hosting Wobbegong. The new package enables automatic Wobbegong-only updates. A restart locks the vault.";
     const guidance = el("vault-update-steps");
     if (terminal) {
       guidance.textContent = "Confirm in the terminal. Enter your administrator password there if asked. The new package enables automatic updates for Wobbegong alone.";

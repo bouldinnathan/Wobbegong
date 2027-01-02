@@ -120,9 +120,6 @@ def installed_files(payload, manifest, license_text, third_party_notices=None, *
     if headless.count(b"@ACTIVATION_CHECK@\n") != 1:
         raise ValueError("The native headless service needs one package check parameter")
     check = (
-        b"Environment=WBG_AUTOMATIC_RESTART=headless\n"
-        b"SuccessExitStatus=75\n"
-        b"RestartForceExitStatus=75\n"
         b"ExecCondition=/usr/bin/wbg updates check-activation\n"
     ) if profile is PUBLIC else b""
     headless = headless.replace(b"@ACTIVATION_CHECK@\n", check)

@@ -446,6 +446,17 @@ Ask first checks after unlock and every 15 minutes while the local desktop
 is visible. Manual waits for a user request. The portable desktop still
 requires manual installation.
 
+In Automatic mode the installer and native package hooks queue
+`wbg updates apply-upgrade` in each running systemd user session.
+The job waits for package activation and checks the user's withdrawal
+record before stopping a replaced executable. A running desktop receives
+SIGTERM to lock its vault and shut down cleanly. The job reopens it with
+its launch options. Active headless and router units use `try-restart`.
+An unlocked vault, ongoing call or busy router does not defer the update.
+Test a v0.1.8 to v0.1.9 upgrade with an unlocked disposable vault and
+check that the same account opens locked. Check that a second run without
+a package change leaves it alone.
+
 ### Published Linux v0.1.8
 
 Run `wobbegong` to reconnect to approved routers after unlock. On v0.1.8,

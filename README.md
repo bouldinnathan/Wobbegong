@@ -353,10 +353,12 @@ Ask first and Manual last until the next normal installation or upgrade.
 
 Run `wbg updates` to see the selected mode and timer status. The
 [15-minute timer](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#development-update-modes)
-never schedules a full system upgrade. Once the new service has started,
-Automatic mode can restart an idle router or a locked, idle headless
-client after an update. Reopen interactive desktops yourself. Portable
-installs still require manual installation. The [Android trial](clients/wobbegong-android/README.md#update-a-signed-trial)
+never schedules a full system upgrade. After the package passes its checks,
+Automatic restarts running desktops, headless clients and routers, including
+on the first upgrade from v0.1.8. **The vault locks.** Unlock it again with
+your passphrase. Calls end, transfers can be interrupted and unsent text in
+the window can be lost. Stopped services stay stopped. Portable installs
+still require manual installation. The [Android trial](clients/wobbegong-android/README.md#update-a-signed-trial)
 has separate controls.
 
 From a checkout, `./watch-coverage --recent` shows the latest changes,

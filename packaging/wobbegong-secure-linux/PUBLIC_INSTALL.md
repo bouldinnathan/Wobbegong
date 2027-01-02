@@ -139,14 +139,19 @@ system jobs and unrelated packages are left alone. Repair and offline
 transfers preserve the schedule. [Portable desktops](#portable-desktop)
 require manual installation.
 
-After switching from v0.1.8, restart the desktop or service once. A running
-older version cannot perform the first restart itself. Updated public router
-and headless services in **Automatic** mode check once a minute for a replaced
-executable. They ask systemd to restart only after the installed package
-passes its activation check and the service is idle. Connections, transfers,
-pending mail, pairing, an unlocked vault or a manual drain can defer this
-indefinitely. You can still [schedule a restart](#schedule-one-restart).
-Reopen an interactive desktop yourself after saving your work.
+After a successful upgrade, **Automatic** restarts running native desktops,
+headless clients and routers in their systemd user sessions. This includes
+the first upgrade from v0.1.8. Old installations with no updater still need
+to receive the package once. If the package has been withdrawn or fails its
+local checks, Wobbegong keeps the running copy open. A check with no package
+change leaves the current app running. Closed apps and stopped services stay off.
+
+The restart does not wait for an idle moment. **Unlock the vault again
+with your passphrase.** Calls end, transfers may need retrying, and unsent
+drafts in the old window can be lost. Saved messages and the encrypted vault
+stay on disk. Router forwarding pauses briefly. A shared browser can leave
+an old tab open. Close it and use the new window or pair again. If the user
+session was unavailable, reopen the app or [restart the service](#schedule-one-restart).
 
 ## Save the installer for optional commands
 

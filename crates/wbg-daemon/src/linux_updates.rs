@@ -219,7 +219,7 @@ fn read_mode(directory: &Path, owner: u32) -> std::io::Result<&'static str> {
     })
 }
 
-/// Only an explicit installer choice can authorize an idle restart.
+/// Only the installed automatic policy can authorize a package restart.
 pub fn automatic_updates_selected() -> bool {
     matches!(read_mode(Path::new("/etc/wobbegong"), 0), Ok("automatic"))
 }

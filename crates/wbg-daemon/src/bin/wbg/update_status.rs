@@ -14,6 +14,8 @@ use wbg_daemon::{
 
 use super::{default_router_directory, send_ipc_request};
 
+#[path = "apply_upgrade.rs"]
+mod apply_upgrade;
 #[path = "system_notice.rs"]
 mod system_notice;
 
@@ -447,9 +449,17 @@ pub(super) fn check_installed_package(
 
 fn check_package(record: &str, expected: Option<&str>) -> Result<CheckedPackage, &'static str> {
     let state_home = installer_state_home().ok_or(system_notice::UNAVAILABLE)?;
+    check_package_for(record, expected, &state_home)
+}
+
+fn check_package_for(
+    record: &str,
+    expected: Option<&str>,
+    state_home: &Path,
+) -> Result<CheckedPackage, &'static str> {
     // Check the recorded package before asking its executables to run.
     let notice_lock =
-        system_notice::check(&state_home, recorded_revision(record).ok_or(CHECK_PACKAGE)?)?;
+        system_notice::check(state_home, recorded_revision(record).ok_or(CHECK_PACKAGE)?)?;
     let revision =
         checked_revision(record, expected, installed_binary_version).ok_or(CHECK_PACKAGE)?;
     Ok(CheckedPackage {
@@ -651,7 +661,10 @@ fn install_update(action: &str, args: &[String]) -> Result<(), &'static str> {
     // replaces local confirmation, package authentication or the saved floor.
     let usage = "Usage: wbg updates install|automatic|ask|manual";
     let (flag, schedule) = match action {
-        "install" => (None, "Enable automatic Wobbegong-only updates every 15 minutes on this computer."),
+        "install" => (
+            None,
+            "Enable automatic Wobbegong-only updates every 15 minutes on this computer.",
+        ),
         "automatic" => (
             Some("--auto-updates"),
             "Automatically update only Wobbegong every 15 minutes.",
@@ -740,6 +753,9 @@ fn install_update(action: &str, args: &[String]) -> Result<(), &'static str> {
 }
 
 pub(super) fn manage_updates(action: &str, args: &[String]) -> Result<(), &'static str> {
+    if action == "apply-upgrade" {
+        return apply_upgrade::run(args);
+    }
     if matches!(action, "install" | "automatic" | "ask" | "manual") {
         return install_update(action, args);
     }
@@ -885,7 +901,8 @@ pub(super) fn show(config: &DaemonConfig) {
         return;
     }
     println!(
-        "\nFinish calls and transfers before restarting. Restarting the client locks its vault.\n\
+        "\nAutomatic updates restart running apps and services, lock the vault and interrupt calls and transfers.\n\
+         To restart manually\n\
          Desktop — quit and reopen Wobbegong, then unlock.\n\
          Headless — unlock again in the paired browser after running\n\
          wbg updates restart headless now --lock-vault\n\

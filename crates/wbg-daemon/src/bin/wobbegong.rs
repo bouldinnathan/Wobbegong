@@ -24,9 +24,6 @@ use wbg_daemon::{
 #[path = "wobbegong/vault_picker.rs"]
 mod vault_picker;
 
-#[path = "wobbegong/automatic_restart.rs"]
-mod automatic_restart;
-
 #[cfg(target_os = "linux")]
 #[path = "wobbegong/systemd.rs"]
 mod systemd;
@@ -753,14 +750,12 @@ async fn main() -> ExitCode {
                 );
             }
 
-            let exit = tokio::select! {
-                () = wait_for_shutdown_signal() => ExitCode::SUCCESS,
-                () = window_closed.notified() => ExitCode::SUCCESS,
-                code = automatic_restart::wait(&handle, "headless", "/usr/bin/wobbegong"),
-                    if !opts.open_window => code,
-            };
+            tokio::select! {
+                () = wait_for_shutdown_signal() => {}
+                () = window_closed.notified() => {}
+            }
             handle.shutdown().await;
-            exit
+            ExitCode::SUCCESS
         }
     }
 }

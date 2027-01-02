@@ -111,6 +111,7 @@ Description=Update only Wobbegong every 15 minutes
 
 [Timer]
 OnCalendar=*-*-* *:00/15:00
+AccuracySec=1s
 EOF
     fi
     cat <<'EOF'
@@ -126,6 +127,7 @@ if present "$only_service"; then
 fi
 if present "$only_timer"; then
     write_only_timer | cmp -s - "$only_timer" ||
+        write_only_timer | grep -Fvx 'AccuracySec=1s' | cmp -s - "$only_timer" ||
         write_only_timer daily | cmp -s - "$only_timer" ||
         write_only_timer daily | grep -Fvx 'Persistent=true' | cmp -s - "$only_timer" ||
         review "$only_timer"

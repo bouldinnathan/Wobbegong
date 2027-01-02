@@ -526,17 +526,21 @@ browser access behind SSH. Review protocol changes independently.
 ### Updates every 15 minutes
 
 Run `./watch-coverage --list UPDATES`. REL-24 tracks getting the changes
-to existing installations. An older running process needs a first restart.
+to existing installations. The new package requests the first restart,
+even when the old process is v0.1.8.
 
 - [x] REL-25 Enable silent 15-minute Wobbegong-only updates on new and existing Linux desktop, router and headless packages.
   Direct APT and pacman upgrades and the installer reset managed choices
   including disabled timers to Automatic. Preserve customized units and
   unrelated jobs. An old machine with no active updater needs one upgrade.
 - [x] REL-26 Keep Automatic silent. In Ask first, show each signed offer once on the visible desktop. Respect a new Manual choice until the next upgrade.
-- [x] REL-27 Gate automatic router and locked headless restarts on package activation and an idle service.
-  Protect live tunnels, pending mail, transfers, user sessions and vaults.
-  Check a real package replacement and service startup during REL-24.
-- [ ] REL-28 Restart an idle interactive desktop without losing drafts, messages, calls or transfers.
+- [x] REL-27 Restart active native routers and headless clients after package checks, including unlocked clients.
+  Use systemd to restart only replaced programs. Keep stopped services off.
+  Check the signed upgrade on both package managers during REL-24.
+- [x] REL-28 Lock and restart running Linux desktops after a verified package change, including the first upgrade from v0.1.8.
+  Preserve saved account data and offline mode. Leave the current build
+  running on repeat checks. The owner chose a full restart even during calls.
+  Unsent drafts can be lost and interrupted transfers may need retrying.
 - [ ] REL-29 Check signed Windows and Linux ARM64 release notices every 15 minutes.
 - [ ] REL-30 Announce updates through the Home Assistant and container hosts.
 - [ ] REL-31 [implemented] Enable 15-minute signed Android Trial checks by default while the app is open on an unmetered connection.

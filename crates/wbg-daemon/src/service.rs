@@ -715,35 +715,6 @@ impl DaemonCore {
         Ok((core, tasks))
     }
 
-    // Keep account activation and replica admission excluded all the way to
-    // the shutdown signal. Never change the operator's persisted drain setting.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn begin_idle_restart(&self) -> bool {
-        let (Ok(_transition), Ok(_link), Ok(runtime), Ok(buffer), Ok(mut staging)) = (
-            self.account_transition.try_lock(),
-            self.node_link_operation.try_lock(),
-            self.unlocked.try_lock(),
-            self.locked_inbound_buffer.try_lock(),
-            self.replica_staging.try_lock(),
-        ) else {
-            return false;
-        };
-        staging.expire(Instant::now());
-        if *self.shutdown_tx.borrow()
-            || runtime.is_some()
-            || !buffer.is_empty()
-            || staging.pending_uploads() != 0
-            || self.local_large_body_slots.available_permits() != crate::ipc::LARGE_BODY_SLOTS
-            || self.attachment_transfer_slot.available_permits() == 0
-            || !self.overlay.shutdown_if_idle()
-        {
-            return false;
-        }
-        staging.set_draining(true);
-        self.shutdown_tx.send_replace(true);
-        true
-    }
-
     /// Signals background workers and the `OverlayNode` to stop and locks/zeroizes memory.
     pub(crate) async fn shutdown(&self) {
         self.shutdown_tx.send_replace(true);

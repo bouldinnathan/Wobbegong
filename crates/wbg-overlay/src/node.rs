@@ -704,7 +704,6 @@ struct NodeState {
     last_inbound_bind: AtomicU64,
     last_outbound_bind: AtomicU64,
     last_tunnel_write: AtomicU64,
-    last_local_packet: AtomicU64,
     reconnect_attempts: AtomicU64,
     mesh_access: watch::Sender<MeshAccess>,
     mesh_update: Mutex<()>,
@@ -1133,7 +1132,6 @@ impl OverlayNode {
             last_inbound_bind: AtomicU64::new(0),
             last_outbound_bind: AtomicU64::new(0),
             last_tunnel_write: AtomicU64::new(0),
-            last_local_packet: AtomicU64::new(0),
             reconnect_attempts: AtomicU64::new(0),
             local_addr,
             relay_advertise_addr: config.relay_advertise_addr,
@@ -2626,47 +2624,6 @@ impl OverlayNode {
         }
     }
 
-    /// Close forwarding admission and stop only a quiet node. All locks are
-    /// nonblocking so a busy connection, mailbox or queue defers the update.
-    #[cfg(target_os = "linux")]
-    #[must_use]
-    pub fn shutdown_if_idle(&self) -> bool {
-        let state = &self.state;
-        let (Ok(mut window), Ok(peers), Ok(tunnels), Ok(queue), Ok(calls), Ok(mut mail)) = (
-            state.forward_window.try_lock(),
-            state.tunnel_senders.try_lock(),
-            state.outbound_tunnels.try_lock(),
-            state.inbound_queue.try_lock(),
-            state.pending_calls.try_lock(),
-            state.tunnel_mailboxes.try_lock(),
-        ) else {
-            return false;
-        };
-        let uptime = state.started.elapsed().as_secs();
-        let recent = |event: &AtomicU64| {
-            event
-                .load(Ordering::Relaxed)
-                .checked_sub(1)
-                .is_some_and(|at| uptime.saturating_sub(at) < ACTIVE_PEER_SECONDS)
-        };
-        if window.draining
-            || Arc::strong_count(&window.activity) != 1
-            || peers.values().any(|peer| !peer.sender.is_closed())
-            || tunnels.values().any(|link| recent(&link.activity))
-            || !queue.is_empty()
-            || !calls.is_empty()
-            || recent(&state.last_inbound_bind)
-            || recent(&state.last_tunnel_write)
-            || recent(&state.last_local_packet)
-            || mail.maintenance(std::time::SystemTime::now()).0 != 0
-        {
-            return false;
-        }
-        window.draining = state.relay_enabled;
-        self.shutdown();
-        true
-    }
-
     /// Gracefully stops background listener loops and outbound relay tunnels on this node.
     pub fn shutdown(&self) {
         let _ = self.state.shutdown_tx.send(true);
@@ -3872,8 +3829,6 @@ async fn dispatch_local_packet<W: AsyncWrite + Unpin>(
     stream_writer: &Arc<Mutex<W>>,
     control_submission: bool,
 ) -> Result<()> {
-    // Include fragments and RPCs, even while their handlers are still running.
-    state.mark(&state.last_local_packet);
     let resolved_packet = match packet {
         OverlayPacket::Fragment {
             transfer_id,

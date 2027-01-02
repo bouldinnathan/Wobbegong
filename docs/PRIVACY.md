@@ -28,7 +28,11 @@ size, service relationships, and endpoint behavior can still be identifying.
   offline** skips the desktop checks only. Normal installation or upgrade
   enables Automatic for existing managed installations, including computers
   that previously selected Manual or Ask first. You can change the setting
-  again after the upgrade.
+  again after the upgrade. The package asks each running systemd user
+  session to restart its own replaced apps. The local restart job uses
+  process information to preserve launch options and display settings.
+  It locks the vault and drops browser sessions. The app never saves or
+  replays a passphrase to unlock after an update.
 - **Android Trial updates.** This version turns on checks by default, even
   after an earlier Manual choice. While the app is open on an unmetered
   connection, it checks GitHub every 15 minutes. GitHub sees the IP address

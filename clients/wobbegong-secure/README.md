@@ -219,7 +219,10 @@ browsers and headless sessions keep their manual update controls.
 [update modes](../../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#development-update-modes).
 New installations and upgrades switch managed schedules to Automatic.
 It runs in the background without opening a terminal or
-asking for a password. **Settings → Update** shows versions, errors and
+asking for an administrator password. A successful upgrade restarts the
+running app and locks your vault, even during a call. Keep your passphrase.
+Unsent text in the window can be lost and transfers may need retrying.
+**Settings → Update** shows versions, errors and
 withdrawal notices. To change modes on an installed system package,
 choose one command below. Each command asks for
 confirmation, installs any available Wobbegong update and sets the

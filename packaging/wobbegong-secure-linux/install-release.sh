@@ -736,6 +736,7 @@ Update an installed Linux package without upgrading other software
 
 Setup and upgrades switch existing installations to Automatic. It updates
 only Wobbegong every 15 minutes, without a terminal or recurring password.
+Updates restart running clients and routers. The vault locks and calls end.
 Explicit Ask first and Manual choices apply until the next package upgrade.
 Add --unattended when passwordless sudo is already available.
 
@@ -1426,6 +1427,7 @@ Description=Update only Wobbegong every 15 minutes
 
 [Timer]
 OnCalendar=*-*-* *:00/15:00
+AccuracySec=1s
 EOF
     fi
     cat <<'EOF'
@@ -1437,7 +1439,8 @@ EOF
 }
 
 legacy_only_timer() {
-    write_only_timer daily | matches_file "$only_timer" ||
+    write_only_timer | grep -Fvx 'AccuracySec=1s' | matches_file "$only_timer" ||
+        write_only_timer daily | matches_file "$only_timer" ||
         write_only_timer daily | grep -Fvx 'Persistent=true' | matches_file "$only_timer"
 }
 
@@ -1526,6 +1529,20 @@ check_update_policy() {
     fi
 }
 
+restart_updated_apps() {
+    # The package transaction still holds its lock. Queue work in each login,
+    # never launch a desktop as root or wait for the new package here.
+    for session in /run/user/[0-9]*; do
+        [ -d "$session" ] && [ ! -L "$session" ] || continue
+        login_uid=${session##*/}
+        case "$login_uid" in 0|*[!0-9]*) continue ;; esac
+        run_privileged /usr/bin/systemd-run --user --machine="$login_uid@.host" \
+            --no-ask-password --no-block --quiet --collect --unit=wobbegong-apply-update \
+            /usr/bin/wbg updates apply-upgrade ||
+            echo 'Could not queue a Wobbegong restart in a user session. Check wbg updates.' >&2
+    done
+}
+
 configure_updates() {
     [ "$update_mode" != keep ] || return 0
     check_update_policy
@@ -1550,7 +1567,9 @@ configure_updates() {
     printf '%s\n' "$update_mode" >"$work/update-mode"
     run_privileged install -D -m 0644 "$work/update-mode" "$mode_file"
     case "$update_mode" in
-        automatic) echo 'Automatic updates enabled for Wobbegong alone every 15 minutes.' ;;
+        automatic)
+            echo 'Automatic updates enabled for Wobbegong alone every 15 minutes. Updates restart running apps and lock the vault.'
+            restart_updated_apps ;;
         ask) echo 'Wobbegong will ask before installing updates while the app is open.' ;;
         manual) echo 'Manual updates selected. Check for updates in Settings when ready.' ;;
     esac
@@ -1850,7 +1869,10 @@ fi
 check_vault after
 case "$mode" in
     update-only)
-        echo "Wobbegong $current is installed. Restart running Wobbegong processes when ready." ;;
+        echo "Wobbegong $current is installed."
+        if [ "$update_mode" != automatic ]; then
+            echo 'Restart running Wobbegong processes when ready.'
+        fi ;;
     repair)
         verify_package_repair
         printf '%s\n' 'Package repair complete. Restart Wobbegong when ready to use the installed files.' \

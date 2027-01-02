@@ -123,26 +123,20 @@ exit 99
             "WBG_HEADLESS_PROGRAM": "/usr/bin/wobbegong",
             "WBG_HEADLESS_UI_PORT": "28421",
             "WBG_HEADLESS_OFFLINE_FLAG": "--allow-pinned-remote-relays",
-            "WBG_AUTOMATIC_RESTART": "headless",
         })
         self.assertIn("EnvironmentFile=-%E/wobbegong/headless.env", unit)
         self.assertIn('$WBG_HEADLESS_OFFLINE_FLAG --no-open --ui-port ${WBG_HEADLESS_UI_PORT} '
                       '--service-vault-file "%E/wobbegong/headless-vault.path"', unit)
         router = files["usr/lib/systemd/user/wobbegong-router.service"][0].decode()
         self.assertIn("EnvironmentFile=%E/wobbegong/router.env", router)
-        self.assertIn("Environment=WBG_AUTOMATIC_RESTART=router", router.splitlines())
         for service in (unit, router):
             settings = ConfigParser(interpolation=None, strict=False)
             settings.read_string(service)
             self.assertEqual(settings["Service"]["ExecCondition"], "/usr/bin/wbg updates check-activation")
-            self.assertEqual(settings["Service"]["SuccessExitStatus"], "75")
-            self.assertEqual(settings["Service"]["RestartForceExitStatus"], "75")
             self.assertEqual(service.count("ExecCondition="), 1)
         # Preflight and both launchers must read the same saved router limits.
         local = (PACKAGE_DIR / "wobbegong-router.service").read_text()
         self.assertNotIn("ExecCondition=", local)
-        self.assertNotIn("WBG_AUTOMATIC_RESTART", local)
-        self.assertNotIn("WBG_AUTOMATIC_RESTART", (PACKAGE_DIR / "wobbegong-headless.service").read_text())
         self.assertNotIn("ExecCondition=", (PACKAGE_DIR / "wobbegong-headless.service").read_text())
         for unit, binary in ((router, "/usr/bin/wbgd"), (local, "%h/.local/wobbegong-router/bin/wbgd")):
             self.assertIn(f"ExecStart={binary} --managed-router --relay --allow-pinned-remote-relays "
@@ -168,8 +162,6 @@ exit 99
                 self.assertNotIn("usr/bin/wobbegong-uninstall", files)
                 unit, settings = headless(files)
                 self.assertNotIn("ExecCondition=", unit)
-                self.assertNotIn("WBG_AUTOMATIC_RESTART", unit)
-                self.assertNotIn("RestartForceExitStatus=", unit)
                 self.assertNotIn("@ACTIVATION_CHECK@", unit)
                 self.assertEqual(settings["WBG_HEADLESS_OFFLINE_FLAG"], "--offline")
                 self.assertEqual(files["usr/share/doc/wobbegong-secure-private/INSTALL.md"][0],

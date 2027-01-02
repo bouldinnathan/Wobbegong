@@ -150,7 +150,7 @@ case "${0##*/} $*" in
     'wbg ui url') echo http://127.0.0.1:28421/ ;;
     'wbg relay trust '*) exit 1 ;;
     'wbg '*' router links') [ -f "$HOME/links" ] && cat "$HOME/links" ;;
-    'wbg '*' relay fingerprint'|'wbgd '*|'systemctl '*|'sudo '*|'curl '*) ;;
+    'wbg '*' relay fingerprint'|'wbgd '*|'systemctl '*|'systemd-run '*|'sudo '*|'curl '*) ;;
     *) exit 2 ;;
 esac
 """
@@ -208,7 +208,7 @@ class RouterInstallerTests(unittest.TestCase):
         if menu.exists():
             command.extend(["--setenv", "DISPLAY", ":99", "--ro-bind", menu,
                             "/usr/share/applications/org.wobbegong.Wobbegong.desktop"])
-        for name in "ip ss sudo systemctl curl gpg wbg wbgd wobbegong dpkg-query dpkg apt-cache apt-get pacman vercmp stat".split():
+        for name in "ip ss sudo systemctl systemd-run curl gpg wbg wbgd wobbegong dpkg-query dpkg apt-cache apt-get pacman vercmp stat".split():
             if missing_wbgd and name == "wbgd":
                 continue
             command.extend(["--ro-bind", self.home / "stub", f"/usr/bin/{name}"])
@@ -382,6 +382,8 @@ class RouterInstallerTests(unittest.TestCase):
 
     def test_direct_package_upgrade_activates_and_removal_cleans_only_owned_units(self):
         # Execute real hooks in the networkless root, with a recording systemctl.
+        self.base = [*self.base, "--dir", "/run/user/1000", "--dir", "/run/user/0",
+                     "--dir", "/run/user/1bad"]
         layout = runpy.run_path(str(INSTALLER.with_name("native_layout.py")))
         for family in ("debian", "arch"):
             with self.subTest(family=family):
@@ -390,7 +392,8 @@ class RouterInstallerTests(unittest.TestCase):
                     (root / directory).mkdir(parents=True, exist_ok=True)
                 (root / "pacman.conf").write_text("[options]\n")
                 (self.home / "migration").write_text("success")
-                self.unattended("--desktop", "--manual-updates", "--wobbegong-only", arch=family == "arch")
+                calls = self.unattended("--desktop", "--manual-updates", "--wobbegong-only", arch=family == "arch")
+                self.assertNotIn("apply-upgrade", calls)
                 hooks = layout["package_hooks"](layout["PUBLIC"], family)
                 for name, data in hooks.items():
                     (self.home / name).write_bytes(data)
@@ -403,7 +406,11 @@ class RouterInstallerTests(unittest.TestCase):
                 self.sandbox(*install)
                 timer = root / "systemd/system/wobbegong-only-updates.timer"
                 self.assertIn("enable --now wobbegong-only-updates.timer", log.read_text(), self.output)
+                self.assertEqual([line for line in log.read_text().splitlines() if "apply-upgrade" in line],
+                                 ["systemd-run --user --machine=1000@.host --no-ask-password --no-block "
+                                  "--quiet --collect --unit=wobbegong-apply-update /usr/bin/wbg updates apply-upgrade"])
                 self.assertIn("OnCalendar=*-*-* *:00/15:00", timer.read_text())
+                self.assertIn("AccuracySec=1s\n", timer.read_text())
                 self.assertEqual((root / "wobbegong/update-mode").read_text(), "automatic\n")
                 self.assertNotRegex(log.read_text(), r"(?m)^(?:sudo|apt-get|pacman) ")
                 original = timer.read_text()
