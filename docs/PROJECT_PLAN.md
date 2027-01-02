@@ -27,6 +27,24 @@ and `./watch_coverage --plan` for this file. Mark a verified
 result with `./watch_coverage --check DAY-01`. See the
 [tracker guide](PROJECT_TRACKER.md) for implementation, publication and blockers.
 
+### Proposed v0.1.9 checklist
+
+Run `./watch-coverage --list V019` for the proposed work. This view reuses
+existing tasks. It does not set a release date or mark a build approved.
+
+1. Prioritize [adaptive routing](#round-4--adaptive-routing-redundancy-and-automatic-failover).
+   Keep DMs and receipts moving when either shared router silently drops traffic.
+2. Finish desktop playback. MEDIA-22 used a generated clip. Check a live
+   download, make the helper available on fresh installs and finish MEDIA-21.
+   Automatic encrypted video reuse across peers and Tenor ingestion remain separate follow-ups.
+3. Verify stopped screen shares on both desktops, simplify the update flow
+   and finish the linked-device delivery check.
+4. Track Windows, Android, Home Assistant, containers and ARM64 in parallel.
+   Their checks can proceed independently of Linux x86-64 publication.
+5. Prepare the versioned build, sign and publish packages, refresh the
+   installer and update both native and portable notices before the existing
+   notices expire on 31 January 2027 at 15:16 UTC.
+
 ### Linux v0.1.8 release
 
 Run `./watch-coverage --list PRIORITY` for the three features in this release.
@@ -289,6 +307,7 @@ verified work in this plan, never elapsed effort or security assurance.
 | V017 | v0.1.7 UI priorities | UI DAY-11 DAY-12 |
 | PRIORITY | v0.1.8 features | MEDIA-17 REL-22 MEDIA-20 |
 | V018 | Linux v0.1.8 release | PRIORITY FIX |
+| V019 | Proposed v0.1.9 | ADAPTIVE MEDIA-21 MEDIA-22 MEDIA-06 EXT-08 DAY-01 MOB-07 FIX-09 FIX-10 MOB-01 MOB-02 MOB-04 NODE-10 PROD-08 |
 | RELEASE | Linux release v0.1.2 | DAY-01 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 REL-01 REL-02 REL-04 REL-09 REL-17 NET-02 NET-08 DAY-07 DAY-08 MEDIA-06 REL-16 REL-19 |
 | NETWORK | Networking | ROUTING NET |
 | MOBILE | Android app and GrapheneOS testing | MOB-07 MOB-02 DAY-13 MOB |

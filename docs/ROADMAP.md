@@ -18,10 +18,9 @@ while fixing the first issue that interrupts an actual conversation.
    port-8080 configurations. Verify the fingerprint once. Exchange invitations and
    encrypted messages, then check offline delivery, restart and recovery.
    Keep browser access on loopback. This works with one router and no upstream.
-2. **Prepare the next patch.** Use `--list RELEASE` for the proposed v0.1.2
-   scope. Address durability, quotas, session isolation, verification, call
-   safety and visible usability problems. Check the affected upgrade path
-   and get owner approval before publishing.
+2. **Prepare the next patch.** See the [proposed v0.1.9 checklist](PROJECT_PLAN.md#proposed-v019-checklist)
+   or run `./watch-coverage --list V019` for routing, playback and outstanding
+   device checks. The RELEASE view covers the historical v0.1.2 trial.
 3. **Develop networking and GrapheneOS together.** Once private text works,
    use the same router for the physical phone trial. Continue discovery,
    trusted introductions and [adaptive routing](PROJECT_PLAN.md#round-4--adaptive-routing-redundancy-and-automatic-failover).
