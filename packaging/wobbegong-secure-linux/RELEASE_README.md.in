@@ -20,7 +20,19 @@ switch to daily Wobbegong-only updates.
 use the [one-time package update](#updates). Confirm in the terminal and
 reopen after success. Other packages and your update schedule stay unchanged.
 
-## What's new in v0.1.8
+## What's new in v0.1.9
+
+- **Two-router delivery.** Approve the same two routers on both desktops.
+  If one fails, the other can carry messages and confirmations. Strict
+  privacy still waits for a qualifying path.
+- **Video files.** In Watch Together, choose **Open local copy** for an MP4
+  or WebM. With a compatible `yt-dlp`, **Play video** can fetch a public
+  video up to 256 MiB. **Download video** keeps it. For smaller videos,
+  **Attach to DM** puts the file in your draft without a second fetch.
+- **Screen sharing.** Losing the capture source clears the last preview.
+  A stalled frame upload can no longer hold up hangup indefinitely.
+
+## Getting started
 
 - **Start with `wobbegong`.** The desktop reconnects to approved routers
   after unlock. Use `wobbegong --offline` to skip discovery and reconnection.
@@ -35,8 +47,6 @@ reopen after success. Other packages and your update schedule stay unchanged.
 - **Update prompts.** After the first unlock, the Linux desktop checks
   for a signed update. Choose **Yes** to start a Wobbegong-only update or
   see manual instructions. **No** skips this launch.
-
-## Getting started
 
 Simple view starts with a single Settings gear.
 Use **+** for attachments and **•••** for message actions. Markdown keeps

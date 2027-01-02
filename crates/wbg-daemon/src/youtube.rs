@@ -10,39 +10,53 @@ fn valid_video_id(video_id: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn downloader() -> Option<std::path::PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-    use std::path::PathBuf;
+fn companion_bin() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let bin = exe.parent()?;
+    if bin.file_name()? != "bin" {
+        return None;
+    }
+    Some(bin.parent()?.join("libexec/wobbegong-media/bin"))
+}
 
+#[cfg(target_os = "linux")]
+fn trusted_program(path: &std::path::Path, name: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
     let uid = rustix::process::geteuid().as_raw();
+    path.file_name().is_some_and(|file| file == name)
+        && path.ancestors().all(|part| {
+            part.symlink_metadata().is_ok_and(|info| {
+                let sticky = info.is_dir() && info.uid() == 0 && info.mode() & 0o1000 != 0;
+                (info.uid() == 0 || info.uid() == uid)
+                    && (info.mode() & 0o022 == 0 || sticky)
+                    && if part == path {
+                        info.is_file() && info.mode() & 0o111 != 0
+                    } else {
+                        info.is_dir()
+                    }
+            })
+        })
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn downloader() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
     let local = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_absolute())
         .map(|home| home.join(".local/bin/yt-dlp"));
-    // Resolve pipx links once. Never search a caller-supplied PATH or run a
-    // program whose resolved file or directory a different user can replace.
-    [
-        PathBuf::from("/usr/bin/yt-dlp"),
-        PathBuf::from("/usr/local/bin/yt-dlp"),
-    ]
-    .into_iter()
-    .chain(local)
-    .filter_map(|path| path.canonicalize().ok())
-    .find(|path| {
-        path.file_name().is_some_and(|name| name == "yt-dlp")
-            && path.ancestors().all(|part| {
-                part.symlink_metadata().is_ok_and(|info| {
-                    let sticky = info.is_dir() && info.uid() == 0 && info.mode() & 0o1000 != 0;
-                    (info.uid() == 0 || info.uid() == uid)
-                        && (info.mode() & 0o022 == 0 || sticky)
-                        && if part == path {
-                            info.is_file() && info.mode() & 0o111 != 0
-                        } else {
-                            info.is_dir()
-                        }
-                })
-            })
-    })
+    // Prefer the matched helper pair in a self-contained desktop preview.
+    // Otherwise use the distribution helper or a resolved pipx installation.
+    companion_bin()
+        .map(|bin| bin.join("yt-dlp"))
+        .into_iter()
+        .chain([
+            PathBuf::from("/usr/bin/yt-dlp"),
+            PathBuf::from("/usr/local/bin/yt-dlp"),
+        ])
+        .chain(local)
+        .filter_map(|path| path.canonicalize().ok())
+        .find(|path| trusted_program(path, "yt-dlp"))
 }
 
 #[cfg(target_os = "linux")]
@@ -69,56 +83,103 @@ async fn download_with(
     }
     // One combined stream, piped directly to this process. Never accept a
     // command, URL, cookie file or output path from the caller.
-    let mut child = tokio::process::Command::new(program)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .current_dir("/")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .args([
-            "--ignore-config",
-            "--no-plugin-dirs",
-            "--no-cache-dir",
-            "--js-runtimes",
-            "node:/usr/bin/node",
-            "--no-playlist",
-            "--no-progress",
-            "--quiet",
-            "--no-warnings",
-            "--match-filters",
-            "live_status=not_live & availability=public",
-            "--fixup",
-            "never",
-            "--max-filesize",
-            &LIMIT.to_string(),
-            "--format",
-            "best[protocol=https][ext=mp4]/best[protocol=https][ext=webm]",
-            "--output",
-            "-",
-            "--",
-        ])
-        .arg(format!("https://www.youtube.com/watch?v={video_id}"))
-        .spawn()
-        .map_err(|_| DaemonError::ProviderUnavailable)?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or(DaemonError::ProviderUnavailable)?;
-    let mut bytes = Vec::new();
-    (&mut stdout)
-        .take(LIMIT as u64)
-        .read_to_end(&mut bytes)
-        .await?;
-    if bytes.len() == LIMIT && stdout.read(&mut [0]).await? != 0 {
-        return Err(DaemonError::PayloadTooLarge);
+    let mut node = companion_bin()
+        .filter(|bin| program.parent() == Some(bin.as_path()))
+        .and_then(|bin| bin.join("node").canonicalize().ok())
+        .into_iter()
+        .chain([std::path::PathBuf::from("/usr/bin/node")])
+        .find(|path| trusted_program(path, "node"));
+    loop {
+        let mut command = tokio::process::Command::new(program);
+        command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir("/")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .args([
+                "--ignore-config",
+                "--no-plugin-dirs",
+                "--no-cache-dir",
+                "--no-playlist",
+                "--no-progress",
+                "--no-warnings",
+                "--match-filters",
+                "live_status~=^(not_live|was_live)$ & availability=public",
+                "--fixup",
+                "never",
+                "--max-filesize",
+                &LIMIT.to_string(),
+                "--format",
+                "best[protocol=https][ext=mp4]/best[protocol=https][ext=webm]",
+                "--output",
+                "-",
+            ]);
+        if let Some(runtime) = &node {
+            command
+                .arg("--js-runtimes")
+                .arg(format!("node:{}", runtime.display()));
+        }
+        let mut child = command
+            .arg("--")
+            .arg(format!("https://www.youtube.com/watch?v={video_id}"))
+            .spawn()
+            .map_err(|_| DaemonError::ProviderUnavailable)?;
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or(DaemonError::ProviderUnavailable)?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or(DaemonError::ProviderUnavailable)?;
+        // Read both pipes concurrently. Never return or log provider diagnostics.
+        let mut bytes = Vec::new();
+        let mut diagnostics = Vec::new();
+        tokio::try_join!(
+            async {
+                (&mut stdout)
+                    .take(LIMIT as u64)
+                    .read_to_end(&mut bytes)
+                    .await?;
+                if bytes.len() == LIMIT && stdout.read(&mut [0]).await? != 0 {
+                    return Err(DaemonError::PayloadTooLarge);
+                }
+                Ok(())
+            },
+            async {
+                stderr.take(16 * 1024).read_to_end(&mut diagnostics).await?;
+                Ok(())
+            }
+        )?;
+        let status = child.wait().await?;
+        if status.success()
+            && let Some(mime) = video_mime(&bytes)
+        {
+            return Ok((mime, bytes));
+        }
+        let reason = String::from_utf8_lossy(&diagnostics);
+        // Older distro helpers reject this option before making a request.
+        if node.is_some()
+            && status.code() == Some(2)
+            && bytes.is_empty()
+            && reason.contains("no such option: --js-runtimes")
+        {
+            node = None;
+            continue;
+        }
+        return Err(if reason.contains("larger than max-filesize") {
+            DaemonError::PayloadTooLarge
+        } else if reason.contains("HTTP Error 403:") {
+            DaemonError::Forbidden("video source refused the request".into())
+        } else if reason.contains("timed out") {
+            DaemonError::RequestTimeout
+        } else {
+            DaemonError::ProviderUnavailable
+        });
     }
-    if !child.wait().await?.success() {
-        return Err(DaemonError::ProviderUnavailable);
-    }
-    let mime = video_mime(&bytes).ok_or(DaemonError::ProviderUnavailable)?;
-    Ok((mime, bytes))
 }
 
 #[cfg(target_os = "linux")]
@@ -197,8 +258,20 @@ mod tests {
             r#"#!/bin/sh
 test -z "$HOME" && test "$PATH" = /usr/bin:/bin || exit 1
 test "$1" = --ignore-config && test "$2" = --no-plugin-dirs || exit 1
+case "$*" in
+    *'live_status~=^(not_live|was_live)$ & availability=public'*) ;;
+    *) exit 1 ;;
+esac
+case "$*" in
+    *--js-runtimes*) echo 'yt-dlp: error: no such option: --js-runtimes' >&2; exit 2 ;;
+esac
 while test "$#" -gt 2; do shift; done
 test "$1" = -- || exit 1
+case "$2" in
+    *Fixture_003) echo 'File is larger than max-filesize' >&2; exit 1 ;;
+    *Fixture_004) echo 'Connection timed out' >&2; exit 1 ;;
+    *Fixture_005) echo 'ERROR: unable to download video data: HTTP Error 403: Forbidden' >&2; exit 1 ;;
+esac
 printf '\000\000\000\014ftypisom'
 test "$2" = 'https://www.youtube.com/watch?v=Fixture_001'
 "#,
@@ -211,6 +284,18 @@ test "$2" = 'https://www.youtube.com/watch?v=Fixture_001'
         assert!(matches!(
             download_with(&stub, "Fixture_002").await,
             Err(DaemonError::ProviderUnavailable)
+        ));
+        assert!(matches!(
+            download_with(&stub, "Fixture_003").await,
+            Err(DaemonError::PayloadTooLarge)
+        ));
+        assert!(matches!(
+            download_with(&stub, "Fixture_004").await,
+            Err(DaemonError::RequestTimeout)
+        ));
+        assert!(matches!(
+            download_with(&stub, "Fixture_005").await,
+            Err(DaemonError::Forbidden(_))
         ));
         assert!(matches!(
             download_with(&stub, "../bad/path").await,

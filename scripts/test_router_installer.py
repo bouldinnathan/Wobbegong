@@ -87,6 +87,11 @@ if [ -f "$HOME/migration" ]; then
     esac
 fi
 case "${0##*/} $*" in
+    'apt-get -s '*'yt-dlp '*)
+        if [ -f "$HOME/no-video" ]; then exit 1; fi
+        case "$*" in *nodejs*) [ ! -f "$HOME/no-runtime" ] || exit 1 ;; esac ;;
+    'sudo apt-get '*'yt-dlp '*|'sudo pacman -S '*'yt-dlp>'*)
+        [ ! -f "$HOME/video-failure" ] || exit 1 ;;
     'apt-cache -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/wobbegong.sources -o Dir::Etc::sourceparts=- -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= madison wobbegong')
         case "${failure:-}" in
             empty) exit 0 ;;
@@ -98,7 +103,7 @@ case "${0##*/} $*" in
     'dpkg --compare-versions 0.1.4-1 gt 0.1.3-1') exit 0 ;;
     'dpkg --compare-versions 0.1.2-1 ge 0.1.3-1') exit 1 ;;
     'dpkg-query -W -f=${db:Status-Status} ${db:Status-Eflag} ${Version} wobbegong')
-        grep -q '^sudo .*install -y wobbegong=0\.1\.3-1$' "$HOME/calls" || exit 1
+        grep -q '^sudo .*install -y .*wobbegong=0\.1\.3-1$' "$HOME/calls" || exit 1
         echo 'installed ok 0.1.3-1' ;;
     'pacman -Q wobbegong')
         grep -Eq '^sudo .*pacman (-Syu |--config )' "$HOME/calls" || exit 1
@@ -183,7 +188,7 @@ class RouterInstallerTests(unittest.TestCase):
         if menu.exists():
             command.extend(["--setenv", "DISPLAY", ":99", "--ro-bind", menu,
                             "/usr/share/applications/org.wobbegong.Wobbegong.desktop"])
-        for name in "ip ss sudo systemctl curl gpg wbg wbgd wobbegong dpkg-query dpkg apt-cache apt-config pacman vercmp".split():
+        for name in "ip ss sudo systemctl curl gpg wbg wbgd wobbegong dpkg-query dpkg apt-cache apt-config apt-get pacman vercmp".split():
             if missing_wbgd and name == "wbgd":
                 continue
             command.extend(["--ro-bind", self.home / "stub", f"/usr/bin/{name}"])
@@ -201,6 +206,7 @@ class RouterInstallerTests(unittest.TestCase):
 
     def test_enter_selects_default_route_interface_and_starts_independently(self):
         calls = self.install("\n\n")
+        self.assertNotIn("yt-dlp", calls)
         self.assertCountEqual(
             self.config.read_text().splitlines(),
             ["WBG_ROUTER_LISTEN=192.168.1.50:19410", "WBG_ROUTER_BOOTSTRAP=none",
@@ -483,6 +489,26 @@ class RouterInstallerTests(unittest.TestCase):
         self.assertTrue(self.output.startswith("missing-flock\n"), self.output)
         self.assertFalse((self.home / "calls").exists())
 
+    def test_video_helper_is_optional_and_only_for_fresh_unrestricted_desktops(self):
+        calls = self.unattended("--desktop")
+        self.assertRegex(calls, r"(?m)^sudo .*apt-get --no-remove .*satisfy yt-dlp .*nodejs")
+        (self.home / "no-runtime").touch()
+        calls = self.unattended("--desktop")
+        self.assertRegex(calls, r"(?m)^sudo .*satisfy yt-dlp \(>= 2025\.11\.12\)$")
+        (self.home / "no-video").touch()
+        calls = self.unattended("--desktop")
+        self.assertNotRegex(calls, r"(?m)^sudo .*yt-dlp")
+        self.assertIn("Open local copy", self.output)
+        self.assertIn("Desktop installed", self.output)
+        (self.home / "video-failure").touch()
+        calls = self.unattended("--desktop", "--accept-system-upgrade", arch=True)
+        self.assertIn("pacman -S --needed --noconfirm extra/yt-dlp>=2025.11.12", calls)
+        self.assertIn("Open local copy", self.output)
+        self.assertIn("Desktop installed", self.output)
+        for arch in (False, True):
+            self.assertNotIn("yt-dlp", self.unattended("--desktop", "--wobbegong-only", arch=arch))
+        self.assertNotIn("yt-dlp", self.unattended("--headless"))
+
     def test_unattended_arch_upgrade_needs_separate_consent_and_does_not_schedule_updates(self):
         self.unattended("--desktop", "--auto-updates", arch=True, answers="y\n", expected=1)
         calls = self.unattended("--desktop", "--accept-system-upgrade", arch=True)
@@ -515,6 +541,7 @@ class RouterInstallerTests(unittest.TestCase):
                 self.assertIn(scoped, calls)
                 self.assertNotIn("-Syu", calls)
                 calls = self.unattended("--update-only", arch=arch)
+                self.assertNotIn("yt-dlp", calls)
                 self.assertNotRegex(calls, r"(?m)^(wbg |curl |gpg |systemctl --user |sudo .* (tee|pacman-key|systemctl) )")
                 self.assertTrue(old.exists())
                 self.assertFalse(timer.exists())

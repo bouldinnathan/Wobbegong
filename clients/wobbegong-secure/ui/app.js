@@ -607,7 +607,6 @@
       audioOutputSwitch: null,
       audioOutputBlocked: false,
       mediaStream: null,
-      screenStream: null,
       screenCapture: null,
       screenSend: null,
       screenStop: null,
@@ -21314,6 +21313,8 @@
     review.fetching = null;
     stopYouTubeWatch(review);
     review.playerReady = false;
+    review.attachFile = null;
+    el("btn-attach-video").classList.add("hidden");
     updateYouTubeWatchControls(review);
     clearTimeout(review.timeout);
     if (review.onMessage) window.removeEventListener("message", review.onMessage);
@@ -21369,6 +21370,17 @@
     player.addEventListener("loadedmetadata", () => {
       if (review !== youtubeReview || review.frame !== player) return;
       status.textContent = downloaded ? "Temporary copy ready." : "Local copy ready. The file stays on this device.";
+      if (downloaded && review.inline && review.watch?.contactId && !dmSendRestricted(review.watch.contactId)) {
+        // The upload request includes base64 and JSON in a 64 MiB body.
+        if (file.size <= 48 * 1024 * 1024 - 1024) {
+          review.attachFile = new File([file], el("btn-save-video").download, { type: file.type });
+          const attach = el("btn-attach-video");
+          attach.disabled = false;
+          attach.classList.remove("hidden");
+        } else {
+          status.textContent = "This video is too large to attach to a DM. You can still download it.";
+        }
+      }
       videoReady(review);
       if (review.inline === "solo") {
         player.play().catch(() => {
@@ -21395,6 +21407,27 @@
     player.src = review.localUrl;
   }
 
+  async function attachVideoCopy(event) {
+    const review = youtubeReview;
+    const file = review?.attachFile;
+    const scope = currentScope();
+    const button = el("btn-attach-video");
+    const current = () => review === youtubeReview && review.attachFile === file &&
+      !dmSendRestricted(scope.id) && !state.messageEdit && !activeComposeDraft()?.sending;
+    if (!event.isTrusted || button.disabled || !file || scope?.kind !== "dm" ||
+        scope.id !== review.watch.contactId || !current()) return;
+    button.disabled = true;
+    const staged = await encryptAndStageFiles([file], scope, current);
+    if (review !== youtubeReview || review.attachFile !== file) return;
+    button.disabled = false;
+    if (staged) {
+      review.attachFile = null;
+      button.classList.add("hidden");
+      el("youtube-player-status").textContent =
+        "Attached to your draft. Once you send it, your contact can play the file without YouTube.";
+    }
+  }
+
   async function fetchVideoCopy(event) {
     const review = selectedVideo(event);
     if (!review || !state.desktopVideoDownload || state.offlineLaunch) return;
@@ -21412,6 +21445,7 @@
     } catch (err) {
       if (review !== youtubeReview || request.signal.aborted) return;
       status.textContent = err.status === 413 ? "This video exceeds 256 MiB. Open a local copy or load the YouTube player."
+        : err.status === 403 && err.code === "forbidden" ? "YouTube refused this download. Open a local copy or load the YouTube player."
         : err.status === 503 ? "Another video is loading. Try again when it finishes."
         : err.status === 408 ? "The download timed out. Try again or open a local copy."
         : "Could not fetch a public MP4 or WebM. Try a local copy or update yt-dlp.";
@@ -22849,6 +22883,8 @@
     if (state.call.screenCapture) {
       void stopSharingScreen();
       showToast("Screen sharing ended when the connection was lost.", "info");
+    } else if (state.call.screenView && !state.call.screenView.sender) {
+      clearScreenView();
     }
     clearRemoteScreenView();
     renderScreenSharingControl();
@@ -22952,17 +22988,33 @@
 
   function stopScreenCapture() {
     const call = state.call;
-    releaseVoiceSource(call.screenCapture);
+    const capture = call.screenCapture;
+    releaseVoiceSource(capture);
     el("call-screen-audio").checked = false;
     call.screenCapture = null;
     call.screenActive = false;
     window.clearInterval(call.screenTimer);
     call.screenTimer = null;
-    const stream = call.screenStream;
-    call.screenStream = null;
-    stream?.getTracks().forEach((track) => track.stop());
+    if (capture?.video) {
+      capture.video.pause();
+      capture.video.srcObject = null;
+    }
+    capture?.stream?.getTracks().forEach((track) => track.stop());
     renderScreenSharingControl();
     renderNotifyToggleButton();
+  }
+
+  async function sendScreenFrame(roomId, data) {
+    // A stalled picture must not hold the stop signal or hangup indefinitely.
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), SCREEN_IDLE_MS);
+    try {
+      return await apiRequest("POST", "/api/v1/calls/frame", {
+        room_id: roomId, kind: "screen", data_b64: data,
+      }, controller.signal);
+    } finally {
+      window.clearTimeout(timer);
+    }
   }
 
   function stopSharingScreen() {
@@ -22989,11 +23041,7 @@
         if (!state.unlocked || state.mediaSession !== session) {
           return;
         }
-        const { screen_stop: notice } = await apiRequest("POST", "/api/v1/calls/frame", {
-          room_id: roomId,
-          kind: "screen",
-          data_b64: "",
-        });
+        const { screen_stop: notice } = await sendScreenFrame(roomId, "");
         if (notice && notice.submitted_routes < notice.recipient_count) {
           showIncompleteStop();
         }
@@ -23033,11 +23081,7 @@
       dataB64 = dataUrl.slice(commaPos + 1);
     }
     try {
-      await apiRequest("POST", "/api/v1/calls/frame", {
-        room_id: state.call.joinedRoomId,
-        kind: "screen",
-        data_b64: dataB64,
-      });
+      await sendScreenFrame(state.call.joinedRoomId, dataB64);
       state.call.txScreenFrames += 1;
       renderCallTelemetry();
     } catch (err) {
@@ -23113,7 +23157,7 @@
         stream.getTracks().forEach((track) => track.stop());
         return;
       }
-      call.screenStream = stream;
+      capture.stream = stream;
       const track = stream.getVideoTracks()[0];
       capture.surface = SCREEN_SURFACE_LABELS.get(track.getSettings?.().displaySurface) || "your selected screen";
       const endCapture = () => {
@@ -23124,14 +23168,19 @@
       track.addEventListener("ended", endCapture, { once: true });
       track.addEventListener("mute", endCapture, { once: true });
       stream.addEventListener?.("inactive", endCapture, { once: true });
-      if (track.readyState === "ended" || track.muted) {
+      const sourceLost = () => track.readyState === "ended" || track.muted ||
+        track.enabled === false || stream.active === false;
+      if (sourceLost()) {
         endCapture();
         return;
       }
       await configureTabAudio(capture, stream, track);
       if (call.screenCapture !== capture) return;
       const video = document.createElement("video");
+      capture.video = video;
       video.muted = true;
+      video.addEventListener("ended", endCapture, { once: true });
+      video.addEventListener("error", endCapture, { once: true });
       video.srcObject = stream;
       await video.play();
       if (call.screenCapture !== capture) {
@@ -23147,7 +23196,10 @@
       clearScreenView();
       showScreenView(null, false);
       call.screenTimer = window.setInterval(() => {
-        if (call.screenCapture !== capture || call.screenSend || !ctx || voiceBackedUp()) {
+        if (call.screenCapture !== capture) return;
+        // A stopped track can reach "ended" without firing an ended event.
+        if (sourceLost()) return endCapture();
+        if (call.screenSend || !ctx || voiceBackedUp()) {
           return;
         }
         const rect = screenPictureRect(canvas, video.videoWidth, video.videoHeight);
@@ -23160,11 +23212,7 @@
         }
         drawScreenPicture(canvas, ctx, video, rect);
         const url = canvas.toDataURL("image/jpeg", 0.68);
-        call.screenSend = apiRequest("POST", "/api/v1/calls/frame", {
-          room_id: roomId,
-          kind: "screen",
-          data_b64: url.slice(url.indexOf(",") + 1),
-        }).then(() => {
+        call.screenSend = sendScreenFrame(roomId, url.slice(url.indexOf(",") + 1)).then(() => {
           call.txScreenFrames += 1;
           renderCallTelemetry();
         }).catch(() => {
@@ -33640,7 +33688,7 @@
     const installation = el("vault-update-installation").value;
     if (installation !== "package" && installation !== "portable") return "";
     const mode = installation === "package" ? "--update-only" : "--portable stable";
-    return String.raw`(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.7/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" 87d6e4fbcd1481ccf8f48b14fc9cb3ac40d5dc0a4dfe9d28dc8bda2f5a206589 "$wbg_install" | sha256sum -c - && sh "$wbg_install" ${mode})`;
+    return String.raw`(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.8/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" ea5ef59f4d529a2ec6ef1b7287ea1071b48e8745b68582197108371aeba83c25 "$wbg_install" | sha256sum -c - && sh "$wbg_install" ${mode})`;
   }
 
   // Keep notices in this unlocked session only. The host checks its own
@@ -33685,6 +33733,8 @@
     const known = open && state.linuxUpdateInstallation !== "unknown";
     const prompt = startupUpdate === "offered" && !open && localUpdateSession() && freshUpdateOffer();
     el("startup-update").classList.toggle("hidden", !prompt);
+    el("startup-update-title").textContent = state.desktopUpdateTerminal
+      ? "Update Wobbegong now?" : "Copy the Wobbegong update command?";
     el("startup-update-versions").textContent = prompt
       ? linuxUpdateReport.installed + " → " + linuxUpdateReport.offered : "";
     const report = (known || prompt) && linuxUpdateReport;
@@ -33809,6 +33859,7 @@
     if (event.currentTarget === el("startup-update-yes")) {
       openModal("modal-vault");
       setLinuxUpdatePanel(true);
+      if (!state.desktopUpdateTerminal) return copyLinuxUpdateCommand();
     }
     if (!desktopUpdateAllowed()) return;
     const request = new AbortController();
@@ -33832,6 +33883,19 @@
       : "If no terminal opened, check again or copy the update command under Manual update.";
     renderLinuxUpdateAction();
     if (!opened) el("vault-update-details").open = true;
+  }
+
+  function copyLinuxUpdateCommand() {
+    const command = linuxUpdateCommand();
+    if (!command) return;
+    return copyToClipboard(command, "update command", () => {
+      if (!linuxUpdateVisible() || command !== linuxUpdateCommand()) return;
+      el("vault-update-details").open = true;
+      const field = el("vault-update-command");
+      field.focus();
+      field.select();
+      showToast("Copy the selected command manually.", "info");
+    });
   }
 
   async function checkLinuxUpdate(event) {
@@ -36346,9 +36410,13 @@
       button.textContent = "Update";
       button.setAttribute("aria-controls", "vault-linux-update");
       button.removeAttribute("aria-describedby");
-      button.addEventListener("click", () => {
+      button.addEventListener("click", event => {
         if (state.unlocked && state.linuxUpdateInstallation && activeModal === el("modal-vault")) {
           setLinuxUpdatePanel(!linuxUpdateVisible());
+          if (linuxUpdateVisible() && localUpdateSession() && linuxUpdateReport &&
+              Date.now() - linuxUpdateReport.started >= linuxUpdateReport.duration) {
+            void checkLinuxUpdate(event);
+          }
         }
       });
       el("vault-update-installation").addEventListener("change", renderLinuxUpdateAction);
@@ -36360,17 +36428,7 @@
         renderLinuxUpdateAction();
       });
       const copyUpdate = event => {
-        if (!updateTap(event)) return;
-        const command = linuxUpdateCommand();
-        if (!command) return;
-        return copyToClipboard(command, "update command", () => {
-          if (!linuxUpdateVisible() || command !== linuxUpdateCommand()) return;
-          el("vault-update-details").open = true;
-          const field = el("vault-update-command");
-          field.focus();
-          field.select();
-          showToast("Copy the selected command manually.", "info");
-        });
+        if (updateTap(event)) return copyLinuxUpdateCommand();
       };
       el("vault-update-copy").addEventListener("click", copyUpdate);
       el("vault-update-primary-copy").addEventListener("click", copyUpdate);
@@ -37806,6 +37864,7 @@
     });
     el("btn-load-youtube").addEventListener("click", loadYouTubePlayer);
     el("btn-load-video").addEventListener("click", fetchVideoCopy);
+    el("btn-attach-video").addEventListener("click", attachVideoCopy);
     const localVideo = el("youtube-local-file");
     el("btn-choose-video").addEventListener("click", event => {
       if (selectedVideo(event)) localVideo.click();

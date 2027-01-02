@@ -123,7 +123,9 @@ Keep another way to reach your contact and keep original files elsewhere.
   for embedded playback. The development desktop can sync local MP4 and WebM
   files and use the YouTube player without a key. The optional Linux download
   requires a recent `yt-dlp` and a public, non-live combined video and audio
-  stream up to 256 MiB. Live provider compatibility is unverified.
+  stream up to 256 MiB. A public silent clip downloaded with a current helper,
+  EJS and Node 22. The older local setup received HTTP 403 for the same clip.
+  Video availability and helper compatibility vary.
 - [Discord import](IMPORTS.md) covers selected server channels in authorized
   exports. It excludes private chats and cannot reconstruct missing history
   or keep a live server synchronized.

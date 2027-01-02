@@ -1203,7 +1203,8 @@ without your browser cookies or saved downloader configuration. YouTube
 receives your IP address and the video ID. Wobbegong discards the temporary
 copy on unload. **Download video** saves a regular file outside the encrypted
 vault. Locking Wobbegong leaves saved files in place. Other viewers receive
-no copy through playback sync.
+no copy through playback sync. **Attach to DM** encrypts the fetched video
+as a draft attachment. Press **Send** to share it with that contact.
 
 Imports use official APIs, user-requested exports, or open protocols—never
 stolen credentials, scraping, or client impersonation. Show accounts, rooms,

@@ -34,8 +34,9 @@ existing tasks. It does not set a release date or mark a build approved.
 
 1. Prioritize [adaptive routing](#round-4--adaptive-routing-redundancy-and-automatic-failover).
    Keep DMs and receipts moving when either shared router silently drops traffic.
-2. Finish desktop playback. MEDIA-22 used a generated clip. Check a live
-   download, make the helper available on fresh installs and finish MEDIA-21.
+2. Finish desktop playback. A current downloader with EJS and Node 22 fetched
+   a public silent MP4. A two-browser check covered saving, syncing and staging
+   a generated clip in a DM draft. Finish the official player work in MEDIA-21.
    Automatic encrypted video reuse across peers and Tenor ingestion remain separate follow-ups.
 3. Verify stopped screen shares on both desktops, simplify the update flow
    and finish the linked-device delivery check.
@@ -724,14 +725,14 @@ Desktop Alice ──┤                          ├── Desktop Bob
 receipts and recovery work. This round applies those guarantees across
 simultaneously available paths, including the return path for receipts.
 
-- [ ] NET-29 Count distinct approved, reachable routers per mesh. Verify identities, merge aliases and expire stale observations.
+- [x] NET-29 Count distinct approved, reachable routers per mesh. Verify identities, merge aliases and expire stale observations.
 - [ ] NET-30 Adjust the preferred hop count and number of active paths as routers join or leave. Avoid rapid switching during brief outages.
-- [ ] NET-31 In default mode, queue with zero routers and resume through a single approved router after an outage or restart.
-- [ ] NET-32 Maintain multiple active connections where possible. With two shared routers, let either carry DMs and receipts independently.
-- [ ] NET-33 Retry unconfirmed messages and lost receipts over another permitted path, even after a forwarding claim. Bound retries and use backoff.
-- [ ] NET-34 Mark a message delivered only after authenticating a recipient confirmation for that message and conversation. Keep forwarded, stored and read states separate.
+- [x] NET-31 In default mode, queue with zero routers and resume through a single approved router after an outage or restart.
+- [x] NET-32 Maintain multiple active connections where possible. With two shared routers, let either carry DMs and receipts independently.
+- [ ] NET-33 [implemented] Retry unconfirmed messages and lost receipts over another permitted path, even after a forwarding claim. Bound retries and use backoff.
+- [x] NET-34 Mark a message delivered only after authenticating a recipient confirmation for that message and conversation. Keep forwarded, stored and read states separate.
 - [ ] NET-35 Deprioritize routes with repeated failures or misleading acknowledgments. Compare results across routes, allow recovery and account for offline recipients.
-- [ ] NET-36 Show each message once and preserve conversation order across concurrent arrivals, late retries, replicated inboxes and restarts.
+- [ ] NET-36 [implemented] Show each message once and preserve conversation order across concurrent arrivals, late retries, replicated inboxes and restarts.
 - [ ] NET-37 Replicate encrypted offline messages across eligible routers within storage and expiry limits. Track each storage acknowledgment and retire copies after delivery or expiry.
 - [ ] NET-38 Upgrade automatically to two-hop and then disjoint paths as the network grows. Score larger route sets by reliability, availability, diversity and performance.
 - [ ] NET-39 Verify reachability independently before reducing path diversity or hop count. A router claiming that its peers are offline cannot trigger a downgrade by itself.
@@ -739,6 +740,14 @@ simultaneously available paths, including the return path for receipts.
 - [ ] NET-41 Negotiate capabilities with supported older clients and routers. Preserve compatible delivery, queued messages and privacy rules across mixed-version upgrades.
 
 **Acceptance checks**
+
+Development checks passed with two desktop daemons and two unlinked routers.
+Messages arrived once after loss of the primary, a total outage and the
+return of a single router. A separate run kept the sender on A while the
+recipient returned on B. A's storage acknowledgment left the DM pending
+until the recipient confirmed it. Strict mode held a DM on one router.
+Selective dropping with both links up and independent four-router paths
+still need their own checks.
 
 1. With both desktops connected to A and B, disconnect A, silently drop
    selected messages, then claim forwarding without delivery in separate

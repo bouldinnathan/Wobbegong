@@ -20095,6 +20095,7 @@ class WobbegongSecureClientTests(unittest.TestCase):
             copy.click()
             command = page.evaluate("window.copied")
             self.assertTrue(command.endswith('&& sh "$wbg_install" --update-only)'))
+            self.assertIn(command, (CLIENT_DIR.parents[1] / "README.md").read_text(encoding="utf-8").splitlines())
             self.assertNotRegex(command, r"--(?:accept-system-upgrade|auto-updates|manual-updates)|pacman -Syu|apt-get upgrade")
             self.assertRegex(command, r' [0-9a-f]{64} "\$wbg_install" \| sha256sum -c - ')
             self.assertEqual(page.locator("#vault-update-command").input_value(), command)
@@ -20126,14 +20127,13 @@ class WobbegongSecureClientTests(unittest.TestCase):
             expect(page.locator("#vault-update-steps")).to_contain_text("administrator password")
             now.evaluate("button => button.click()")
             self.assertEqual(launches, [])
-            # A stale review cannot open a terminal. Reopening does not fetch anything.
+            # Opening a stale desktop offer refreshes it without launching the terminal.
             update.click()
             page.evaluate("() => { const now = Date.now; Date.now = () => now() + 301000; }")
             update.click()
-            expect(now).to_be_hidden()
-            expect(check_button).to_have_text("Check for updates")
-            self.assertEqual(len(checks), 5)
-            check_button.click()
+            expect(now).to_be_visible()
+            self.assertEqual(len(checks), 6)
+            self.assertEqual(launches, [])
             now.click()
             expect(feedback).to_contain_text("copy the update command")
             expect(copy).to_be_visible()
@@ -20175,9 +20175,9 @@ class WobbegongSecureClientTests(unittest.TestCase):
             self.assertEqual(page.evaluate("window.copied"), command)
             installation = "portable"
             page.reload()
+            expect(prompt).to_contain_text("Copy the Wobbegong update command?")
             yes.click()
             expect(now).to_be_hidden()
-            primary_copy.click()
             self.assertEqual(page.evaluate("window.copied"), command.replace("--update-only", "--portable stable"))
             desktop_terminal = True
             installation = "unknown"
@@ -21394,6 +21394,8 @@ const audioFramesSent = [];
 const cameraFramesSent = [];
 let holdVoiceFrames = null;
 let sentScreenPictures = 0;
+let stallNextScreenPicture = false;
+let stalledPictureSignal = null;
 let releaseScreenStop = null;
 const scheduledAudioSources = [];
 const clipboardWrites = [];
@@ -22625,7 +22627,14 @@ globalThis.window = {
           return Response.json({ accepted: true });
         }
       }
-      if (parsedFrame.kind === "screen" && parsedFrame.data_b64) sentScreenPictures += 1;
+      if (parsedFrame.kind === "screen" && parsedFrame.data_b64) {
+        sentScreenPictures += 1;
+        if (stallNextScreenPicture) {
+          stallNextScreenPicture = false;
+          stalledPictureSignal = init.signal;
+          return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)));
+        }
+      }
       if (parsedFrame.kind === "camera") {
         cameraFramesSent.push(parsedFrame);
       }
@@ -29141,6 +29150,12 @@ if (shareCanvas.lastDrawnImage || callDeckToggle.textContent.includes("live scre
 }
 await callDeckToggle.click();
 deferImageDecoding = false;
+await byId.get("btn-call-send-test-frame").click();
+if (shareCanvas.classList.contains("hidden")) throw new Error("Test picture should be visible before disconnect");
+await queueScreenEvent("peers-lost", () => shareCanvas.classList.contains("hidden"));
+if (!byId.get("screen-share-panel").classList.contains("hidden")) {
+  throw new Error("Losing the last peer must clear even a local test picture immediately");
+}
 
 let stoppedTracks = 0;
 let loseCapturePermission;
@@ -29289,6 +29304,20 @@ if (stoppedTracks !== 5 || !shareCanvas.classList.contains("hidden") ||
     !byId.get("screen-share-panel").classList.contains("hidden")) {
   throw new Error("Revoking screen capture permission must remove the whole preview immediately");
 }
+releaseScreenStop();
+await waitForUi(() => !screenToggle.disabled, "The next capture must be available");
+releaseScreenStop = null;
+stallNextScreenPicture = true;
+await screenToggle.click();
+await waitForUi(() => stalledPictureSignal, "The pending picture needs an abort signal");
+const stoppedPreview = shareCanvas.lastDrawnImage;
+screenTrack.readyState = "ended";
+await waitForUi(() => releaseScreenStop, "An ended track and a stalled picture must not block the stop signal");
+if (!stalledPictureSignal.aborted || stoppedPreview.srcObject || stoppedTracks !== 6 ||
+    !shareCanvas.classList.contains("hidden") || !stopSharingControl.classList.contains("hidden")) {
+  throw new Error("Silent capture loss must release the video source, clear the preview and cancel the stalled send");
+}
+screenTrack.readyState = "live";
 releaseScreenStop();
 
 const audioToggle = byId.get("btn-call-audio-toggle");

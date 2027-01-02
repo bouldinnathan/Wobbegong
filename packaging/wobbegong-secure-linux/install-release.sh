@@ -746,6 +746,9 @@ For setup or repair without a system upgrade
 On Arch and Manjaro, press Enter or answer no for Wobbegong alone, y to
 upgrade the whole system or q to quit. Portable and offline updates
 already target Wobbegong alone.
+
+Fresh desktop setup also tries to install yt-dlp for Play video if your
+distribution offers a recent version. Wobbegong-only setup skips this.
 EOF
         exit 0 ;;
     --portable|--portable-preview|--prepare-portable|--portable-offline|--check-portable|--check-portable-preview)
@@ -1767,6 +1770,31 @@ configure_updates() {
 }
 configure_updates
 
+# Keep optional media tools out of the Wobbegong transaction. A failed helper
+# install must never roll back a working desktop or change an update's scope.
+setup_video_helper() {
+    [ -z "$installed" ] || return 0
+    for helper in /usr/bin/yt-dlp /usr/local/bin/yt-dlp "$HOME/.local/bin/yt-dlp"; do
+        [ ! -x "$helper" ] || return 0
+    done
+    [ "$limited" = no ] || return 1
+    echo 'Checking for the optional yt-dlp package for Play video.'
+    if [ "$manager" = pacman ]; then
+        # A full upgrade just refreshed the distribution database.
+        run_privileged pacman -S --needed --noconfirm 'extra/yt-dlp>=2025.11.12'
+    else
+        # Older distributions may offer only versions without JS runtime support.
+        set -- --no-remove --no-install-recommends -y satisfy 'yt-dlp (>= 2025.11.12)'
+        runtime='nodejs (>= 22) | deno (>= 2.3)'
+        if apt-get -s "$@" "$runtime" >/dev/null 2>&1; then
+            set -- "$@" "$runtime"
+        elif ! apt-get -s "$@" >/dev/null 2>&1; then
+            return 1
+        fi
+        run_privileged apt-get "$@"
+    fi
+}
+
 # Do not let the desktop or a long-running service inherit the notice lock.
 if [ "$native_state_locked" = yes ]; then exec 9<&-; fi
 if [ "$keep_service" = yes ]; then
@@ -1783,6 +1811,8 @@ case "$mode" in
         printf '%s\n' 'Package repair complete. Restart Wobbegong when ready to use the installed files.' \
             'For a headless or router service, run systemctl --user daemon-reload before restarting the service manually.' ;;
     desktop)
+        setup_video_helper ||
+            echo 'Optional video download skipped. Install a recent yt-dlp for Play video, or choose Open local copy.' >&2
         if [ "$unattended" = yes ]; then
             echo 'Desktop installed. Open Wobbegong from the application menu when ready.'
             exit 0

@@ -1915,13 +1915,22 @@ doesn't contact YouTube.
 - **Play video** uses a recent `yt-dlp` on Linux to fetch a temporary copy
   from YouTube. **Download video** saves those same bytes without fetching
   them again. The file player adds no ads. Any ads recorded in the video remain.
+- **Attach to DM** puts the fetched file into the current encrypted draft.
+  Review it and press **Send**. Your contact can play the attachment without
+  contacting YouTube. This uses the ordinary attachment size limit, just
+  under 48 MiB. Larger files can still play and download.
 - **Load YouTube player** uses the official embedded player. It may show ads.
   This option needs no developer key or Wobbegong metadata service.
 
-For **Play video**, install `yt-dlp` in `/usr/bin`, `/usr/local/bin` or
-`~/.local/bin` and reopen Wobbegong. This option requires the normal online
+Fresh Linux desktop setup tries to install a recent distribution package
+when package changes are allowed. Wobbegong-only updates leave the helper
+alone. For **Play video**, use a current `yt-dlp` with EJS and a supported
+JavaScript runtime. A preview can supply its own helper and Node under
+`libexec/wobbegong-media/bin`. Otherwise the desktop looks for `yt-dlp`
+in `/usr/bin`, `/usr/local/bin` or `~/.local/bin`. Reopen Wobbegong after
+installing it. This option requires the normal online
 Linux desktop session. It is unavailable in offline, router and managed mesh
-setups. The helper requests a single public, non-live MP4 or WebM with audio
+setups. The helper requests a public MP4 or WebM with audio, including completed replays,
 over HTTPS. Playback waits for the whole file, up to 256 MiB and three minutes.
 Only one fetch runs at a time. The helper uses no account cookies or playlists.
 If the video is unavailable, choose another source. Each viewer fetches or

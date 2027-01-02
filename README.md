@@ -43,7 +43,9 @@ vault and start with a fresh profile on the second device.
 seek on shared YouTube links in DMs and Space channels. On the development
 desktop, choose **Open local copy** for an MP4 or WebM. With `yt-dlp` installed
 on Linux, **Play video** fetches an eligible video once and **Download video**
-saves it. You can also load the YouTube player without a developer key.
+saves it. **Attach to DM** puts a small enough copy in your draft so your
+contact can play it without visiting YouTube. You can also load the YouTube
+player without a developer key.
 The published v0.1.8 still requires [additional setup](docs/MEDIA.md#hosted-media-provider-adapters).
 You can also share an uploaded video in a DM without contacting YouTube.
 

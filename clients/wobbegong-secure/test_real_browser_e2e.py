@@ -5357,6 +5357,8 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             expect(host_video).to_have_js_property("duration", 6)
             save = sender.locator("#btn-save-video")
             expect(save).to_have_attribute("href", re.compile("^blob:"))
+            attach = sender.locator("#btn-attach-video")
+            expect(attach).to_be_hidden()  # A channel is not a DM destination.
             with sender.expect_download() as download:
                 save.click()
             local_copy = self.temp_dir / "video.webm"
@@ -5386,10 +5388,31 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             page.locator("#rail-dm-home").click()
             expect(player).to_have_count(0)
             expect(video).to_have_count(0)
-            sender.close()
-
             page.locator("#contacts-list").get_by_text("watch-host", exact=True).click()
             message = local_api(peer_url, peer_dm + "/send", {"body": f"Watch together {video_url}"})["message"]
+            sender.locator("#rail-dm-home").click()
+            sender.locator("#contacts-list").get_by_text("viewer", exact=True).click()
+            draft = sender.locator("#compose-input")
+            draft.fill("Keep this draft")
+            sender.locator("#message-timeline .youtube-play-here").click()
+            sender.locator("#btn-load-video").click()
+            expect(attach).to_be_visible()
+            fetched = len(copy_requests)
+            sends = []
+            sender.on("request", lambda req: sends.append(req.url) if req.url.endswith("/send") else None)
+            with sender.expect_request(lambda req: req.url.endswith("/media/upload")) as upload:
+                attach.click()
+            payload = upload.value.post_data_json
+            self.assertEqual(payload["contact_id"], viewer_id)
+            self.assertEqual(base64.b64decode(payload["data_b64"]), clip)
+            expect(sender.locator("#compose-attachments-list")).to_contain_text(f"video-{video_id}.webm")
+            expect(draft).to_have_value("Keep this draft")
+            expect(attach).to_be_hidden()
+            self.assertEqual(sends, [])
+            self.assertEqual(len(copy_requests), fetched)
+            self.assertEqual(len(provider_requests), before)
+            sender.close()
+
             solo = page.locator("#message-timeline .youtube-play-here")
             together = page.locator("#message-timeline .youtube-watch-together")
             contacts_before_review = len(provider_requests)
